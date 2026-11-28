@@ -2,6 +2,7 @@ package config_test
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -79,6 +80,63 @@ func TestSetRefusesAPlaceAnotherContextHas(t *testing.T) {
 	for key, value := range map[config.Key]string{config.KeyMain: app.Slot(1), config.KeyRoot: filepath.Join(home, "pool")} {
 		if err := config.Set(ctx, held.File(), key, value); err != nil {
 			t.Errorf("dv config %s %s: %v", key, value, err)
+		}
+	}
+}
+
+// Set-up, dv init and dv clone check a plan by Register's rules before they
+// move or clone anything, with paths that do not exist yet, and the check
+// changes nothing on disk.
+func TestCheckAppliesRegistersRulesBeforeAnythingChanges(t *testing.T) {
+	home := testrepo.Isolate(t)
+	app := testrepo.Build(t, filepath.Join(home, "a"), testrepo.Beside, 1)
+	app.Register("app")
+	clone := testrepo.Build(t, filepath.Join(home, "b"), testrepo.Beside, 0).Main
+	ctx := context.Background()
+	pool := filepath.Join(home, "project")
+	plan := config.Registration{Name: "project", Main: filepath.Join(pool, "project"), Root: pool, Prefix: "dev-"}
+	settingsBefore := tree(t, settingsDir(t))
+
+	if err := plan.Check(ctx, clone); err != nil {
+		t.Fatalf("Check of a clone that moves into a new pool: %v", err)
+	}
+	if err := plan.CheckNew(ctx); err != nil {
+		t.Fatalf("CheckNew of a clone yet to be made: %v", err)
+	}
+	if _, err := os.Stat(pool); !os.IsNotExist(err) {
+		t.Fatalf("checking made the pool directory: %v", err)
+	}
+	if after := tree(t, settingsDir(t)); !maps.Equal(settingsBefore, after) {
+		t.Fatalf("checking changed the settings directory:\nbefore %v\nafter  %v", settingsBefore, after)
+	}
+
+	with := func(change func(*config.Registration)) config.Registration {
+		changed := plan
+		change(&changed)
+		return changed
+	}
+	refusedEither := map[string]config.Registration{
+		"a taken name":                  with(func(r *config.Registration) { r.Name = "app" }),
+		"a name that could be a path":   with(func(r *config.Registration) { r.Name = "../project" }),
+		"a pool directory in use":       with(func(r *config.Registration) { r.Root = app.Root }),
+		"a prefix that names a subpath": with(func(r *config.Registration) { r.Prefix = "a/b" }),
+	}
+	for what, refused := range refusedEither {
+		if err := refused.Check(ctx, clone); err == nil {
+			t.Errorf("Check passed %s", what)
+		}
+		if err := refused.CheckNew(ctx); err == nil {
+			t.Errorf("CheckNew passed %s", what)
+		}
+	}
+	refusedClones := map[string]string{
+		"a registered repository":     app.Main,
+		"one of its linked worktrees": app.Slot(1),
+		"a directory outside git":     mkdir(t, filepath.Join(home, "plain")),
+	}
+	for what, refused := range refusedClones {
+		if err := plan.Check(ctx, refused); err == nil {
+			t.Errorf("Check passed %s", what)
 		}
 	}
 }

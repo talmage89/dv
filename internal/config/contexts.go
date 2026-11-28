@@ -214,13 +214,66 @@ func Register(ctx context.Context, registration Registration) (Context, error) {
 	})
 }
 
-// normalized checks the registration's name and returns it with its settings
-// normalized as Set stores them.
+// Check applies Register's rules to a registration before anything changes
+// on disk, so set-up and dv init can refuse a plan before they move the clone
+// that is at clone now. r.Main is where that clone will be, and neither it
+// nor r.Root need exist yet. Register checks again once the clone is in
+// place, since another dv may claim something meanwhile.
+func (r Registration) Check(ctx context.Context, clone string) error {
+	planned, err := r.planned(ctx)
+	if err != nil {
+		return err
+	}
+	main, err := normalizeSetting(ctx, KeyMain, clone)
+	if err != nil {
+		return err
+	}
+	return planned.refuseClaimed(ctx, main.lines[0])
+}
+
+// CheckNew is Check for a context whose clone dv clone has yet to make at
+// r.Main: there is no repository yet for another context to have.
+func (r Registration) CheckNew(ctx context.Context) error {
+	planned, err := r.planned(ctx)
+	if err != nil {
+		return err
+	}
+	existing, err := readRegistrations(ctx)
+	if err != nil {
+		return err
+	}
+	if err := refuseTakenName(planned.Name); err != nil {
+		return err
+	}
+	return existing.refuseRoot(planned.Root)
+}
+
+// normalized checks the registration and returns it as Register stores it,
+// with its settings normalized as Set stores them: Main becomes its clone's
+// main worktree, so the clone must exist.
 func (r Registration) normalized(ctx context.Context) (Registration, error) {
+	planned, err := r.planned(ctx)
+	if err != nil {
+		return Registration{}, err
+	}
+	main, err := normalizeSetting(ctx, KeyMain, planned.Main)
+	if err != nil {
+		return Registration{}, err
+	}
+	planned.Main = main.lines[0]
+	return planned, nil
+}
+
+// planned checks the parts of the registration that need nothing on disk,
+// its name, root and prefix, and returns it with Main and Root absolute.
+func (r Registration) planned(ctx context.Context) (Registration, error) {
 	if !validName(r.Name) {
 		return Registration{}, fmt.Errorf("%q cannot name a context: use a directory name that does not start with a dot", r.Name)
 	}
-	main, err := normalizeSetting(ctx, KeyMain, r.Main)
+	if strings.TrimSpace(r.Main) == "" {
+		return Registration{}, fmt.Errorf("the context %s needs its main clone", r.Name)
+	}
+	main, err := filepath.Abs(expandHome(strings.TrimSpace(r.Main)))
 	if err != nil {
 		return Registration{}, err
 	}
@@ -232,7 +285,7 @@ func (r Registration) normalized(ctx context.Context) (Registration, error) {
 	if err != nil {
 		return Registration{}, err
 	}
-	return Registration{Name: r.Name, Main: main.lines[0], Root: root.lines[0], Prefix: prefix.lines[0]}, nil
+	return Registration{Name: r.Name, Main: main, Root: root.lines[0], Prefix: prefix.lines[0]}, nil
 }
 
 // settings are the registration's settings as a context's file stores them.
