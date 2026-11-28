@@ -459,16 +459,19 @@ func TestStakeNamesWhatIsAtStake(t *testing.T) {
 }
 
 func TestStakeDecidesWhenToAsk(t *testing.T) {
+	clean := Status{CheckedAt: time.Now()}
 	cases := []struct {
 		name                string
 		stake               Stake
 		freeAtOnce, removes bool
 	}{
-		{"nothing at stake", Stake{}, true, true},
-		{"commits only on the branch", Stake{OnlyOnBranch: 2}, true, false},
-		{"uncommitted changes", Stake{Status: Status{Dirty: true, Files: 1}}, false, false},
-		{"a session", Stake{Sessions: []Session{{Activity: ActivityIdle}}}, false, false},
-		{"unreadable status", Stake{Status: Status{Err: "index locked"}}, false, false},
+		{"not checked out", Stake{}, true, true},
+		{"not checked out, commits only on the branch", Stake{OnlyOnBranch: 2}, true, false},
+		{"clean and idle", Stake{Worktree: "dev-1", Status: clean}, true, true},
+		{"uncommitted changes", Stake{Worktree: "dev-1", Status: Status{Dirty: true, Files: 1, CheckedAt: time.Now()}}, false, false},
+		{"a session", Stake{Worktree: "dev-1", Status: clean, Sessions: []Session{{Activity: ActivityIdle}}}, false, false},
+		{"unreadable status", Stake{Worktree: "dev-1", Status: Status{Err: "index locked", CheckedAt: time.Now()}}, false, false},
+		{"status never read", Stake{Worktree: "dev-1"}, false, false},
 	}
 	for _, c := range cases {
 		if got := c.stake.FreeAtOnce(); got != c.freeAtOnce {

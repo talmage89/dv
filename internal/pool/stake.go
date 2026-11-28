@@ -24,13 +24,17 @@ type Stake struct {
 }
 
 // FreeAtOnce reports whether detaching or parking can go ahead without
-// asking: the worktree's status is readable, it has no uncommitted changes,
-// and no session runs in it.
+// asking: the branch holds no worktree, or its worktree's status has been
+// read without error, shows no uncommitted changes, and no session runs in
+// it.
 func (s Stake) FreeAtOnce() bool {
-	readable := s.Status.Err == ""
+	if s.Worktree == "" {
+		return true
+	}
+	read := s.Status.Known() && s.Status.Err == ""
 	clean := !s.Status.Dirty
 	idle := len(s.Sessions) == 0
-	return readable && clean && idle
+	return read && clean && idle
 }
 
 // RemoveAtOnce reports whether removing can go ahead without asking: freeing
