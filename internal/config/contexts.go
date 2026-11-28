@@ -116,6 +116,8 @@ func Contexts(ctx context.Context) ([]Context, []UnreadableContext, error) {
 // UnreadableContext is a registered context whose settings file dv cannot
 // read. dv leaves it out of matching and listing until the file is fixed, so
 // one broken file never stops dv elsewhere, and it can still be forgotten.
+// Until then dv registers no context, since it cannot tell what this one
+// holds.
 type UnreadableContext struct {
 	Context Context
 	Err     error // what is wrong, naming the file
@@ -179,7 +181,8 @@ type Registration struct {
 // Beside is today's layout as a registration for the clone whose main
 // worktree is main: the clone stays where it is and names the context (see
 // ContextName), and its pool sits beside it at <clone>-worktrees. It is also
-// where an older dv kept every pool it did not get a root for.
+// where an older dv kept the pool of a clone holding its own git directory,
+// when it got no root for it.
 func Beside(main string) Registration {
 	return Registration{Name: ContextName(main), Main: main, Root: besideRoot(main), Prefix: defaultPrefix}
 }
@@ -193,8 +196,10 @@ func ContextName(clone string) string {
 
 // Register adds a context and writes its first settings. It refuses a name
 // already taken, a repository already registered, and a pool directory
-// another context uses, since dv could not tell those contexts apart. The new
-// context appears all at once: no reader sees it half written.
+// another context uses, since dv could not tell those contexts apart, and
+// anything at all while a context's settings file cannot be read, since that
+// context may hold either. The new context appears all at once: no reader
+// sees it half written.
 func Register(ctx context.Context, registration Registration) (Context, error) {
 	normalized, err := registration.normalized(ctx)
 	if err != nil {
@@ -247,6 +252,9 @@ func (r Registration) CheckNew(ctx context.Context) error {
 	}
 	existing, err := readRegistrations(ctx)
 	if err != nil {
+		return err
+	}
+	if err := existing.refuseUnreadable(); err != nil {
 		return err
 	}
 	if err := refuseTakenName(planned.Name); err != nil {
@@ -309,14 +317,20 @@ func (r Registration) LaidOut(ctx context.Context) bool {
 	if err != nil {
 		return false
 	}
-	root, err := os.Stat(expandHome(r.Root))
+	return pooledIn(gitx.ParseWorktrees(out), r.Root, r.Prefix)
+}
+
+// pooledIn reports whether at least one of worktrees sits directly in root,
+// named prefix and a number as a pool names them.
+func pooledIn(worktrees []gitx.Worktree, root, prefix string) bool {
+	rootInfo, err := os.Stat(expandHome(root))
 	if err != nil {
 		return false
 	}
-	for _, worktree := range gitx.ParseWorktrees(out) {
+	for _, worktree := range worktrees {
 		parent, err := os.Stat(filepath.Dir(worktree.Path))
-		inRoot := err == nil && os.SameFile(parent, root)
-		if inRoot && pooledName(filepath.Base(worktree.Path), r.Prefix) {
+		inRoot := err == nil && os.SameFile(parent, rootInfo)
+		if inRoot && pooledName(filepath.Base(worktree.Path), prefix) {
 			return true
 		}
 	}
@@ -387,11 +401,14 @@ func create(name string, fill func(staged Context) error) (Context, error) {
 }
 
 // refuseClaimed refuses a registration whose name, repository or pool
-// directory an existing context already has. main is the main worktree of
-// the clone it registers, wherever that clone is now.
+// directory an existing context already has, or may have. main is the main
+// worktree of the clone it registers, wherever that clone is now.
 func (r Registration) refuseClaimed(ctx context.Context, main string) error {
 	existing, err := readRegistrations(ctx)
 	if err != nil {
+		return err
+	}
+	if err := existing.refuseUnreadable(); err != nil {
 		return err
 	}
 	if err := refuseTakenName(r.Name); err != nil {
@@ -401,6 +418,19 @@ func (r Registration) refuseClaimed(ctx context.Context, main string) error {
 		return err
 	}
 	return existing.refuseRoot(r.Root)
+}
+
+// refuseUnreadable refuses to register anything while a context's settings
+// file cannot be read: dv cannot tell which repository and pool directory
+// that context holds, so a registration might give either to a second
+// context.
+func (existing registrations) refuseUnreadable() error {
+	if len(existing.unreadable) == 0 {
+		return nil
+	}
+	broken := existing.unreadable[0]
+	return fmt.Errorf("dv registers no context while a context's settings file cannot be read: %w; fix that file or forget the context %s",
+		broken.Err, broken.Context.Name())
 }
 
 // refuseTakenName refuses a name some context already has, even one whose

@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -46,6 +47,34 @@ func TestUpgradePrintsItsNoticeOnce(t *testing.T) {
 	}
 }
 
+// A run killed after it copied [dev], before it showed the notice, leaves the
+// notice to the next run, which shows it once.
+func TestAKilledRunLeavesTheUpgradeNoticeToTheNext(t *testing.T) {
+	home := testrepo.Isolate(t)
+	r := testrepo.Build(t, filepath.Join(home, "code"), testrepo.Beside, 1)
+	setOlder(t, "repo", r.Main, "envLine", "PORT={name}", "palette", "ember")
+	t.Chdir(r.Main)
+	ctx := context.Background()
+	// The run that copies [dev] dies here, before its notice.
+	if _, done, err := config.Upgrade(ctx); err != nil || !done {
+		t.Fatalf("Upgrade = %v, %v", done, err)
+	}
+
+	var code int
+	notice := captureStderr(t, func() { code = Main(ctx, []string{"ls"}, "test") })
+	want := strings.Join([]string{
+		"dv: copied [dev] from your global git config into ~/config/dv: the context app (~/code/app, pool ~/code/app-worktrees, envLine in contexts/app/env); palette for all contexts.",
+		"dv ignores [dev] from now on; once no older dv needs it, remove it with git config --global --remove-section dev",
+	}, "\n") + "\n"
+	if code != 0 || notice != want {
+		t.Fatalf("the next run: exit %d, stderr\n%s\nwant\n%s", code, notice, want)
+	}
+	notice = captureStderr(t, func() { code = Main(ctx, []string{"ls"}, "test") })
+	if code != 0 || notice != "" {
+		t.Fatalf("the run after: exit %d, stderr %q", code, notice)
+	}
+}
+
 // The upgrade runs before dv resolves where it stands, so a stored
 // repository is a context by the time the command looks for one.
 func TestUpgradeRunsBeforeTheCommandResolves(t *testing.T) {
@@ -84,7 +113,7 @@ func TestUpgradeNoticeNamesWhatStayedBehind(t *testing.T) {
 			[]string{
 				"dv: copied [dev] from your global git config into ~/config/dv: user for all contexts.",
 				copied,
-				"dv: ~/gone cannot become a context: stat ~/gone: no such file or directory; root, envLine stay in [dev].",
+				"dv: ~/gone cannot become a context: stat ~/gone: no such file or directory; root and envLine stay in [dev].",
 			},
 		},
 		{
@@ -93,7 +122,37 @@ func TestUpgradeNoticeNamesWhatStayedBehind(t *testing.T) {
 			[]string{
 				"dv: copied [dev] from your global git config into ~/config/dv.",
 				copied,
-				"dv: prefix, envLine from [dev] go to each clone with an older pool when dv first runs in it.",
+				"dv: prefix and envLine from [dev] go to each clone with an older pool when dv first runs in it.",
+			},
+		},
+		{
+			config.Upgraded{
+				Repository:         config.RepositoryRefused{Path: filepath.Join(home, "gone"), Reason: errors.New("stat ~/gone: no such file or directory")},
+				RepositorySettings: []string{"envLine"},
+			},
+			true, nil,
+			[]string{
+				"dv: copied [dev] from your global git config into ~/config/dv.",
+				copied,
+				"dv: ~/gone cannot become a context: stat ~/gone: no such file or directory; envLine stays in [dev].",
+			},
+		},
+		{
+			config.Upgraded{Repository: config.NoRepository{}, RepositorySettings: []string{"envLine"}},
+			true, nil,
+			[]string{
+				"dv: copied [dev] from your global git config into ~/config/dv.",
+				copied,
+				"dv: envLine from [dev] goes to each clone with an older pool when dv first runs in it.",
+			},
+		},
+		{
+			config.Upgraded{Repository: config.NoRepository{}, RepositorySettings: []string{"root", "syncEnv", "envLine"}},
+			true, nil,
+			[]string{
+				"dv: copied [dev] from your global git config into ~/config/dv.",
+				copied,
+				"dv: root, syncEnv, and envLine from [dev] go to each clone with an older pool when dv first runs in it.",
 			},
 		},
 		{
@@ -156,7 +215,7 @@ func TestFollowingTheUpgradeNoticeNeverOverwritesAHandEditedEnv(t *testing.T) {
 	t.Chdir(home)
 	var code int
 	notice := captureStderr(t, func() { code = Main(ctx, []string{"ls"}, "test") })
-	if want := "\ndv: syncEnv, envLine from [dev] go to each clone with an older pool when dv first runs in it.\n"; code != 1 || !strings.Contains(notice, want) {
+	if want := "\ndv: syncEnv and envLine from [dev] go to each clone with an older pool when dv first runs in it.\n"; code != 1 || !strings.Contains(notice, want) {
 		t.Fatalf("the first run, from home: exit %d, stderr\n%s", code, notice)
 	}
 
@@ -178,6 +237,53 @@ func TestFollowingTheUpgradeNoticeNeverOverwritesAHandEditedEnv(t *testing.T) {
 		if data, _ := os.ReadFile(filepath.Join(worktree, ".env")); string(data) != before[worktree] {
 			t.Fatalf("%s/.env = %q, want %q", filepath.Base(worktree), data, before[worktree])
 		}
+	}
+}
+
+// The older dv managed any clone DEV_REPO picked with [dev]'s settings, even
+// with dev.repo naming another, and wrote that clone's .env files from them.
+// Once dv registers the clone's older pool, sync finds every .env as it
+// should be: it neither rewrites nor flags any of them.
+func TestAClonePickedThroughDevRepoKeepsEveryEnv(t *testing.T) {
+	home := testrepo.Isolate(t)
+	app := testrepo.BuildClone(t, filepath.Join(home, "code"), "app", 0)
+	docs := testrepo.BuildClone(t, filepath.Join(home, "code"), "docs", 2)
+	setOlder(t, "repo", app.Main, "syncEnv", "true", "envLine", "DB=docs_{name}")
+	worktrees := []string{docs.Main, docs.Slot(1), docs.Slot(2)}
+	writeDated(t, filepath.Join(docs.Root, ".env"), "TOKEN=2\n", time.Now().Add(-2*time.Hour))
+	for _, worktree := range worktrees {
+		writeDated(t, filepath.Join(worktree, ".env"), "TOKEN=2\nDB=docs_"+filepath.Base(worktree)+"\n", time.Now().Add(-time.Hour))
+	}
+	envFiles := func() map[string]string {
+		files := map[string]string{}
+		for _, worktree := range worktrees {
+			path := filepath.Join(worktree, ".env")
+			data, _ := os.ReadFile(path)
+			info, _ := os.Stat(path)
+			files[path] = info.ModTime().String() + "\n" + string(data)
+		}
+		return files
+	}
+	before := envFiles()
+	ctx := context.Background()
+
+	t.Chdir(docs.Slot(1))
+	var code int
+	captureStderr(t, func() {
+		captureStdout(t, func() { code = Main(ctx, []string{"ls"}, "test") })
+	})
+	if code != 0 {
+		t.Fatalf("the first run in docs: exit %d", code)
+	}
+	var changes string
+	warnings := captureStderr(t, func() {
+		changes = captureStdout(t, func() { code = Main(ctx, []string{"sync", "env"}, "test") })
+	})
+	if code != 0 || changes != "Everything is in sync.\n" || warnings != "" {
+		t.Fatalf("dv sync env: exit %d, stdout %q, stderr %q; want nothing to do", code, changes, warnings)
+	}
+	if after := envFiles(); !maps.Equal(before, after) {
+		t.Fatalf("the .env files changed:\nbefore %v\nafter  %v", before, after)
 	}
 }
 
@@ -208,6 +314,44 @@ func TestEveryOlderPoolBecomesAContextWhereDvRuns(t *testing.T) {
 	registered, _, err := config.Contexts(ctx)
 	if err != nil || len(registered) != 3 {
 		t.Fatalf("contexts = %v, %v", registered, err)
+	}
+}
+
+// Inside a clone made with --separate-git-dir, and inside its linked
+// worktrees, every command runs as it does in any clone, and the older pool
+// beside its git directory becomes its context.
+func TestEveryCommandWorksInACloneWithASeparateGitDirectory(t *testing.T) {
+	home := testrepo.Isolate(t)
+	gitDirectory := filepath.Join(home, "git", "app")
+	app := testrepo.BuildSeparateGitDir(t, filepath.Join(home, "code"), "app", gitDirectory, 0)
+	linked := filepath.Join(home, "elsewhere", "hotfix")
+	app.Git(app.Main, "worktree", "add", "-q", "--detach", linked, "origin/main")
+	ctx := context.Background()
+	run := func(dir string, args ...string) (int, string) {
+		t.Helper()
+		t.Chdir(dir)
+		var code int
+		stderr := captureStderr(t, func() {
+			captureStdout(t, func() { code = Main(ctx, args, "test") })
+		})
+		return code, stderr
+	}
+
+	for _, dir := range []string{app.Main, linked} {
+		if code, stderr := run(dir, "config", "palette"); code != 0 || stderr != "" {
+			t.Fatalf("dv config palette in %s: exit %d, stderr %q", dir, code, stderr)
+		}
+	}
+	if code, stderr := run(app.Main, "ls"); code != 1 || !strings.Contains(stderr, "not in a context: "+app.Main+" is a clone dv does not manage yet") {
+		t.Fatalf("dv ls in the clone: exit %d, stderr %q", code, stderr)
+	}
+
+	app.Git(app.Main, "worktree", "add", "-q", "--detach", filepath.Join(gitDirectory+"-worktrees", "dev-1"), "origin/main")
+	if code, stderr := run(app.Main, "ls"); code != 0 || !strings.Contains(stderr, "is now the context app") {
+		t.Fatalf("dv ls in the clone with an older pool: exit %d, stderr %q", code, stderr)
+	}
+	if code, stderr := run(linked, "ls"); code != 0 || stderr != "" {
+		t.Fatalf("dv ls in the linked worktree: exit %d, stderr %q", code, stderr)
 	}
 }
 

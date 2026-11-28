@@ -110,14 +110,30 @@ func BuildClone(t testing.TB, dir, name string, slots int) *Repo {
 	return r
 }
 
-// build makes r's bare origin, its clone at r.Main, and slots pool slots.
-func (r *Repo) build(origin string, slots int) {
+// BuildSeparateGitDir creates a repository like BuildClone whose clone keeps
+// its git directory at gitDir rather than inside it, as `git clone
+// --separate-git-dir` makes it. Call it after Isolate.
+func BuildSeparateGitDir(t testing.TB, dir, name, gitDir string, slots int) *Repo {
+	t.Helper()
+	r := &Repo{T: t, Dir: dir, Main: filepath.Join(dir, name)}
+	r.Root = r.Main + "-worktrees"
+	// git creates the git directory but not its parent.
+	if err := os.MkdirAll(filepath.Dir(gitDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.build(filepath.Join(dir, name+"-origin.git"), slots, "--separate-git-dir", gitDir)
+	return r
+}
+
+// build makes r's bare origin, its clone at r.Main with any further clone
+// options, and slots pool slots.
+func (r *Repo) build(origin string, slots int, cloneOptions ...string) {
 	r.T.Helper()
 	if err := os.MkdirAll(r.Dir, 0o755); err != nil {
 		r.T.Fatal(err)
 	}
 	r.Git(r.Dir, "init", "--bare", "-q", origin)
-	r.Git(r.Dir, "clone", "-q", origin, r.Main)
+	r.Git(r.Dir, append(append([]string{"clone", "-q"}, cloneOptions...), origin, r.Main)...)
 	r.Write(r.Main, "README.md", "hello\n")
 	r.Write(r.Main, ".gitignore", ".env\n")
 	r.Git(r.Main, "add", ".")

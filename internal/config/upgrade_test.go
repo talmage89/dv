@@ -2,6 +2,7 @@ package config_test
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -9,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -216,6 +219,52 @@ func TestUpgradeDatesTheEnvSuffixBeforeEveryEnv(t *testing.T) {
 	}
 }
 
+// What Upgrade carried waits until a run takes it to report, and of runs
+// taking it at once, exactly one gets it, as Upgrade carried it.
+func TestTheUpgradeIsReportedOnce(t *testing.T) {
+	for what, setUp := range map[string]func(t *testing.T, home string){
+		"a repository carried": func(t *testing.T, home string) {
+			r := testrepo.Build(t, home, testrepo.Beside, 1)
+			setOlder(t, "repo", r.Main, "envLine", "PORT={name}", "palette", "ember")
+		},
+		"a repository refused": func(t *testing.T, home string) {
+			setOlder(t, "repo", filepath.Join(home, "gone"), "syncEnv", "true", "user", "alex")
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			home := testrepo.Isolate(t)
+			setUp(t, home)
+			upgraded := mustUpgrade(t)
+
+			const runs = 8
+			taken := make(chan config.Upgraded, runs)
+			var takers sync.WaitGroup
+			for range runs {
+				takers.Go(func() {
+					report, found, err := config.TakeUnreportedUpgrade()
+					if err != nil {
+						t.Errorf("TakeUnreportedUpgrade: %v", err)
+					}
+					if found {
+						taken <- report
+					}
+				})
+			}
+			takers.Wait()
+			close(taken)
+			if len(taken) != 1 {
+				t.Fatalf("%d runs took the report", len(taken))
+			}
+			if report := <-taken; fmt.Sprint(report) != fmt.Sprint(upgraded) {
+				t.Fatalf("the report = %+v, want %+v", report, upgraded)
+			}
+			if report, found, err := config.TakeUnreportedUpgrade(); found || err != nil {
+				t.Fatalf("a later run took %+v, %v", report, err)
+			}
+		})
+	}
+}
+
 func TestUpgradeRunsOnce(t *testing.T) {
 	home := testrepo.Isolate(t)
 	r := testrepo.Build(t, home, testrepo.Beside, 1)
@@ -363,20 +412,79 @@ func TestOlderPoolsTakeTheRepositorySettingsDevKept(t *testing.T) {
 	}
 }
 
-// The repository settings [dev] held for the repository it named were that
-// repository's alone, so another clone's older pool keeps the defaults.
-func TestAnotherOlderPoolKeepsTheDefaultsWhenDevNamedARepository(t *testing.T) {
+// The older dv applied [dev]'s repository settings to any clone DEV_REPO
+// picked, as it did to the one dev.repo named, so another clone's older pool,
+// laid out with [dev]'s prefix, is found and takes every one of them.
+func TestAClonePickedThroughDevRepoTakesDevsSettings(t *testing.T) {
 	home := testrepo.Isolate(t)
-	app := testrepo.BuildClone(t, home, "app", 1).Main
-	docs := testrepo.BuildClone(t, home, "docs", 1).Main
-	setOlder(t, "repo", app, "syncEnv", "true", "envLine", "DB=app_{name}")
-	if repository := asContext(t, mustUpgrade(t)); repository.Main != app || !repository.EnvSuffix {
+	app := testrepo.BuildClone(t, home, "app", 0)
+	docs := testrepo.BuildClone(t, home, "docs", 0)
+	docs.Git(docs.Main, "worktree", "add", "-q", "--detach", filepath.Join(docs.Root, "wt-1"), "origin/main")
+	setOlder(t, "repo", app.Main, "prefix", "wt-", "syncEnv", "true", "envLine", "DB=app_{name}", "syncClaude", "false")
+	if repository := asContext(t, mustUpgrade(t)); repository.Main != app.Main {
 		t.Fatalf("repository = %+v", repository)
 	}
 
-	repository := registeredAs(t, registerOlderPool(t, docs))
-	if settings := settingsIn(t, repository.Context.File().Path); !slices.Contains(settings, "dv.syncenv=false") || repository.EnvSuffix {
-		t.Fatalf("docs: settings %v, env suffix %v", settings, repository.EnvSuffix)
+	repository := registeredAs(t, registerOlderPool(t, docs.Main))
+	want := []string{"dv.main=" + docs.Main, "dv.root=" + docs.Root, "dv.prefix=wt-", "dv.syncenv=true", "dv.syncclaude=false"}
+	if got := settingsIn(t, repository.Context.File().Path); !slices.Equal(got, want) {
+		t.Fatalf("docs: settings %v, want %v", got, want)
+	}
+	if got := readFile(t, repository.Context.EnvSuffixPath()); got != "DB=app_{name}\n" {
+		t.Fatalf("docs: env suffix = %q", got)
+	}
+	if _, changed, _ := repository.Context.EnvSuffix(); !changed.Equal(time.Unix(0, 0)) {
+		t.Fatalf("docs: the env suffix is dated %v, not before every .env", changed)
+	}
+}
+
+// The older dv took a clone's main worktree as git lists it, so for a clone
+// made with --separate-git-dir it derived the pool beside the git directory.
+// Upgrade and older pools keep that pool, with the clone itself as main.
+func TestTheOlderPoolOfACloneWithASeparateGitDirectory(t *testing.T) {
+	home := testrepo.Isolate(t)
+	gitDirectory := filepath.Join(home, "git", "app")
+	app := testrepo.BuildSeparateGitDir(t, filepath.Join(home, "code"), "app", gitDirectory, 0)
+	olderPool := gitDirectory + "-worktrees"
+	app.Git(app.Main, "worktree", "add", "-q", "--detach", filepath.Join(olderPool, "dev-1"), "origin/main")
+	setOlder(t, "envLine", "PORT={name}")
+	mustUpgrade(t)
+
+	repository := registeredAs(t, registerOlderPool(t, app.Main))
+	if repository.Main != app.Main || repository.Root != olderPool || !repository.EnvSuffix {
+		t.Fatalf("repository = %+v, want main %s and pool %s", repository, app.Main, olderPool)
+	}
+	if err := repository.Context.Forget(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	// The same clone named by dev.repo, on a fresh upgrade.
+	if err := os.RemoveAll(settingsDir(t)); err != nil {
+		t.Fatal(err)
+	}
+	setOlder(t, "repo", app.Main)
+	if repository := asContext(t, mustUpgrade(t)); repository.Main != app.Main || repository.Root != olderPool {
+		t.Fatalf("dev.repo's repository = %+v, want main %s and pool %s", repository, app.Main, olderPool)
+	}
+}
+
+// [dev]'s root held the pool of a clone the older dv managed with it; a clone
+// whose worktrees sit beside it had its pool there, so it keeps the beside
+// root rather than one another pool is in.
+func TestAnOlderPoolKeepsDevsRootOnlyWhenItIsThere(t *testing.T) {
+	home := testrepo.Isolate(t)
+	pools := filepath.Join(home, "pools")
+	app := testrepo.BuildClone(t, home, "app", 0)
+	app.Git(app.Main, "worktree", "add", "-q", "--detach", filepath.Join(pools, "dev-1"), "origin/main")
+	docs := testrepo.BuildClone(t, home, "docs", 1)
+	setOlder(t, "root", pools, "envLine", "PORT={name}")
+	mustUpgrade(t)
+
+	if repository := registeredAs(t, registerOlderPool(t, app.Main)); repository.Root != pools {
+		t.Fatalf("app: repository = %+v, want its pool at %s", repository, pools)
+	}
+	if repository := registeredAs(t, registerOlderPool(t, docs.Main)); repository.Root != docs.Root || !repository.EnvSuffix {
+		t.Fatalf("docs: repository = %+v, want its pool at %s", repository, docs.Root)
 	}
 }
 
@@ -407,6 +515,71 @@ func TestAForgottenOlderPoolStaysForgotten(t *testing.T) {
 		t.Fatal(err)
 	}
 	noOlderPool(t, app)
+}
+
+// The carry checks the forgotten repositories under the settings lock, so the
+// repository dev.repo names stays forgotten when an upgrade killed before its
+// shared file is completed after the context was forgotten.
+func TestUpgradeNeverRegistersAForgottenRepositoryAgain(t *testing.T) {
+	home := testrepo.Isolate(t)
+	r := testrepo.Build(t, home, testrepo.Beside, 1)
+	setOlder(t, "repo", r.Main, "user", "alex")
+	if err := asContext(t, mustUpgrade(t)).Context.Forget(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	shared, _ := config.SharedFile()
+	if err := os.Remove(shared.Path); err != nil {
+		t.Fatal(err)
+	}
+
+	upgraded := mustUpgrade(t)
+	if refused, ok := upgraded.Repository.(config.RepositoryRefused); !ok || !strings.Contains(refused.Reason.Error(), "forgotten") {
+		t.Fatalf("repository = %#v, want it refused as forgotten", upgraded.Repository)
+	}
+	if registered, _, _ := config.Contexts(context.Background()); len(registered) != 0 {
+		t.Fatalf("contexts = %v", registered)
+	}
+}
+
+// A context forgotten after RegisterOlderPool found its older pool, but
+// before it took the settings lock, stays forgotten: the carry checks again
+// once it holds the lock.
+func TestAForgetBeforeTheLockKeepsAnOlderPoolForgotten(t *testing.T) {
+	home := testrepo.Isolate(t)
+	r := testrepo.Build(t, home, testrepo.Beside, 1)
+	lockPath := filepath.Join(settingsDir(t), ".lock")
+	writeFile(t, lockPath, "")
+	lock, err := os.OpenFile(lockPath, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { lock.Close() })
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	type registered struct {
+		repository config.UpgradedRepository
+		err        error
+	}
+	result := make(chan registered)
+	go func() {
+		repository, _, err := config.RegisterOlderPool(context.Background(), r.Main)
+		result <- registered{repository, err}
+	}()
+
+	// Long past its first check, it waits for the lock while dv forgets the
+	// context, recording the repository as Forget does under the lock.
+	time.Sleep(time.Second)
+	writeFile(t, filepath.Join(settingsDir(t), "forgotten"), filepath.Join(r.Main, ".git")+"\n")
+	lock.Close()
+
+	got := <-result
+	if _, isContext := got.repository.(config.RepositoryAsContext); isContext || got.err != nil {
+		t.Fatalf("RegisterOlderPool = %#v, %v; want the forgotten repository left alone", got.repository, got.err)
+	}
+	if listed, _, _ := config.Contexts(context.Background()); len(listed) != 0 {
+		t.Fatalf("contexts = %v", listed)
+	}
 }
 
 // A run killed while registering an older pool leaves staging and a lock

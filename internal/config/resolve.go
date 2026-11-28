@@ -372,16 +372,34 @@ func mainWorktree(ctx context.Context, path string) (string, error) {
 		return "", fmt.Errorf("%s: bare repositories are not supported", path)
 	}
 	main := worktrees[0].Path
-	// git lists a submodule's main worktree as the submodule's git directory,
-	// which has no .git of its own; the working tree is where that
-	// directory's core.worktree points.
+	// git lists the main worktree as the repository's git directory when the
+	// working tree does not hold it: a submodule's, or one a clone made with
+	// --separate-git-dir keeps elsewhere. That directory has no .git of its
+	// own.
 	listedGitDirectory := exists(main) && !exists(filepath.Join(main, ".git"))
 	if !listedGitDirectory {
 		return main, nil
 	}
-	workingTree, err := gitx.Run(ctx, main, "rev-parse", "--path-format=absolute", "--show-toplevel")
-	if err != nil {
-		return "", fmt.Errorf("%s has no working tree dv can find: %s", path, gitx.Message(err))
+	return workingTreeOf(ctx, main, path), nil
+}
+
+// workingTreeOf finds the main working tree of the repository whose git
+// directory is gitDirectory, for path inside one of its worktrees. A
+// submodule's git directory names its working tree in core.worktree. A
+// separate git directory names none, so only a path inside that working tree
+// shows where it is; from anywhere else, such as a linked worktree, the git
+// directory stands in for it, as git lists it.
+func workingTreeOf(ctx context.Context, gitDirectory, path string) string {
+	if named, err := gitx.Run(ctx, gitDirectory, "rev-parse", "--path-format=absolute", "--show-toplevel"); err == nil {
+		return named
 	}
-	return workingTree, nil
+	out, err := gitx.Run(ctx, path, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir")
+	if err != nil {
+		return gitDirectory
+	}
+	toplevel, ownGitDirectory, _ := strings.Cut(out, "\n")
+	if sameDirectory(ownGitDirectory, gitDirectory) {
+		return toplevel
+	}
+	return gitDirectory
 }

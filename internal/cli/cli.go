@@ -149,7 +149,7 @@ func fail(err error) int {
 // outside a context.
 func (s *session) withRepo(fn func(*pool.Repo) int) int {
 	notice, location, basis, err := s.locate()
-	printNotice(notice)
+	printNotice(notice.take())
 	if err != nil {
 		return fail(err)
 	}
@@ -244,10 +244,11 @@ func (s *session) runTUI() int {
 		out = tty
 	}
 	notice, location, _, err := s.locate()
-	// The interface shows the notice once home opens. When it fails before
-	// that, or may have, the terminal shows the notice with the error.
+	// The interface shows the notice once home opens, so it is taken only as
+	// the interface starts. When it fails before showing it, or may have, the
+	// terminal shows the notice with the error.
 	failWithNotice := func(err error) int {
-		printNotice(notice)
+		printNotice(notice.take())
 		return fail(err)
 	}
 	if err != nil {
@@ -255,9 +256,10 @@ func (s *session) runTUI() int {
 	}
 	current, inContext := location.(config.InContext)
 	if !inContext {
-		// The set-up screen draws below the cursor, so the notice stays above it.
-		printNotice(notice)
-		notice = nil
+		// The set-up screen draws below the cursor, so the notice stays above
+		// it, and nothing shows it again.
+		printNotice(notice.take())
+		notice.lines = nil
 		suggestion := ""
 		if unregistered, ok := location.(config.InRepository); ok {
 			suggestion = unregistered.Main
@@ -275,7 +277,7 @@ func (s *session) runTUI() int {
 	if err != nil {
 		return failWithNotice(err)
 	}
-	res, err := tui.Run(s.ctx, repo.Config, repo, tui.Options{Version: s.version, CanCD: canCD(s.legacy), Notice: notice}, opts...)
+	res, err := tui.Run(s.ctx, repo.Config, repo, tui.Options{Version: s.version, CanCD: canCD(s.legacy), Notice: notice.take()}, opts...)
 	// Zellij keeps one kitty keyboard flag per screen rather than a stack, so
 	// the TUI's flag can survive onto the main screen and the shell then gets
 	// Ctrl+L as ESC[108;5u. Reset both keyboard protocols back on the shell's screen.
@@ -677,7 +679,7 @@ func (s *session) scale(r *pool.Repo, args []string) int {
 // the file the setting's scope names.
 func (s *session) config(args []string) int {
 	notice, location, _, err := s.locate()
-	printNotice(notice)
+	printNotice(notice.take())
 	if err != nil {
 		return fail(err)
 	}

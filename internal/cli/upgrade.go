@@ -15,32 +15,57 @@ import (
 // the first time this version runs, before it looks, so a repository the
 // older dv managed is a context by then, and an older pool wherever dv
 // stands in a clone that has one. It returns the notice saying what that
-// wrote, and warns at once about any context it had to leave out.
-func (s *session) locate() (notice []string, location config.Location, basis config.Basis, err error) {
-	upgraded, fromGitConfig, err := config.Upgrade(s.ctx)
-	if err != nil {
-		return nil, nil, 0, fmt.Errorf("carry over an older dv's settings: %w", err)
+// wrote, to take as it is shown, and warns at once about any context it had
+// to leave out.
+func (s *session) locate() (notice *pendingNotice, location config.Location, basis config.Basis, err error) {
+	notice = &pendingNotice{}
+	if _, _, err := config.Upgrade(s.ctx); err != nil {
+		return notice, nil, 0, fmt.Errorf("carry over an older dv's settings: %w", err)
 	}
 	location, basis, unreadable, err := config.Resolve(s.ctx, "")
 	warnUnreadable(unreadable)
 	if err != nil {
-		return upgradeNotice(upgraded, fromGitConfig, nil), nil, 0, err
+		return notice, nil, 0, err
 	}
 
-	var pool config.UpgradedRepository
 	if clone, inClone := location.(config.InRepository); inClone {
 		found, hasPool, err := config.RegisterOlderPool(s.ctx, clone.Main)
 		if err != nil {
-			return upgradeNotice(upgraded, fromGitConfig, nil), nil, 0, fmt.Errorf("carry over an older dv's pool: %w", err)
+			return notice, nil, 0, fmt.Errorf("carry over an older dv's pool: %w", err)
 		}
 		if hasPool {
-			pool = found
+			notice.pool = found
 		}
 		if registered, ok := found.(config.RepositoryAsContext); ok {
 			location = config.InContext{Context: registered.Context}
 		}
 	}
-	return upgradeNotice(upgraded, fromGitConfig, pool), location, basis, nil
+	return notice, location, basis, nil
+}
+
+// pendingNotice is the notice saying what carrying an older dv's setup
+// wrote, until a front end is about to show it. Only then does it take the
+// copy of [dev]'s report, so a run killed sooner leaves that to the next run,
+// and no two runs show it.
+type pendingNotice struct {
+	pool  config.UpgradedRepository // the older pool found where dv stands, or nil
+	lines []string
+	taken bool
+}
+
+// take returns the notice's lines, taking the copy of [dev]'s report the
+// first time; later calls return the same lines.
+func (n *pendingNotice) take() []string {
+	if n.taken {
+		return n.lines
+	}
+	n.taken = true
+	upgraded, fromGitConfig, err := config.TakeUnreportedUpgrade()
+	n.lines = upgradeNotice(upgraded, fromGitConfig, n.pool)
+	if err != nil {
+		n.lines = append(n.lines, "dv: cannot say what copying [dev] wrote: "+err.Error())
+	}
+	return n.lines
 }
 
 // warnUnreadable names each context dv left out because its settings file
@@ -120,11 +145,11 @@ func upgradeNotice(upgraded config.Upgraded, fromGitConfig bool, pool config.Upg
 // older pool found where dv stands that cannot, else repository settings no
 // context took, which wait for each older pool.
 func leftBehind(upgraded config.Upgraded, pool config.UpgradedRepository, shorten func(string) string) (string, bool) {
-	settings := strings.Join(upgraded.RepositorySettings, ", ")
+	settings := upgraded.RepositorySettings
 	if refused, ok := upgraded.Repository.(config.RepositoryRefused); ok {
 		line := fmt.Sprintf("dv: %s cannot become a context: %v", shorten(refused.Path), refused.Reason)
-		if settings != "" {
-			line += "; " + settings + " stay in [dev]"
+		if len(settings) > 0 {
+			line += "; " + listed(settings) + " " + agreeing(settings, "stays", "stay") + " in [dev]"
 		}
 		return line + ".", true
 	}
@@ -133,10 +158,32 @@ func leftBehind(upgraded config.Upgraded, pool config.UpgradedRepository, shorte
 	}
 	_, namedNone := upgraded.Repository.(config.NoRepository)
 	_, poolTookThem := pool.(config.RepositoryAsContext)
-	if namedNone && settings != "" && !poolTookThem {
-		return "dv: " + settings + " from [dev] go to each clone with an older pool when dv first runs in it.", true
+	if namedNone && len(settings) > 0 && !poolTookThem {
+		return "dv: " + listed(settings) + " from [dev] " + agreeing(settings, "goes", "go") + " to each clone with an older pool when dv first runs in it.", true
 	}
 	return "", false
+}
+
+// listed joins names as a sentence lists them: "envLine", "syncEnv and
+// envLine", "root, syncEnv, and envLine".
+func listed(names []string) string {
+	switch len(names) {
+	case 1:
+		return names[0]
+	case 2:
+		return names[0] + " and " + names[1]
+	default:
+		return strings.Join(names[:len(names)-1], ", ") + ", and " + names[len(names)-1]
+	}
+}
+
+// agreeing is the form of a verb whose subject is names: singular for one
+// name, plural for several.
+func agreeing(names []string, singular, plural string) string {
+	if len(names) == 1 {
+		return singular
+	}
+	return plural
 }
 
 func olderPoolRefused(refused config.RepositoryRefused, shorten func(string) string) string {
