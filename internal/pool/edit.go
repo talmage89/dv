@@ -1,0 +1,131 @@
+package pool
+
+import (
+	"slices"
+	"time"
+)
+
+// An Edit is one change an action makes to the pool. Applied to a snapshot
+// with With, it shows the action's result before git finishes, so an
+// interface can show the action landed the moment it starts.
+type Edit struct {
+	apply func(*Snapshot)
+}
+
+// With returns a copy of the snapshot with edits applied in order. The
+// snapshot itself never changes.
+func (s *Snapshot) With(edits ...Edit) *Snapshot {
+	edited := &Snapshot{
+		Main:     s.Main,
+		Slots:    slices.Clone(s.Slots),
+		External: slices.Clone(s.External),
+		Branches: make(map[string]*Branch, len(s.Branches)),
+		TakenAt:  s.TakenAt,
+	}
+	for name, b := range s.Branches {
+		copied := *b
+		edited.Branches[name] = &copied
+	}
+	for _, edit := range edits {
+		edit.apply(edited)
+	}
+	return edited
+}
+
+// CheckedOut is checking branch out into worktree. A branch that exists only
+// on origin appears as a new local branch, and a parked branch is unparked,
+// as Checkout does.
+func CheckedOut(branch, worktree string) Edit {
+	return Edit{func(s *Snapshot) {
+		b := s.Branches[branch]
+		if b == nil {
+			b = &Branch{Name: branch}
+			s.Branches[branch] = b
+		}
+		s.eachSlot(func(slot *Slot) {
+			if slot.Path == worktree {
+				slot.Branch = branch
+			}
+		})
+		b.Worktree = worktree
+		b.Parked = false
+		b.LastActive = time.Now()
+	}}
+}
+
+// Detached is freeing the worktree holding branch, keeping the branch.
+func Detached(branch string) Edit {
+	return Edit{func(s *Snapshot) { s.freeWorktreeOf(branch) }}
+}
+
+// Parked is parking branch: its worktree is freed and it stays listed.
+func Parked(branch string) Edit {
+	return Edit{func(s *Snapshot) {
+		s.freeWorktreeOf(branch)
+		if b := s.Branches[branch]; b != nil {
+			b.Parked = true
+		}
+	}}
+}
+
+// Unparked is removing branch's park mark.
+func Unparked(branch string) Edit {
+	return Edit{func(s *Snapshot) {
+		if b := s.Branches[branch]; b != nil {
+			b.Parked = false
+		}
+	}}
+}
+
+// Removed is deleting branch, freeing its worktree first.
+func Removed(branch string) Edit {
+	return Edit{func(s *Snapshot) {
+		s.freeWorktreeOf(branch)
+		delete(s.Branches, branch)
+	}}
+}
+
+// freeWorktreeOf detaches every worktree but main that holds branch, as the
+// pool operations never free main.
+func (s *Snapshot) freeWorktreeOf(branch string) {
+	s.eachSlot(func(slot *Slot) {
+		if slot.Branch == branch && !slot.Main {
+			slot.Branch = ""
+		}
+	})
+	if b := s.Branches[branch]; b != nil && b.Worktree != s.Main.Path {
+		b.Worktree = ""
+	}
+}
+
+func (s *Snapshot) eachSlot(fn func(*Slot)) {
+	fn(&s.Main)
+	for i := range s.Slots {
+		fn(&s.Slots[i])
+	}
+	for i := range s.External {
+		fn(&s.External[i])
+	}
+}
+
+// NextFreeSlot returns the worktree the next checkout would land in, judged
+// from the caller's latest statuses and sessions rather than fresh reads, so
+// an interface can show it before git runs; a worktree whose status is not
+// known yet counts as clean. FreeSlot decides for real, by the same rule.
+func (s *Snapshot) NextFreeSlot(statuses map[string]Status, sessions map[string][]Session) (Slot, bool) {
+	return s.firstFreeSlot(sessions, func(path string) Status { return statuses[path] })
+}
+
+// firstFreeSlot returns the lowest-numbered slot that is detached, present on
+// disk, clean by statusOf, and has no agent session running.
+func (s *Snapshot) firstFreeSlot(sessions map[string][]Session, statusOf func(path string) Status) (Slot, bool) {
+	for _, slot := range s.Slots {
+		if !slot.Detached() || slot.Missing || len(sessions[slot.Path]) > 0 {
+			continue
+		}
+		if status := statusOf(slot.Path); status.Err == "" && !status.Dirty {
+			return slot, true
+		}
+	}
+	return Slot{}, false
+}

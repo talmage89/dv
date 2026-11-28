@@ -42,15 +42,11 @@ func (r *Repo) FreeSlot(ctx context.Context, snap *Snapshot) (Slot, error) {
 		}
 	}
 	sessions := Sessions(ctx, candidates)
-	for _, s := range snap.Slots {
-		if !s.Detached() || s.Missing || len(sessions[s.Path]) > 0 {
-			continue
-		}
-		if st := StatusOf(ctx, s.Path); st.Err == "" && !st.Dirty {
-			return s, nil
-		}
+	slot, ok := snap.firstFreeSlot(sessions, func(path string) Status { return StatusOf(ctx, path) })
+	if !ok {
+		return Slot{}, ErrNoFreeSlot
 	}
-	return Slot{}, ErrNoFreeSlot
+	return slot, nil
 }
 
 // CheckoutResult describes where a branch ended up.
