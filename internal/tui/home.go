@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -321,7 +320,7 @@ func (h *homeScreen) run(a *App, action keymap.Action) tea.Cmd {
 	case keymap.HomePark:
 		return h.park(a)
 	case keymap.HomeDetach:
-		return h.release(a)
+		return h.detach(a)
 	case keymap.HomeRemove:
 		return h.remove(a)
 	case keymap.HomeCopy:
@@ -363,183 +362,47 @@ func (h *homeScreen) activate(a *App) tea.Cmd {
 	if r.kind == rowCheckedOut {
 		return a.open(r.b.Worktree)
 	}
-	name, repo := r.name, a.repo
+	name := r.name
 	verb := "checking out"
 	if r.kind == rowRemote {
 		verb = "fetching"
 	}
-	checkout := step{
-		row:  name,
-		verb: verb,
-		work: func(ctx context.Context) opResult {
-			res, err := repo.Checkout(ctx, name)
-			if err != nil {
-				return opResult{err: friendly(err)}
-			}
-			return opResult{cd: res.Path, touched: []string{res.Path}, toast: "Checked out " + name}
-		},
-	}
+	checkout := step{row: name, verb: verb, work: checkoutWork(a.repo, name, "Checked out "+name)}
 	if slot, ok := a.snap.NextFreeSlot(a.statuses, a.sessions); ok {
 		checkout.edits = []pool.Edit{pool.CheckedOut(name, slot.Path)}
 	}
 	return a.runOp(action{label: verb + " " + name, steps: []step{checkout}})
 }
 
+// park parks the selected branch, freeing its worktree, or unparks it when
+// it is parked. A branch that is not checked out is only marked.
 func (h *homeScreen) park(a *App) tea.Cmd {
 	r, ok := h.selected(a)
 	if !ok || r.kind == rowRemote {
 		return nil
 	}
-	name, repo, worktree := r.name, a.repo, r.b.Worktree
 	if r.kind == rowParked {
-		unpark := step{
-			row:   name,
-			verb:  "unparking",
-			edits: []pool.Edit{pool.Unparked(name)},
-			work: func(ctx context.Context) opResult {
-				if err := repo.Unpark(ctx, name); err != nil {
-					return opResult{err: err}
-				}
-				return opResult{toast: "Unparked " + name + " (search to find it)"}
-			},
-		}
-		return a.runOp(action{label: "unparking " + name, steps: []step{unpark}})
+		return unpark(a, r.b)
 	}
-	do := func() tea.Cmd {
-		park := step{
-			row:   name,
-			verb:  "parking",
-			edits: []pool.Edit{pool.Parked(name)},
-			work: func(ctx context.Context) opResult {
-				var res opResult
-				if worktree != "" {
-					res.touched = []string{worktree}
-				}
-				if _, err := repo.Park(ctx, name, pool.RefuseChanges); err != nil {
-					res.err = friendly(err)
-					return res
-				}
-				res.toast = "Parked " + name
-				return res
-			},
-		}
-		return a.runOp(action{label: "parking " + name, steps: []step{park}})
-	}
-	if r.kind == rowCheckedOut {
-		if err := h.checkReleasable(a, r); err != nil {
-			a.notify(levelWarn, err.Error())
-			return nil
-		}
-		if len(a.sessions[worktree]) > 0 {
-			a.confirm("park", []string{stBold.Render(name), "",
-				"A Claude session is running in this worktree. Parking detaches it, so the session will find itself on " + a.repo.Base + " instead of " + name + ".",
-			}, false, "park anyway", do)
-			return nil
-		}
-	}
-	return do()
+	return h.free(a, parking, r.b)
 }
 
-func (h *homeScreen) release(a *App) tea.Cmd {
+// detach frees the selected branch's worktree, keeping the branch.
+func (h *homeScreen) detach(a *App) tea.Cmd {
 	r, ok := h.selected(a)
 	if !ok || r.kind != rowCheckedOut {
 		return nil
 	}
-	if err := h.checkReleasable(a, r); err != nil {
-		a.notify(levelWarn, err.Error())
-		return nil
-	}
-	name, repo, worktree := r.name, a.repo, r.b.Worktree
-	do := func() tea.Cmd {
-		detach := step{
-			row:   name,
-			verb:  "detaching",
-			edits: []pool.Edit{pool.Detached(name)},
-			work: func(ctx context.Context) opResult {
-				res := opResult{touched: []string{worktree}}
-				if _, err := repo.Detach(ctx, name, pool.RefuseChanges); err != nil {
-					res.err = friendly(err)
-					return res
-				}
-				res.toast = "Freed the worktree holding " + name + " and kept the branch"
-				return res
-			},
-		}
-		return a.runOp(action{label: "detaching " + name, steps: []step{detach}})
-	}
-	if len(a.sessions[worktree]) > 0 {
-		a.confirm("detach", []string{stBold.Render(name), "",
-			"A Claude session is running in this worktree. Detaching moves it off " + name + ".",
-		}, false, "detach anyway", do)
-		return nil
-	}
-	return do()
+	return h.free(a, detaching, r.b)
 }
 
-// checkReleasable refuses early, with a clear message, when the worktree has
-// changes. The pool re-checks before acting.
-func (h *homeScreen) checkReleasable(a *App, r row) error {
-	if r.b.Worktree == a.snap.Main.Path {
-		return fmt.Errorf("%s is checked out in the main worktree", r.name)
-	}
-	if st := a.statuses[r.b.Worktree]; st.Dirty {
-		return fmt.Errorf("%s has %s; commit, stash, or discard them first", r.name, plural(st.Files, "uncommitted change", "uncommitted changes"))
-	}
-	return nil
-}
-
+// remove deletes the selected branch, freeing its worktree first.
 func (h *homeScreen) remove(a *App) tea.Cmd {
 	r, ok := h.selected(a)
 	if !ok || r.kind == rowRemote {
 		return nil
 	}
-	if r.b.Worktree != "" {
-		if err := h.checkReleasable(a, r); err != nil {
-			a.notify(levelWarn, err.Error())
-			return nil
-		}
-	}
-	name, repo := r.name, a.repo
-	stake, err := repo.Stake(a.ctx, a.snap, name, a.statuses, a.sessions)
-	if err != nil {
-		a.notify(levelError, err.Error())
-		return nil
-	}
-	var lines []string
-	danger := stake.OnlyOnBranch > 0
-	if danger {
-		lines = append(lines, stErr.Render(plural(stake.OnlyOnBranch, "commit exists", "commits exist")+" only in this branch and will be lost."))
-	} else {
-		lines = append(lines, "Every commit is on another branch or on origin too.")
-	}
-	if r.b.Worktree != "" {
-		lines = append(lines, "Its worktree is freed.")
-		if len(a.sessions[r.b.Worktree]) > 0 {
-			lines = append(lines, stWarn.Render("A Claude session is running in that worktree."))
-		}
-	}
-	worktree := r.b.Worktree
-	a.confirm("remove", append([]string{stBold.Render(name), ""}, lines...), danger, "remove", func() tea.Cmd {
-		remove := step{
-			row:   name,
-			verb:  "removing",
-			edits: []pool.Edit{pool.Removed(name)},
-			work: func(ctx context.Context) opResult {
-				var res opResult
-				if worktree != "" {
-					res.touched = []string{worktree}
-				}
-				if _, err := repo.Remove(ctx, name, pool.RefuseChanges); err != nil {
-					res.err = friendly(err)
-					return res
-				}
-				res.toast = "Removed " + name
-				return res
-			},
-		}
-		return a.runOp(action{label: "removing " + name, steps: []step{remove}})
-	})
-	return nil
+	return h.free(a, removing, r.b)
 }
 
 func (h *homeScreen) copy(a *App) tea.Cmd {

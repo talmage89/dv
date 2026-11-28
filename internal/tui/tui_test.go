@@ -319,20 +319,6 @@ func TestRemoteRowOffersFetch(t *testing.T) {
 	}
 }
 
-func TestParkRefusesDirtyWorktreeInUI(t *testing.T) {
-	r := testrepo.New(t, 1)
-	r.Checkout(1, "me/spike")
-	r.Write(r.Slot(1), "test.md", "")
-	a := newTestApp(t)
-	press(a, keys.Key(keymap.HomePark))
-	if len(a.actions) != 0 {
-		t.Fatal("park started despite uncommitted changes")
-	}
-	if a.toast == nil || !strings.Contains(a.toast.text, "uncommitted") {
-		t.Fatalf("toast = %+v", a.toast)
-	}
-}
-
 func TestOutBuf(t *testing.T) {
 	var o outBuf
 	o.write([]byte("progress 10%\rprogress 100%\nred \x1b[31mtext\x1b[0m\x1b[2K done\r\n"))

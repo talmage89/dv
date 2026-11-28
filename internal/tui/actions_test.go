@@ -485,63 +485,6 @@ func writeHook(t *testing.T, r *testrepo.Repo, name, body string) {
 	}
 }
 
-// me/a and me/b point at the same unpushed commit. While git still removes
-// me/a, the prompt for removing me/b must say the commit lives only there:
-// once both are gone, it is on no ref.
-func TestRemovePromptCountsABranchBeingRemovedAsGone(t *testing.T) {
-	r := testrepo.New(t, 1)
-	r.Checkout(1, "me/a")
-	r.Write(r.Slot(1), "work.txt", "work\n")
-	r.Git(r.Slot(1), "add", "work.txt")
-	r.Git(r.Slot(1), "commit", "-qm", "unpushed work")
-	r.Git(r.Slot(1), "checkout", "-q", "--detach", "origin/main")
-	r.Git(r.Main, "branch", "me/b", "me/a")
-	// Deleting me/a takes a while, as it can behind another action's turn.
-	writeHook(t, r, "reference-transaction", `#!/bin/sh
-[ "$1" = prepared ] || exit 0
-grep -q ' refs/heads/me/a$' && sleep 2
-exit 0
-`)
-	a := newTestApp(t)
-
-	a.Update(tea.PasteMsg{Content: "me/a"})
-	press(a, keys.Key(keymap.HomeRemove))
-	if a.modal == nil || a.modal.danger {
-		t.Fatal("removing me/a, whose commit me/b holds too, should ask without danger")
-	}
-	removingA := press(a, "y")
-	press(a, "esc")
-	a.Update(tea.PasteMsg{Content: "me/b"})
-	press(a, keys.Key(keymap.HomeRemove))
-	if a.modal == nil {
-		t.Fatalf("no prompt for me/b; toast %+v", a.toast)
-	}
-	prompt := stripANSI(strings.Join(a.modal.lines, " "))
-	if !a.modal.danger || !strings.Contains(prompt, "1 commit exists only in this branch") {
-		t.Fatalf("prompt for me/b while me/a is being removed = %q (danger %v)", prompt, a.modal.danger)
-	}
-	press(a, "esc")
-	finishAction(t, a, removingA)
-}
-
-// Remove's row, activity line and message use the spec's word, as its key
-// and prompt do.
-func TestRemoveSaysRemoving(t *testing.T) {
-	r := testrepo.New(t, 1)
-	r.Checkout(1, "me/a")
-	a := newTestApp(t)
-
-	press(a, keys.Key(keymap.HomeRemove))
-	cmd := press(a, "y")
-	if verb, _ := a.rowVerb("me/a"); verb != "removing" || a.workingLabel() != "removing me/a" {
-		t.Fatalf("row verb %q, activity %q; want removing", verb, a.workingLabel())
-	}
-	finishAction(t, a, cmd)
-	if a.toast == nil || a.toast.text != "Removed me/a" {
-		t.Fatalf("toast = %+v, want Removed me/a", a.toast)
-	}
-}
-
 var ctrlC = tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
 
 // Asked to quit while an action works, the interface stays open and says

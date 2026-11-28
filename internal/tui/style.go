@@ -206,39 +206,6 @@ func panel(title string, body []string, w, h int, focused bool) string {
 	return strings.Join(lines, "\n")
 }
 
-// box draws a rounded box of exactly w×h cells with title set into the top
-// border, like `╭─ Title ────╮`. Only dialogs use it.
-func box(title string, body []string, w, h int, focused bool) string {
-	if w < 4 || h < 2 {
-		return ""
-	}
-	bc := stMuted
-	ts := stMuted // focus shows in the title, not a colored border
-	if focused {
-		ts = stBold
-	}
-	inner := w - 2
-	var top string
-	if title != "" {
-		t := " " + truncate(title, inner-4) + " "
-		top = bc.Render("╭─") + ts.Render(t) + bc.Render(strings.Repeat("─", max(inner-1-width(t), 0))+"╮")
-	} else {
-		top = bc.Render("╭" + strings.Repeat("─", inner) + "╮")
-	}
-	lines := make([]string, 0, h)
-	lines = append(lines, top)
-	side := bc.Render("│")
-	for i := 0; i < h-2; i++ {
-		line := ""
-		if i < len(body) {
-			line = body[i]
-		}
-		lines = append(lines, side+" "+pad(line, inner-2)+" "+side)
-	}
-	lines = append(lines, bc.Render("╰"+strings.Repeat("─", inner)+"╯"))
-	return strings.Join(lines, "\n")
-}
-
 // Forms share one layout: a lowercase label column, then the value. Notes
 // under a form start at the value column.
 const labelW = 10 // same column as branch names on the home screen

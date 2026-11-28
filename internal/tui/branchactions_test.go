@@ -1,0 +1,322 @@
+package tui
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/talmage89/dv/internal/pool"
+	"github.com/talmage89/dv/internal/testrepo"
+	"github.com/talmage89/dv/keymap"
+)
+
+// lastAction is the newest entry of the action log.
+func lastAction(t *testing.T, a *App) pool.Action {
+	t.Helper()
+	actions, err := a.repo.Actions()
+	if err != nil || len(actions) == 0 {
+		t.Fatalf("action log = %v, %v; want an entry", actions, err)
+	}
+	return actions[0]
+}
+
+// promptText is the open prompt's body as plain text on one line.
+func promptText(t *testing.T, a *App) string {
+	t.Helper()
+	if a.modal == nil {
+		t.Fatalf("no prompt is open; toast %+v", a.toast)
+	}
+	lines, _ := a.modal.content(200)
+	return stripANSI(strings.Join(lines, " "))
+}
+
+// dirtyBranch checks me/work out in dev-1 with one uncommitted change of
+// each kind.
+func dirtyBranch(r *testrepo.Repo) {
+	r.Checkout(1, "me/work")
+	r.Write(r.Slot(1), "README.md", "edited\n")
+	r.Write(r.Slot(1), "untracked.txt", "untracked\n")
+}
+
+func TestDetachGoesAheadAtOnceWhenNothingIsAtStake(t *testing.T) {
+	r := testrepo.New(t, 1)
+	r.Checkout(1, "me/work")
+	commit := r.Git(r.Main, "rev-parse", "me/work")
+	a := newTestApp(t)
+
+	cmd := press(a, keys.Key(keymap.HomeDetach))
+	if a.modal != nil {
+		t.Fatal("detaching a clean worktree with no session asked")
+	}
+	if a.snap.Branches["me/work"].Worktree != "" {
+		t.Fatal("the detach did not land at once")
+	}
+	finishAction(t, a, cmd)
+	if a.toast == nil || a.toast.text != "Detached me/work; dev-1 is free" {
+		t.Fatalf("toast = %+v", a.toast)
+	}
+	entry := lastAction(t, a)
+	if entry.Kind != pool.ActionDetach || entry.Branch != "me/work" || entry.Commit != commit || entry.Worktree != r.Slot(1) || entry.Stash != "" {
+		t.Fatalf("entry = %+v", entry)
+	}
+}
+
+// The prompt names every change at stake and offers to stash them; s keeps
+// them all in a stash whose commit the action log records.
+func TestDetachAsksAboutChangesAndStashingKeepsThem(t *testing.T) {
+	r := testrepo.New(t, 1)
+	dirtyBranch(r)
+	a := newTestApp(t)
+
+	press(a, keys.Key(keymap.HomeDetach))
+	if prompt := promptText(t, a); !strings.Contains(prompt, "2 uncommitted changes are discarded. Press s to stash them first.") {
+		t.Fatalf("prompt = %q", prompt)
+	}
+	if hints := stripANSI(renderHints(a.hints(), 100)); !strings.Contains(hints, "y detach   s stash and detach   n cancel") {
+		t.Fatalf("hints = %q", hints)
+	}
+	if len(a.actions) != 0 {
+		t.Fatal("the detach started before the answer")
+	}
+
+	finishAction(t, a, press(a, keys.Key(keymap.ModalStash)))
+	entry := lastAction(t, a)
+	if entry.Stash == "" || entry.Discarded != 0 {
+		t.Fatalf("entry = %+v, want the stash recorded and nothing discarded", entry)
+	}
+	stashed := r.Git(r.Main, "show", "--name-only", "--format=", entry.Stash+"^3")
+	if stashed != "untracked.txt" || !strings.Contains(a.toast.text, "stashed its changes as "+pool.ShortCommit(entry.Stash)) {
+		t.Fatalf("stash holds %q, toast %+v", stashed, a.toast)
+	}
+	if status := r.Git(r.Slot(1), "status", "--porcelain"); status != "" {
+		t.Fatalf("dev-1 is not clean: %s", status)
+	}
+}
+
+func TestDetachDiscardsOnlyWhenTheAnswerIsYes(t *testing.T) {
+	r := testrepo.New(t, 1)
+	dirtyBranch(r)
+	a := newTestApp(t)
+
+	press(a, keys.Key(keymap.HomeDetach))
+	press(a, "n")
+	if a.modal != nil || len(a.actions) != 0 {
+		t.Fatal("n did not cancel")
+	}
+	if _, err := os.Stat(filepath.Join(r.Slot(1), "untracked.txt")); err != nil {
+		t.Fatal("cancelling lost a change")
+	}
+
+	press(a, keys.Key(keymap.HomeDetach))
+	finishAction(t, a, press(a, "y"))
+	if entry := lastAction(t, a); entry.Discarded != 2 || entry.Stash != "" {
+		t.Fatalf("entry = %+v, want 2 discarded", entry)
+	}
+	if status := r.Git(r.Slot(1), "status", "--porcelain"); status != "" {
+		t.Fatalf("dev-1 is not clean: %s", status)
+	}
+}
+
+// A prompt asked only for a session said nothing about changes, so its yes
+// must not discard any: changes that appear after the screen read the
+// worktree as clean make the detach fail, and they stay.
+func TestAYesThatNamedNoChangesDiscardsNone(t *testing.T) {
+	r := testrepo.New(t, 1)
+	r.Checkout(1, "me/work")
+	r.ClaudeAgents(`[{"cwd": "` + r.Slot(1) + `", "kind": "interactive", "name": "chat", "status": "waiting"}]`)
+	a := newTestApp(t)
+	a.Update(a.loadSessions()())
+
+	press(a, keys.Key(keymap.HomeDetach))
+	prompt := promptText(t, a)
+	if !strings.Contains(prompt, "A Claude session is waiting for you in dev-1. Detaching moves it to origin/main.") ||
+		strings.Contains(prompt, "discarded") {
+		t.Fatalf("prompt = %q", prompt)
+	}
+	if a.modal.onStash != nil {
+		t.Fatal("a prompt naming no changes offered to stash them")
+	}
+	r.Write(r.Slot(1), "late.txt", "written while the prompt was open\n")
+	finishAction(t, a, press(a, "y"))
+	if a.toast == nil || a.toast.level != levelError {
+		t.Fatalf("toast = %+v, want the detach refused", a.toast)
+	}
+	if _, err := os.Stat(filepath.Join(r.Slot(1), "late.txt")); err != nil {
+		t.Fatal("a change the prompt never named was discarded")
+	}
+}
+
+// Until dv has read a worktree's status, the prompt cannot say it is clean:
+// it says any changes are discarded, and offers to stash them.
+func TestAnUnreadStatusIsNeverTakenForClean(t *testing.T) {
+	r := testrepo.New(t, 1)
+	r.Checkout(1, "me/work")
+	a := newTestApp(t)
+	delete(a.statuses, r.Slot(1))
+
+	press(a, keys.Key(keymap.HomePark))
+	if prompt := promptText(t, a); !strings.Contains(prompt, "dv has not read dev-1's status yet, so any uncommitted changes there are discarded.") {
+		t.Fatalf("prompt = %q", prompt)
+	}
+	if a.modal.onStash == nil {
+		t.Fatal("no stash offered")
+	}
+}
+
+// Removing decides from the snapshot alone: a branch whose commits may be
+// only its own asks at once, before git counts them, and never says fewer
+// than there may be; the count then fills the prompt in.
+func TestRemoveAsksBeforeCountingAndFillsTheCountIn(t *testing.T) {
+	r := testrepo.New(t, 1)
+	r.Checkout(1, "me/work")
+	r.Write(r.Slot(1), "work.txt", "work\n")
+	r.Git(r.Slot(1), "add", "work.txt")
+	r.Git(r.Slot(1), "commit", "-qm", "unpushed work")
+	commit := r.Git(r.Main, "rev-parse", "me/work")
+	a := newTestApp(t)
+
+	count := press(a, keys.Key(keymap.HomeRemove))
+	if prompt := promptText(t, a); !strings.Contains(prompt, "Up to 1 commit may exist only in this branch and would be lost. Counting…") {
+		t.Fatalf("prompt before the count = %q", prompt)
+	}
+	a.Update(mustFind[commitsCountedMsg](t, count))
+	if prompt := promptText(t, a); !strings.Contains(prompt, "1 commit exists only in this branch and will be lost.") {
+		t.Fatalf("prompt after the count = %q", prompt)
+	}
+	if _, danger := a.modal.content(80); !danger {
+		t.Fatal("losing a commit is not marked as danger")
+	}
+	finishAction(t, a, press(a, "y"))
+	entry := lastAction(t, a)
+	if entry.Kind != pool.ActionRemove || entry.Commit != commit {
+		t.Fatalf("entry = %+v", entry)
+	}
+}
+
+func TestRemoveGoesAheadAtOnceWhenEveryCommitIsElsewhere(t *testing.T) {
+	r := testrepo.New(t, 1)
+	r.Checkout(1, "me/a")
+	a := newTestApp(t)
+
+	cmd := press(a, keys.Key(keymap.HomeRemove))
+	if a.modal != nil {
+		t.Fatalf("removing a branch at the base asked: %q", promptText(t, a))
+	}
+	if verb, _ := a.rowVerb("me/a"); verb != "removing" || a.workingLabel() != "removing me/a" {
+		t.Fatalf("row verb %q, activity %q; want removing", verb, a.workingLabel())
+	}
+	finishAction(t, a, cmd)
+	if a.toast == nil || a.toast.text != "Removed me/a" {
+		t.Fatalf("toast = %+v, want Removed me/a", a.toast)
+	}
+	if entry := lastAction(t, a); entry.Kind != pool.ActionRemove || entry.Worktree != r.Slot(1) || entry.Commit == "" {
+		t.Fatalf("entry = %+v", entry)
+	}
+}
+
+// me/a and me/b point at the same unpushed commit. While git still removes
+// me/a, the count for removing me/b must say the commit lives only there:
+// once both are gone, it is on no ref.
+func TestRemovePromptCountsABranchBeingRemovedAsGone(t *testing.T) {
+	r := testrepo.New(t, 1)
+	r.Checkout(1, "me/a")
+	r.Write(r.Slot(1), "work.txt", "work\n")
+	r.Git(r.Slot(1), "add", "work.txt")
+	r.Git(r.Slot(1), "commit", "-qm", "unpushed work")
+	r.Git(r.Slot(1), "checkout", "-q", "--detach", "origin/main")
+	r.Git(r.Main, "branch", "me/b", "me/a")
+	// Deleting me/a takes a while, as it can behind another action's turn.
+	writeHook(t, r, "reference-transaction", `#!/bin/sh
+[ "$1" = prepared ] || exit 0
+grep -q ' refs/heads/me/a$' && sleep 2
+exit 0
+`)
+	a := newTestApp(t)
+
+	a.Update(tea.PasteMsg{Content: "me/a"})
+	a.Update(mustFind[commitsCountedMsg](t, press(a, keys.Key(keymap.HomeRemove))))
+	if prompt := promptText(t, a); !strings.Contains(prompt, "Every commit is on another branch or on origin too.") {
+		t.Fatalf("prompt for me/a, whose commit me/b holds too = %q", prompt)
+	}
+	removingA := press(a, "y")
+	press(a, "esc")
+	a.Update(tea.PasteMsg{Content: "me/b"})
+	a.Update(mustFind[commitsCountedMsg](t, press(a, keys.Key(keymap.HomeRemove))))
+	if prompt := promptText(t, a); !strings.Contains(prompt, "1 commit exists only in this branch") {
+		t.Fatalf("prompt for me/b while me/a is being removed = %q", prompt)
+	}
+	press(a, "esc")
+	finishAction(t, a, removingA)
+}
+
+func TestParkAndUnparkABranchNotCheckedOutAtOnce(t *testing.T) {
+	r := testrepo.New(t, 1)
+	r.Git(r.Main, "branch", "me/idle", "origin/main")
+	a := newTestApp(t)
+
+	a.Update(tea.PasteMsg{Content: "me/idle"})
+	finishAction(t, a, press(a, keys.Key(keymap.HomePark)))
+	if a.modal != nil || !parked(a.snap, "me/idle") || a.toast.text != "Parked me/idle" {
+		t.Fatalf("park: modal %v, toast %+v", a.modal, a.toast)
+	}
+	if entry := lastAction(t, a); entry.Kind != pool.ActionPark || entry.Worktree != "" {
+		t.Fatalf("entry = %+v", entry)
+	}
+	finishAction(t, a, press(a, keys.Key(keymap.HomePark)))
+	if parked(a.snap, "me/idle") {
+		t.Fatal("unpark did not take the mark off")
+	}
+	if entry := lastAction(t, a); entry.Kind != pool.ActionUnpark {
+		t.Fatalf("entry = %+v", entry)
+	}
+}
+
+// A warning from work that still succeeded, here a failing post-checkout
+// hook after the worktree moved, reaches the message line.
+func TestAFinishedActionsWarningReachesTheMessageLine(t *testing.T) {
+	r := testrepo.New(t, 1)
+	r.Checkout(1, "me/work")
+	writeHook(t, r, "post-checkout", "#!/bin/sh\necho 'hook says no' >&2\nexit 1\n")
+	a := newTestApp(t)
+
+	finishAction(t, a, press(a, keys.Key(keymap.HomeDetach)))
+	if a.toast == nil || a.toast.level != levelWarn || !strings.Contains(a.toast.text, "Detached me/work; dev-1 is free; git warned:") {
+		t.Fatalf("toast = %+v, want the detach with git's warning", a.toast)
+	}
+}
+
+func TestCheckoutIsRecorded(t *testing.T) {
+	r := testrepo.New(t, 1)
+	r.Git(r.Main, "branch", "me/idle", "origin/main")
+	a := newTestApp(t)
+
+	a.Update(tea.PasteMsg{Content: "me/idle"})
+	finishAction(t, a, press(a, "enter"))
+	entry := lastAction(t, a)
+	if entry.Kind != pool.ActionCheckout || entry.Worktree != r.Slot(1) || entry.Commit != r.Git(r.Main, "rev-parse", "me/idle") {
+		t.Fatalf("entry = %+v", entry)
+	}
+}
+
+// The prompt sits in a box over the dimmed screen, which keeps its frame at
+// every size.
+func TestThePromptIsDrawnOverTheDimmedScreen(t *testing.T) {
+	r := testrepo.New(t, 1)
+	dirtyBranch(r)
+	a := newTestApp(t)
+	press(a, keys.Key(keymap.HomeDetach))
+	for _, size := range [][2]int{{132, 36}, {100, 30}, {80, 24}, {60, 24}, {40, 12}} {
+		out := resize(t, a, size[0], size[1])
+		if !strings.Contains(out, "╭─ detach ") || !strings.Contains(out, "me/work") {
+			t.Errorf("at %dx%d the prompt is missing:\n%s", size[0], size[1], out)
+		}
+	}
+	a.Update(tea.WindowSizeMsg{Width: 132, Height: 36})
+	frame := lines(render(a))
+	if header := frame[0]; strings.Contains(header, "\x1b[1m") {
+		t.Errorf("the header under the prompt is not dimmed: %q", header)
+	}
+}

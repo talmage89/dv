@@ -378,6 +378,9 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case stepDoneMsg:
 		return a, a.stepDone(msg)
+	case commitsCountedMsg:
+		msg.stake.counted(msg.count, msg.err)
+		return a, nil
 	case quitHeldMsg:
 		a.quitting, a.modal = true, nil
 		return a, nil
@@ -444,8 +447,8 @@ func (a *App) View() tea.View {
 func (a *App) frame() string {
 	bodyH := a.h - 4
 	var body string
-	if a.modal != nil {
-		body = a.modal.view(a.w, bodyH)
+	if a.modal != nil && !a.modal.confirm {
+		body = a.modal.sheet(a.w, bodyH)
 	} else {
 		body = a.top().view(a, a.w, bodyH)
 	}
@@ -462,6 +465,9 @@ func (a *App) frame() string {
 	out = append(out, a.renderStatus(a.w), renderHints(a.hints(), a.w))
 	for i, l := range out {
 		out[i] = pad(l, a.w)
+	}
+	if a.modal != nil && a.modal.confirm {
+		a.modal.overlay(out[:len(out)-2], a.w)
 	}
 	return strings.Join(out, "\n")
 }
@@ -914,10 +920,24 @@ type step struct {
 
 // opResult is what a step's work reports back.
 type opResult struct {
-	toast   string
+	toast string
+	// warning is what the work could not do although it succeeded, such as
+	// a hook git ran failing; the message line shows it after the toast.
+	warning string
 	err     error
 	cd      string   // open this directory (quits the TUI)
 	touched []string // worktrees whose status should be recomputed
+}
+
+// message is what the message line says about a step that succeeded.
+func (res opResult) message() (level, string) {
+	switch {
+	case res.warning == "":
+		return levelInfo, res.toast
+	case res.toast == "":
+		return levelWarn, res.warning
+	}
+	return levelWarn, res.toast + "; " + res.warning
 }
 
 // runningAction follows an action from its start until git's reads show what
@@ -1080,8 +1100,8 @@ func (a *App) stepDone(msg stepDoneMsg) tea.Cmd {
 		}
 	} else {
 		ran.snapshotAfter = a.snapshotReads
-		if res.toast != "" {
-			a.notify(levelInfo, res.toast)
+		if lvl, text := res.message(); text != "" {
+			a.notify(lvl, text)
 		}
 	}
 	if len(recheck) > 0 {
