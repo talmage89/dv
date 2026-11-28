@@ -18,7 +18,6 @@ import (
 
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/x/ansi"
 
 	"github.com/talmage89/dv/internal/config"
 	"github.com/talmage89/dv/internal/pool"
@@ -318,6 +317,9 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.BackgroundColorMsg:
 		a.darkBackground = msg.IsDark()
 		setPalette(a.cfg.String(config.KeyPalette), a.darkBackground)
+	case previewDueMsg, previewLoadedMsg:
+		// The preview belongs to the home screen, which may be under another.
+		return a, a.stack[0].update(a, msg)
 	case tea.BlurMsg:
 		a.blurred = true // the animation loop stops at its next frame
 	case tea.FocusMsg:
@@ -435,37 +437,33 @@ func (a *App) View() tea.View {
 	return v
 }
 
-// maxWidth caps the content column so nothing drifts to the far edge of a
-// wide terminal.
-const maxWidth = 120
-
-// frame lays the screen out top-down: header, the screen's content, then the
-// status line and key hints right under it. Space left over stays empty at the
-// bottom rather than separating the hints from what they describe.
+// frame lays the screen out in fixed rows: the header and a blank row at the
+// top, the message and activity line and the key hints on the bottom two
+// rows, and the screen's content between them. Nothing the content does
+// moves the header or the bottom rows.
 func (a *App) frame() string {
-	cw := min(a.w, maxWidth)
-	header := a.renderHeader(cw)
-	bodyH := a.h - len(header) - 3 // blank row, status, hints
+	bodyH := a.h - 4
 	var body string
 	if a.modal != nil {
-		body = a.modal.view(cw, bodyH)
+		body = a.modal.view(a.w, bodyH)
 	} else {
-		body = a.top().view(a, cw, bodyH)
+		body = a.top().view(a, a.w, bodyH)
 	}
 	lines := strings.Split(body, "\n")
-	for len(lines) > 0 && strings.TrimSpace(ansi.Strip(lines[len(lines)-1])) == "" {
-		lines = lines[:len(lines)-1]
+	out := make([]string, 0, a.h)
+	out = append(out, a.renderHeader(a.w), "")
+	for i := range bodyH {
+		line := ""
+		if i < len(lines) {
+			line = lines[i]
+		}
+		out = append(out, line)
 	}
-	out := append([]string{}, header...)
-	out = append(out, lines...)
-	out = append(out, "", a.renderStatus(cw), renderHints(a.hints(), cw))
-	for len(out) < a.h {
-		out = append(out, "")
-	}
+	out = append(out, a.renderStatus(a.w), renderHints(a.hints(), a.w))
 	for i, l := range out {
 		out[i] = pad(l, a.w)
 	}
-	return strings.Join(out[:a.h], "\n")
+	return strings.Join(out, "\n")
 }
 
 func (a *App) hints() []hint {
@@ -480,18 +478,67 @@ func (a *App) hints() []hint {
 	return a.top().hints(a)
 }
 
-// renderHeader is a breadcrumb (dv, the repo, the current screen) with
-// anything that needs attention on the right. When nothing does, the right
-// side stays empty.
-func (a *App) renderHeader(w int) []string {
+// renderHeader is a breadcrumb (dv, the context, the current screen) with
+// the pool's counts on the right, shortened to fit.
+func (a *App) renderHeader(w int) string {
 	title := stBold.Render("dv") + "  " + a.repo.Name()
-	if t, ok := a.top().(titled); ok {
+	if t, ok := a.top().(titled); ok && t.title() != "" {
 		title += stMuted.Render("  ›  ") + t.title()
 	}
 	if a.modal != nil && !a.modal.confirm {
 		title += stMuted.Render("  ›  ") + a.modal.title
 	}
-	var right []string
+	inner := w - 4
+	line := spread(title, a.counts(inner-width(title)-4), inner)
+	return "  " + pad(line, inner) + "  "
+}
+
+// counts summarizes the pool in the longest of its forms that fits in
+// maxWidth cells: every count in full, then the same in short words, then
+// only the free worktrees. Nothing fits below that.
+func (a *App) counts(maxWidth int) string {
+	checkedOut := len(a.snap.CheckedOut())
+	parked := len(a.snap.Parked())
+	gone, _ := a.goneCounts()
+	free, known := a.freeCount()
+	freeWords := func(none, counting string) string {
+		switch {
+		case !known:
+			return stMuted.Render(counting)
+		case free == 0:
+			return stWarn.Render(none)
+		}
+		return stMuted.Render(fmt.Sprintf("%d free", free))
+	}
+	separator := stMuted.Render(" · ")
+	form := func(checkedOutWords, none, counting, goneWords string) string {
+		parts := []string{stMuted.Render(fmt.Sprintf("%d %s", checkedOut, checkedOutWords)), freeWords(none, counting)}
+		if parked > 0 {
+			parts = append(parts, stMuted.Render(fmt.Sprintf("%d parked", parked)))
+		}
+		if gone > 0 {
+			parts = append(parts, stWarn.Render(fmt.Sprintf("%d %s", gone, goneWords)))
+		}
+		return strings.Join(parts, separator)
+	}
+	forms := []string{
+		form("checked out", "no free worktrees", "counting free…", "deleted on origin"),
+		form("out", "none free", "counting…", "gone"),
+		freeWords("none free", "counting…"),
+	}
+	for _, counts := range forms {
+		if width(counts) <= maxWidth {
+			return counts
+		}
+	}
+	return ""
+}
+
+// attention names what about the context needs a look before going on: the
+// main worktree off its usual branch or holding changes, and a shell that
+// dv cannot change the directory of.
+func (a *App) attention() string {
+	var notes []string
 	base := shortRef(a.repo.Base)
 	st := a.statuses[a.snap.Main.Path]
 	switch {
@@ -500,16 +547,14 @@ func (a *App) renderHeader(w int) []string {
 		if label == "" {
 			label = "detached"
 		}
-		right = append(right, stMuted.Render("main worktree on ")+label)
+		notes = append(notes, stMuted.Render("main worktree on ")+label)
 	case st.Dirty:
-		right = append(right, stMuted.Render("main worktree has changes"))
+		notes = append(notes, stMuted.Render("main worktree has changes"))
 	}
 	if !a.opts.CanCD {
-		right = append(right, stWarn.Render("no shell integration"))
+		notes = append(notes, stWarn.Render("no shell integration"))
 	}
-	inner := w - 4
-	line := spread(title, strings.Join(right, stMuted.Render("  ·  ")), inner)
-	return []string{"  " + pad(line, inner) + "  ", ""}
+	return strings.Join(notes, stMuted.Render("  ·  "))
 }
 
 // renderStatus draws the line above the key hints: a toast if one is showing,
@@ -568,12 +613,21 @@ func (a *App) notify(lvl level, text string) {
 
 // open quits the TUI, asking the shell to change into path.
 func (a *App) open(path string) tea.Cmd {
-	if !a.opts.CanCD {
-		a.notify(levelWarn, "Shell integration is not installed, so dv cannot change your directory. Run `dv install`.")
+	if a.cannotOpen() {
 		return nil
 	}
 	a.exit, a.cdTarget = ExitCD, path
 	return tea.Quit
+}
+
+// cannotOpen says so when dv runs without the shell integration, which it
+// needs to change the shell's directory.
+func (a *App) cannotOpen() bool {
+	if a.opts.CanCD {
+		return false
+	}
+	a.notify(levelWarn, "Shell integration is not installed, so dv cannot change your directory. Run `dv install`.")
+	return true
 }
 
 // openPicker quits the TUI, asking the command line to open the context

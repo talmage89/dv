@@ -55,27 +55,6 @@ func (a *App) confirm(title string, lines []string, danger bool, yesText string,
 	a.modal = &modal{title: title, lines: lines, confirm: true, danger: danger, yesText: yesText, onYes: onYes}
 }
 
-func (a *App) openHelp() {
-	var lines []string
-	secs := a.top().help()
-	keyW := 0
-	for _, sec := range secs {
-		for _, k := range sec.keys {
-			keyW = max(keyW, width(k.key))
-		}
-	}
-	for i, sec := range secs {
-		if i > 0 {
-			lines = append(lines, "")
-		}
-		lines = append(lines, stMuted.Render(strings.ToLower(sec.title)))
-		for _, k := range sec.keys {
-			lines = append(lines, pad(k.key, keyW)+"   "+stMuted.Render(k.desc))
-		}
-	}
-	a.modal = &modal{title: "keys", lines: lines, hang: keyW + 3}
-}
-
 func (m *modal) update(a *App, msg tea.KeyPressMsg) tea.Cmd {
 	if !m.confirm {
 		a.modal = nil
@@ -219,4 +198,5 @@ var (
 	_ initializer    = (*sweepScreen)(nil)
 	_ initializer    = (*scaleScreen)(nil)
 	_ interrupter    = (*runScreen)(nil)
+	_ interrupter    = (*helpScreen)(nil)
 )

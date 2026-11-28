@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,11 +15,14 @@ import (
 // The palette is deliberately minimal: the terminal's default foreground for
 // content, gray for secondary text and borders, and color only where it
 // carries meaning (red for uncommitted changes and errors, yellow for
-// warnings). Colors are ANSI indices so they follow the terminal's theme.
+// warnings, and in the preview green and red for lines added and removed and
+// yellow for commit hashes, as git colors them). Colors are ANSI indices so
+// they follow the terminal's theme.
 var (
 	colMuted = lipgloss.Color("8")
 	colWarn  = lipgloss.Color("3")
 	colErr   = lipgloss.Color("1")
+	colAdd   = lipgloss.Color("2")
 )
 
 var (
@@ -28,6 +32,9 @@ var (
 	stWarn  = lipgloss.NewStyle().Foreground(colWarn)
 	stErr   = lipgloss.NewStyle().Foreground(colErr)
 	stKey   = plain
+	stAdd   = lipgloss.NewStyle().Foreground(colAdd)
+	stDel   = lipgloss.NewStyle().Foreground(colErr)
+	stHash  = lipgloss.NewStyle().Foreground(colWarn)
 )
 
 // The selected entry is the one flourish in an otherwise monochrome
@@ -259,18 +266,69 @@ func note(text string, w int, st lipgloss.Style) []string {
 // rule is a horizontal separator for inside panels.
 func rule(w int) string { return stMuted.Render(strings.Repeat("─", max(w, 0))) }
 
-// hint is one key/description pair in the footer.
+// hint is one key/description pair in the footer. A hint without a key is a
+// label, drawn in bold.
 type hint struct{ key, desc string }
+
+// rankedHint is a hint on a row that drops hints when it is too narrow: the
+// highest rank first, and of equal ranks the later one. A negative rank never
+// drops.
+type rankedHint struct {
+	hint
+	rank int
+}
+
+// fitHints drops ranked hints until the rest fit in w cells.
+func fitHints(ranked []rankedHint, w int) []hint {
+	kept := slices.Clone(ranked)
+	for hintsWidth(kept) > w {
+		drop := -1
+		for i, candidate := range kept {
+			if candidate.rank >= 0 && (drop < 0 || candidate.rank >= kept[drop].rank) {
+				drop = i
+			}
+		}
+		if drop < 0 {
+			break
+		}
+		kept = slices.Delete(kept, drop, drop+1)
+	}
+	hints := make([]hint, len(kept))
+	for i, kept := range kept {
+		hints[i] = kept.hint
+	}
+	return hints
+}
+
+// hintSeparator is the space between two hints on the row.
+const hintSeparator = "   "
+
+func hintsWidth(ranked []rankedHint) int {
+	total := 0
+	for i, candidate := range ranked {
+		if i > 0 {
+			total += width(hintSeparator)
+		}
+		total += width(renderHint(candidate.hint))
+	}
+	return total
+}
+
+func renderHint(h hint) string {
+	if h.key == "" {
+		return stBold.Render(h.desc)
+	}
+	return stKey.Render(h.key) + " " + stMuted.Render(h.desc)
+}
 
 func renderHints(hs []hint, w int) string {
 	line := ""
 	for i, h := range hs {
-		part := stKey.Render(h.key) + " " + stMuted.Render(h.desc)
 		next := line
 		if i > 0 {
-			next += "   "
+			next += hintSeparator
 		}
-		next += part
+		next += renderHint(h)
 		if width(next)+4 > w {
 			break
 		}

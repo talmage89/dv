@@ -175,14 +175,26 @@ func TestHomeShowsWhatClaudeSessionsAreDoing(t *testing.T) {
 			t.Errorf("home is missing %q:\n%s", want, out)
 		}
 	}
-	details := map[string]string{
-		"me/first":  "claude: first-chat busy, first-review idle",
-		"me/second": "claude: second-agent (background) done",
+	previews := map[string][]string{
+		"me/first":  {"claude  first-chat     busy", "claude  first-review   idle"},
+		"me/second": {"claude  second-agent   done  background"},
 	}
-	for branch, want := range details {
+	details := map[string]string{
+		"me/first":  "claude: first-chat busy, first-review",
+		"me/second": "claude: second-agent (background)",
+	}
+	for branch, want := range previews {
 		a.Update(tea.PasteMsg{Content: branch})
-		if out := assertFrame(t, a); !strings.Contains(out, want) {
-			t.Errorf("detail for %s is missing %q:\n%s", branch, want, out)
+		a.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+		out := assertFrame(t, a)
+		for _, line := range want {
+			if !strings.Contains(out, line) {
+				t.Errorf("the preview of %s is missing %q:\n%s", branch, line, out)
+			}
+		}
+		a.Update(tea.WindowSizeMsg{Width: 60, Height: 24})
+		if out := assertFrame(t, a); !strings.Contains(out, details[branch]) {
+			t.Errorf("the compact detail of %s is missing %q:\n%s", branch, details[branch], out)
 		}
 		press(a, "esc")
 	}
