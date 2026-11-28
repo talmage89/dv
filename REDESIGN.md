@@ -323,3 +323,14 @@ Rulings and judgment calls made during delivery, newest last.
 - 2026-11-28, owner: no commits reach `main` until the owner approves the release candidate.
 - 2026-11-28, owner: the branch may be pushed so CI runs golangci-lint.
 - 2026-11-28, owner: REDESIGN.md and any other implementation-only markdown stay on this branch and never reach `main` or a release.
+- 2026-11-28, phase 1: settings files use git config syntax with one `[dv]` section in both files and today's key names; a context's clone is the `main` key; jump places are a multi-valued `jump` key.
+- 2026-11-28, phase 1: `envSource` is per context (its default follows the context's root). The worktree count is not stored; it is the number of pooled worktrees on disk.
+- 2026-11-28, phase 1: resolution picks the deepest match; at equal depth a repository match beats a pool match; `DEV_ROOT` changes the pool of the context dv is in, never which context that is; a selector names a context before it names a path.
+- 2026-11-28, phase 1: the upgrade copies `[dev]` once (into `older-pools` for clones found later), writes root, prefix, syncEnv and syncClaude explicitly and base and envSource only when `[dev]` set them, and dates the env suffix 1970 so the first sync never overwrites a hand-edited `.env`. Older pools are found wherever dv stands in an unregistered clone with the old layout. A forgotten repository is remembered and never registered again unless set-up or `dv init` is asked to. The notice is at most two lines, plus one naming settings left behind.
+- 2026-11-28, phase 1: while any context file is unreadable, nothing new is registered; that context is left out with a warning naming its file.
+- 2026-11-28, phase 1: the action log records `by` (sweep or scale) and has kinds for a worktree scale added or removed.
+- 2026-11-28, phase 1: one keymap action, `home.moved`, binds M, W and Z to one message saying where main, fresh and park went. Remove's verb and message are `removing` and `Removed <branch>`. The runJobs setting's label is "Exec parallelism" (Go name `KeyRunJobs`).
+- 2026-11-28, phase 1: discarding removes only files untracked under the branch's own ignore rules that are still untracked after the worktree moves, never through a symlink and never a directory; a file the branch ignores but the base tracks takes the base's copy, and copy says so.
+- 2026-11-28, phase 1: quitting while git works keeps the interface drawing and says what it waits for; a second ctrl+c cancels that work and a third closes the interface; failures that arrive after it closes print on stderr. Cancelling git sends SIGTERM and kills after two seconds.
+- 2026-11-28, phase 1: undoing a cancelled action runs to completion, and puts stashed changes back only into a clean worktree.
+
