@@ -204,12 +204,7 @@ func (s *runScreen) launch(a *App, i int) {
 	}
 	cmd := exec.Command(shell, "-c", s.command)
 	cmd.Dir = j.slot.Path
-	cmd.Env = append(os.Environ(),
-		"DV_WORKTREE="+j.slot.Path,
-		"DV_BRANCH="+j.slot.Branch,
-		"DV_MAIN="+a.repo.Main,
-		"DV_ROOT="+a.repo.Root,
-	)
+	cmd.Env = a.repo.CommandEnv(j.slot.Path, j.slot.Branch)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	// A backgrounded grandchild can hold the output pipe open forever; stop
 	// waiting for it shortly after the command itself exits.
