@@ -266,7 +266,38 @@ func Set(ctx context.Context, file File, key Key, value string) error {
 	if err := file.ready(key); err != nil {
 		return err
 	}
+	placesContext := key == KeyMain || key == KeyRoot
+	if file.ownedByContext && placesContext {
+		return setPlacement(ctx, file, key, values[0])
+	}
 	return writeValues(ctx, file.Path, key, values)
+}
+
+// setPlacement writes where a context lives, its main clone or its pool
+// directory, after refusing a value another context already has, by the rule
+// Register applies: dv could not tell two such contexts apart. It holds the
+// settings lock, so no registration claims the value meanwhile.
+func setPlacement(ctx context.Context, file File, key Key, value string) error {
+	unlock, err := lockSettings()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	existing, err := readRegistrations(ctx)
+	if err != nil {
+		return err
+	}
+	others := existing.except(filepath.Dir(file.Path))
+	switch key {
+	case KeyMain:
+		err = others.refuseRepository(ctx, value)
+	case KeyRoot:
+		err = others.refuseRoot(value)
+	}
+	if err != nil {
+		return err
+	}
+	return writeValues(ctx, file.Path, key, []string{value})
 }
 
 // ready makes sure a write of key can go into the file. The shared file's

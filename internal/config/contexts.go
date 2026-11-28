@@ -206,7 +206,7 @@ func Register(ctx context.Context, registration Registration) (Context, error) {
 		return Context{}, err
 	}
 	defer unlock()
-	if err := checkUnclaimed(ctx, normalized); err != nil {
+	if err := normalized.refuseClaimed(ctx, normalized.Main); err != nil {
 		return Context{}, err
 	}
 	return create(normalized.Name, func(staged Context) error {
@@ -318,39 +318,77 @@ func create(name string, fill func(staged Context) error) (Context, error) {
 	return registered, nil
 }
 
-// checkUnclaimed refuses a registration whose name, repository or pool
-// directory an existing context already has.
-func checkUnclaimed(ctx context.Context, claim Registration) error {
+// refuseClaimed refuses a registration whose name, repository or pool
+// directory an existing context already has. main is the main worktree of
+// the clone it registers, wherever that clone is now.
+func (r Registration) refuseClaimed(ctx context.Context, main string) error {
 	existing, err := readRegistrations(ctx)
 	if err != nil {
 		return err
 	}
-	// A context whose file cannot be read still holds its name.
-	_, nameTaken, err := Lookup(claim.Name)
+	if err := refuseTakenName(r.Name); err != nil {
+		return err
+	}
+	if err := existing.refuseRepository(ctx, main); err != nil {
+		return err
+	}
+	return existing.refuseRoot(r.Root)
+}
+
+// refuseTakenName refuses a name some context already has, even one whose
+// settings file cannot be read.
+func refuseTakenName(name string) error {
+	_, taken, err := Lookup(name)
 	if err != nil {
 		return err
 	}
-	if nameTaken {
-		return fmt.Errorf("a context named %s already exists; choose another name", claim.Name)
+	if taken {
+		return fmt.Errorf("a context named %s already exists; choose another name", name)
 	}
-	claimedRepository, err := commonDirInfo(ctx, claim.Main)
+	return nil
+}
+
+// refuseRepository refuses the repository whose main worktree is main when
+// one of the contexts already has it.
+func (existing registrations) refuseRepository(ctx context.Context, main string) error {
+	repository, err := commonDirInfo(ctx, main)
 	if err != nil {
 		return err
 	}
-	claimedRoot, claimedRootErr := os.Stat(claim.Root)
 	for _, other := range existing.readable {
-		if other.holdsRepository(ctx, claimedRepository) {
-			return fmt.Errorf("%s is already registered as the context %s", claim.Main, other.Name)
-		}
-		sameRoot := other.Root == claim.Root
-		if otherRoot, err := os.Stat(other.Root); err == nil && claimedRootErr == nil {
-			sameRoot = os.SameFile(claimedRoot, otherRoot)
-		}
-		if sameRoot {
-			return fmt.Errorf("the context %s already uses %s as its pool directory", other.Name, claim.Root)
+		if other.holdsRepository(ctx, repository) {
+			return fmt.Errorf("%s is already registered as the context %s", main, other.Name)
 		}
 	}
 	return nil
+}
+
+// refuseRoot refuses a pool directory one of the contexts already uses. A
+// directory that does not exist yet compares by its path.
+func (existing registrations) refuseRoot(root string) error {
+	claimed, claimedErr := os.Stat(root)
+	for _, other := range existing.readable {
+		sameRoot := other.Root == root
+		if otherRoot, err := os.Stat(other.Root); err == nil && claimedErr == nil {
+			sameRoot = os.SameFile(claimed, otherRoot)
+		}
+		if sameRoot {
+			return fmt.Errorf("the context %s already uses %s as its pool directory", other.Name, root)
+		}
+	}
+	return nil
+}
+
+// except leaves out the context whose directory is dir, so a context's own
+// settings never count as another's claim.
+func (existing registrations) except(dir string) registrations {
+	others := registrations{unreadable: existing.unreadable}
+	for _, registered := range existing.readable {
+		if registered.context.dir != dir {
+			others.readable = append(others.readable, registered)
+		}
+	}
+	return others
 }
 
 // contextOf returns the context registered for the repository whose main

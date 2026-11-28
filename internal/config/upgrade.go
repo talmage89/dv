@@ -317,7 +317,7 @@ func (o olderSettings) carry(ctx context.Context, path string) (RepositoryAsCont
 	if err != nil {
 		return RepositoryAsContext{}, refusal{err}
 	}
-	if err := checkUnclaimed(ctx, registration); err != nil {
+	if err := registration.refuseClaimed(ctx, registration.Main); err != nil {
 		return RepositoryAsContext{}, refusal{err}
 	}
 	settings, err := o.contextSettings(ctx)

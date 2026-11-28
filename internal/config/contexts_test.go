@@ -53,6 +53,36 @@ func TestUpgradeCarriesAHiddenClone(t *testing.T) {
 	}
 }
 
+// dv config main and root follow Register's rule: no two contexts share a
+// repository or a pool directory, since dv could not tell them apart.
+func TestSetRefusesAPlaceAnotherContextHas(t *testing.T) {
+	home := testrepo.Isolate(t)
+	app := testrepo.Build(t, filepath.Join(home, "a"), testrepo.Beside, 1)
+	held := app.Register("app")
+	docs := testrepo.Build(t, filepath.Join(home, "d"), testrepo.Beside, 1)
+	docs.Register("docs")
+	ctx := context.Background()
+	before := settingsIn(t, held.File().Path)
+
+	for key, value := range map[config.Key]string{config.KeyRoot: docs.Root, config.KeyMain: docs.Slot(1)} {
+		if err := config.Set(ctx, held.File(), key, value); err == nil || !strings.Contains(err.Error(), "context docs") {
+			t.Errorf("dv config %s %s: %v", key, value, err)
+		}
+	}
+	if after := settingsIn(t, held.File().Path); !slices.Equal(before, after) {
+		t.Fatalf("a refused value was written: %v", after)
+	}
+	locateIn(t, docs.Root, "docs")
+
+	// Its own repository, through any worktree, and a free pool directory
+	// are its to take.
+	for key, value := range map[config.Key]string{config.KeyMain: app.Slot(1), config.KeyRoot: filepath.Join(home, "pool")} {
+		if err := config.Set(ctx, held.File(), key, value); err != nil {
+			t.Errorf("dv config %s %s: %v", key, value, err)
+		}
+	}
+}
+
 // One context's broken settings file leaves that context out of matching and
 // listing, reported with its file, and stops dv nowhere else; it can still be
 // forgotten.
