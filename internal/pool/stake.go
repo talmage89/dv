@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/talmage89/dv/internal/gitx"
 )
@@ -13,8 +14,8 @@ import (
 type Stake struct {
 	// Worktree holds the branch; empty when it is not checked out.
 	Worktree string
-	// OnlyOnBranch counts the commits that no other branch, remote-tracking
-	// branch or tag reaches. Removing the branch loses them.
+	// OnlyOnBranch counts the commits that no other branch of the snapshot,
+	// remote-tracking branch or tag reaches. Removing the branch loses them.
 	OnlyOnBranch int
 	// Status is the worktree's uncommitted state, as the caller last read it.
 	Status Status
@@ -44,16 +45,18 @@ func (s Stake) RemoveAtOnce() bool {
 }
 
 // Stake reports what freeing or removing branch would put at stake. Commits
-// are counted fresh; the worktree's status and sessions come from the
-// caller's latest reads, as with PlanScale, so deciding whether to ask never
-// waits on git status. The pool operations check uncommitted changes again
-// before acting.
+// are counted fresh, against the other branches snap holds rather than every
+// branch git has: an interface passes the pool as its running actions will
+// leave it, so a branch another action is removing does not count as keeping
+// a commit. The worktree's status and sessions come from the caller's latest
+// reads, as with PlanScale, so deciding whether to ask never waits on git
+// status. The pool operations check uncommitted changes again before acting.
 func (r *Repo) Stake(ctx context.Context, snap *Snapshot, branch string, statuses map[string]Status, sessions map[string][]Session) (Stake, error) {
 	local, err := localBranch(snap, branch)
 	if err != nil {
 		return Stake{}, err
 	}
-	onlyOnBranch, err := r.commitsOnlyOn(ctx, branch)
+	onlyOnBranch, err := r.commitsOnlyOn(ctx, snap, branch)
 	if err != nil {
 		return Stake{}, err
 	}
@@ -66,14 +69,20 @@ func (r *Repo) Stake(ctx context.Context, snap *Snapshot, branch string, statuse
 	return stake, nil
 }
 
-// commitsOnlyOn counts the commits on branch that no other branch,
-// remote-tracking branch or tag reaches. Branch names cannot hold glob
-// characters, so the exclusion matches branch alone.
-func (r *Repo) commitsOnlyOn(ctx context.Context, branch string) (int, error) {
-	out, err := gitx.Run(ctx, r.Main, "rev-list", "--count", "refs/heads/"+branch,
-		"--not", "--exclude="+branch, "--branches", "--remotes", "--tags")
+// commitsOnlyOn counts the commits on branch that no other branch in snap,
+// remote-tracking branch or tag reaches. A branch snap holds that git does
+// not, such as one an action is about to create, reaches nothing yet.
+func (r *Repo) commitsOnlyOn(ctx context.Context, snap *Snapshot, branch string) (int, error) {
+	var otherBranches strings.Builder
+	for name := range snap.Branches {
+		if name != branch {
+			otherBranches.WriteString("^refs/heads/" + name + "\n")
+		}
+	}
+	out, err := gitx.RunInput(ctx, r.Main, []byte(otherBranches.String()),
+		"rev-list", "--count", "--ignore-missing", "refs/heads/"+branch, "--not", "--remotes", "--tags", "--stdin")
 	if err != nil {
 		return 0, fmt.Errorf("commits only on %s: %s", branch, gitx.Message(err))
 	}
-	return strconv.Atoi(out)
+	return strconv.Atoi(strings.TrimSpace(string(out)))
 }

@@ -441,3 +441,52 @@ func TestScalingAddsWorktreesThroughTheRunner(t *testing.T) {
 		t.Fatalf("dev-2 was not created: %v", err)
 	}
 }
+
+// writeHook installs a git hook shared by every worktree of r.
+func writeHook(t *testing.T, r *testrepo.Repo, name, body string) {
+	t.Helper()
+	common := r.Git(r.Main, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	r.Write(filepath.Join(common, "hooks"), name, body)
+	if err := os.Chmod(filepath.Join(common, "hooks", name), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// me/a and me/b point at the same unpushed commit. While git still removes
+// me/a, the prompt for removing me/b must say the commit lives only there:
+// once both are gone, it is on no ref.
+func TestRemovePromptCountsABranchBeingRemovedAsGone(t *testing.T) {
+	r := testrepo.New(t, 1)
+	r.Checkout(1, "me/a")
+	r.Write(r.Slot(1), "work.txt", "work\n")
+	r.Git(r.Slot(1), "add", "work.txt")
+	r.Git(r.Slot(1), "commit", "-qm", "unpushed work")
+	r.Git(r.Slot(1), "checkout", "-q", "--detach", "origin/main")
+	r.Git(r.Main, "branch", "me/b", "me/a")
+	// Deleting me/a takes a while, as it can behind another action's turn.
+	writeHook(t, r, "reference-transaction", `#!/bin/sh
+[ "$1" = prepared ] || exit 0
+grep -q ' refs/heads/me/a$' && sleep 2
+exit 0
+`)
+	a := newTestApp(t)
+
+	a.Update(tea.PasteMsg{Content: "me/a"})
+	press(a, keys.Key(keymap.HomeRemove))
+	if a.modal == nil || a.modal.danger {
+		t.Fatal("removing me/a, whose commit me/b holds too, should ask without danger")
+	}
+	removingA := press(a, "y")
+	press(a, "esc")
+	a.Update(tea.PasteMsg{Content: "me/b"})
+	press(a, keys.Key(keymap.HomeRemove))
+	if a.modal == nil {
+		t.Fatalf("no prompt for me/b; toast %+v", a.toast)
+	}
+	prompt := stripANSI(strings.Join(a.modal.lines, " "))
+	if !a.modal.danger || !strings.Contains(prompt, "1 commit exists only in this branch") {
+		t.Fatalf("prompt for me/b while me/a is being removed = %q (danger %v)", prompt, a.modal.danger)
+	}
+	press(a, "esc")
+	finishAction(t, a, removingA)
+}

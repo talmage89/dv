@@ -513,6 +513,41 @@ func TestStakeNamesWhatIsAtStake(t *testing.T) {
 	}
 }
 
+// Two branches point at the same unpushed commit. While an action removes
+// one, an interface shows it removed, and the other's stake, read from what
+// the interface shows, must count the commit as only on the other: removing
+// both leaves it on no ref.
+func TestStakeCountsOnlyTheBranchesTheSnapshotKeeps(t *testing.T) {
+	f := changedFixture(t, 1)
+	ctx := context.Background()
+	f.git(f.main, "branch", "me/copy", "me/work")
+	snap := f.snap()
+
+	both, err := f.repo.Stake(ctx, snap, "me/copy", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if both.OnlyOnBranch != 0 {
+		t.Fatalf("only on me/copy = %d while me/work holds its commit too", both.OnlyOnBranch)
+	}
+	removing, err := f.repo.Stake(ctx, snap.With(Removed("me/work")), "me/copy", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removing.OnlyOnBranch != 1 || removing.RemoveAtOnce() {
+		t.Fatalf("stake = %+v with me/work being removed, want its commit only on me/copy", removing)
+	}
+
+	// A branch the snapshot holds before git does reaches nothing.
+	creating, err := f.repo.Stake(ctx, snap.With(Removed("me/work"), CheckedOut("me/new", f.slot(1))), "me/copy", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if creating.OnlyOnBranch != 1 {
+		t.Fatalf("only on me/copy = %d with me/new not created yet", creating.OnlyOnBranch)
+	}
+}
+
 func TestStakeDecidesWhenToAsk(t *testing.T) {
 	clean := Status{CheckedAt: time.Now()}
 	cases := []struct {
