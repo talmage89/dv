@@ -274,15 +274,15 @@ func (k *Keymap) Is(key string, action Action) bool {
 
 // ListFocus returns the key a screen acts on while its list has focus.
 // Letters no longer type into a search there, so a lowercase letter stands
-// for its uppercase form, and p runs what P runs, unless an action in one of
-// scopes binds the letter itself, as home.list-down binds j. Any other key
-// comes back as it was.
-func (k *Keymap) ListFocus(key string, scopes ...Scope) string {
+// for its uppercase form, and p runs what P runs, unless an action in scope
+// binds the letter itself, as home.list-down binds j. Any other key comes
+// back as it was.
+func (k *Keymap) ListFocus(key string, scope Scope) string {
 	if len(key) != 1 || key[0] < 'a' || key[0] > 'z' {
 		return key
 	}
 	for action, keys := range k.bindings {
-		if slices.Contains(scopes, action.Scope()) && slices.Contains(keys, key) {
+		if action.Scope() == scope && slices.Contains(keys, key) {
 			return key
 		}
 	}

@@ -91,13 +91,6 @@ func TestListFocusTurnsLowercaseIntoCommands(t *testing.T) {
 	if got := rebound.ListFocus("p", ScopeHome); got != "p" || !rebound.Is(got, HomePark) {
 		t.Errorf("with park on p, ListFocus(p) = %q, want p itself", got)
 	}
-
-	if got := k.ListFocus("a", ScopePicker); got != "A" {
-		t.Errorf("in the picker alone, ListFocus(a) = %q, want A", got)
-	}
-	if got := k.ListFocus("a", ScopePicker, ScopeList); got != "a" {
-		t.Errorf("with the list scope, which binds a, ListFocus(a) = %q, want a", got)
-	}
 }
 
 func TestIsPlaceMatchesEitherCase(t *testing.T) {
