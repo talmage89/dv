@@ -97,10 +97,14 @@ for a choice it stays open. Leaving the screen does not stop a sweep: the activi
 Each repository dv manages is a context. Every setting lives in one directory, so dv writes no settings
 into a repository.
 
-- **Where you stand picks the context.** dv opens a context from any worktree of its repository
-  (matched by the shared `.git` directory) or from anywhere under its pool directory. With the nested
-  template the pool directory holds the clone as well, so dv opens the context from that directory
-  itself. When two contexts match, the deeper one wins.
+- **Where you stand picks the context.** Inside a git repository the repository decides: dv opens the
+  context of that repository from any of its worktrees (matched by the shared `.git` directory), or,
+  in a submodule no context holds, the context of its superproject. A repository no context holds is
+  not a context, whatever pool directory it sits under. Only outside every repository does the pool
+  directory decide: dv opens a context from its pool directory itself or a plain directory under it,
+  and when two pool directories hold the place, the deeper one wins. With the nested template the pool
+  directory holds the clone as well, so dv opens the context from that directory too. Inside the clone
+  of a context whose settings file cannot be read, dv refuses and names that file.
 - **Outside a context, the interface opens the picker.** It lists contexts most recently opened first,
   each with its pool directory, its counts (`12 checked out · 7 free`, read from `git worktree list`
   only) and when it was last opened. No session information. In a git repository that is not a context

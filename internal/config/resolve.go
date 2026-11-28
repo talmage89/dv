@@ -16,12 +16,14 @@ import (
 type Location interface{ location() }
 
 // InContext is a place inside a registered context: in any worktree of its
-// repository, or anywhere under its pool directory.
+// repository or of a submodule in one, or under its pool directory outside
+// every git repository.
 type InContext struct {
 	Context Context
 }
 
-// InRepository is a place inside a git repository that is not a context yet.
+// InRepository is a place inside a git repository that is not a context yet,
+// even under another context's pool directory.
 type InRepository struct {
 	// Main is the repository's main worktree: the clone set-up would register.
 	Main string
@@ -129,14 +131,22 @@ func selectedDir(selector string) (string, error) {
 	return path, nil
 }
 
-// Locate finds where dir stands. dir is in a context when it is inside any
-// worktree of the context's repository (matched by their shared .git
-// directory, through any submodules between) or anywhere under the context's
-// pool directory. When several contexts match, the one matched at the deepest
-// directory wins; at equal depth a repository match beats a pool match, and
-// then names decide in order. Paths compare as the directories they are, so
-// symlinks and letter case cannot hide a match. A context whose settings file
-// cannot be read is left out and reported, so it never stops dv elsewhere.
+// Locate finds where dir stands. Inside a git repository the repository
+// decides, whatever pool directory holds it: dir is in the context whose
+// repository it is (matched by the shared .git directory, so in any of its
+// worktrees), else, when that repository is a submodule, in the context of
+// its superproject, and so on outward; in a repository no context holds, it
+// is InRepository. Only outside every repository does a pool directory
+// decide: dir is in the context whose pool directory is the deepest above
+// it, names deciding between contexts that share one. Paths compare as the
+// directories they are, so symlinks and letter case cannot hide a match.
+//
+// A context whose settings file cannot be read is left out and reported, so
+// it never stops dv elsewhere. dv cannot read which repository such a
+// context holds, so it takes a repository to be that context's when the
+// context has the name the repository's clone gives it (see ContextName).
+// There Locate fails, naming the file, rather than move on to another
+// context or call the clone unregistered.
 func Locate(ctx context.Context, dir string) (Location, []UnreadableContext, error) {
 	absolute, err := filepath.Abs(dir)
 	if err != nil {
@@ -146,7 +156,6 @@ func Locate(ctx context.Context, dir string) (Location, []UnreadableContext, err
 	if err != nil {
 		return nil, nil, fmt.Errorf("locate %s: %w", dir, err)
 	}
-	ancestors := ancestorsOf(physical)
 	repositories, err := repositoriesAt(ctx, physical)
 	if err != nil {
 		return nil, nil, err
@@ -156,62 +165,96 @@ func Locate(ctx context.Context, dir string) (Location, []UnreadableContext, err
 		return nil, nil, err
 	}
 
-	var best match
+	if len(repositories) == 0 {
+		return existing.locateInPool(physical), existing.unreadable, nil
+	}
+	location, err := existing.locateInRepositories(ctx, repositories)
+	if err != nil {
+		return nil, nil, err
+	}
+	return location, existing.unreadable, nil
+}
+
+// locateInRepositories finds the context of the repositories around a
+// located directory, innermost first: the first one a context holds decides.
+// It fails at one that may be the clone of a context whose settings file
+// cannot be read. When no context holds any, the place is InRepository, in
+// the innermost.
+func (existing registrations) locateInRepositories(ctx context.Context, repositories []repository) (Location, error) {
+	for _, around := range repositories {
+		if holder, held := existing.holder(ctx, around.commonDir); held {
+			return InContext{Context: holder}, nil
+		}
+		if err := existing.refuseUnreadableHolder(ctx, around); err != nil {
+			return nil, err
+		}
+	}
+	main, err := mainWorktree(ctx, repositories[0].toplevel)
+	if err != nil {
+		return nil, err
+	}
+	return InRepository{Main: main}, nil
+}
+
+// refuseUnreadableHolder refuses the repository around when the context its
+// clone names has a settings file dv cannot read, since that context may
+// hold it, naming the file.
+func (existing registrations) refuseUnreadableHolder(ctx context.Context, around repository) error {
+	// Finding the clone runs git, which no unreadable context is worth.
+	if len(existing.unreadable) == 0 {
+		return nil
+	}
+	main, err := mainWorktree(ctx, around.toplevel)
+	if err != nil {
+		return err
+	}
+	broken, named := existing.unreadableNamed(ContextName(main))
+	if !named {
+		return nil
+	}
+	return fmt.Errorf("%s is the clone of the context %s, whose settings file cannot be read: %w; fix that file or forget the context %s",
+		main, broken.Context.Name(), broken.Err, broken.Context.Name())
+}
+
+// holder returns the context holding the repository whose shared .git
+// directory is repository. Names decide in order should two hold it.
+func (existing registrations) holder(ctx context.Context, repository os.FileInfo) (Context, bool) {
 	for _, candidate := range existing.readable {
-		for _, found := range []match{
-			matchRepository(ctx, candidate, repositories, ancestors),
-			matchPool(candidate, ancestors),
-		} {
-			if found.beats(best) {
-				best = found
-			}
+		if candidate.Main != "" && candidate.holdsRepository(ctx, repository) {
+			return candidate.context, true
 		}
 	}
+	return Context{}, false
+}
 
-	switch {
-	case best.kind != noMatch:
-		return InContext{Context: best.context}, existing.unreadable, nil
-	case len(repositories) > 0:
-		main, err := mainWorktree(ctx, repositories[0].toplevel)
-		if err != nil {
-			return nil, nil, err
+// unreadableNamed returns the context named name when its settings file
+// cannot be read.
+func (existing registrations) unreadableNamed(name string) (UnreadableContext, bool) {
+	for _, broken := range existing.unreadable {
+		if broken.Context.Name() == name {
+			return broken, true
 		}
-		return InRepository{Main: main}, existing.unreadable, nil
-	default:
-		return Elsewhere{}, existing.unreadable, nil
 	}
+	return UnreadableContext{}, false
 }
 
-// matchKind ranks how a context matched, weakest first.
-type matchKind int
-
-const (
-	noMatch matchKind = iota
-	poolMatch
-	repositoryMatch
-)
-
-// match is a context matched at an ancestor of the located directory, depth
-// components below the filesystem root.
-type match struct {
-	context Context
-	kind    matchKind
-	depth   int
-}
-
-func (m match) beats(other match) bool {
-	switch {
-	case m.kind == noMatch:
-		return false
-	case other.kind == noMatch:
-		return true
-	case m.depth != other.depth:
-		return m.depth > other.depth
-	case m.kind != other.kind:
-		return m.kind > other.kind
-	default:
-		return m.context.name < other.context.name
+// locateInPool finds the context whose pool directory holds dir, which is in
+// no git repository: the context with the deepest such pool directory, names
+// deciding in order between contexts that share one.
+func (existing registrations) locateInPool(dir string) Location {
+	ancestors := ancestorsOf(dir)
+	var found Location = Elsewhere{}
+	deepest := -1
+	for _, candidate := range existing.readable {
+		if candidate.Root == "" {
+			continue
+		}
+		depth, under := depthOf(candidate.Root, ancestors)
+		if under && depth > deepest {
+			found, deepest = InContext{Context: candidate.context}, depth
+		}
 	}
+	return found
 }
 
 // directory is one ancestor of a located directory, depth components below
@@ -250,40 +293,6 @@ func depthOf(path string, ancestors []directory) (int, bool) {
 		}
 	}
 	return 0, false
-}
-
-func matchPool(candidate registeredContext, ancestors []directory) match {
-	if candidate.Root == "" {
-		return match{}
-	}
-	depth, found := depthOf(candidate.Root, ancestors)
-	if !found {
-		return match{}
-	}
-	return match{context: candidate.context, kind: poolMatch, depth: depth}
-}
-
-// matchRepository matches when one of the repositories around the located
-// directory shares the context's .git directory. The innermost such
-// repository is the deepest, so it decides the depth.
-func matchRepository(ctx context.Context, candidate registeredContext, repositories []repository, ancestors []directory) match {
-	if candidate.Main == "" || len(repositories) == 0 {
-		return match{}
-	}
-	contextRepository, err := commonDirInfo(ctx, candidate.Main)
-	if err != nil {
-		return match{}
-	}
-	for _, around := range repositories {
-		if !os.SameFile(around.commonDir, contextRepository) {
-			continue
-		}
-		depth, found := depthOf(around.toplevel, ancestors)
-		if found {
-			return match{context: candidate.context, kind: repositoryMatch, depth: depth}
-		}
-	}
-	return match{}
 }
 
 // repository is a git repository whose worktree holds a located directory.

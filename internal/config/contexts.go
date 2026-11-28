@@ -114,10 +114,11 @@ func Contexts(ctx context.Context) ([]Context, []UnreadableContext, error) {
 }
 
 // UnreadableContext is a registered context whose settings file dv cannot
-// read. dv leaves it out of matching and listing until the file is fixed, so
-// one broken file never stops dv elsewhere, and it can still be forgotten.
-// Until then dv registers no context, since it cannot tell what this one
-// holds.
+// read. dv leaves it out of listing until the file is fixed, so one broken
+// file never stops dv elsewhere, and it can still be forgotten. Until then dv
+// registers no context and changes no context's main or root, since it
+// cannot tell what this one holds, and it refuses to work in a repository
+// whose clone has this context's name (see Locate).
 type UnreadableContext struct {
 	Context Context
 	Err     error // what is wrong, naming the file
@@ -254,7 +255,7 @@ func (r Registration) CheckNew(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := existing.refuseUnreadable(); err != nil {
+	if err := existing.refuseUnreadable(refusedRegistration); err != nil {
 		return err
 	}
 	if err := refuseTakenName(planned.Name); err != nil {
@@ -408,7 +409,7 @@ func (r Registration) refuseClaimed(ctx context.Context, main string) error {
 	if err != nil {
 		return err
 	}
-	if err := existing.refuseUnreadable(); err != nil {
+	if err := existing.refuseUnreadable(refusedRegistration); err != nil {
 		return err
 	}
 	if err := refuseTakenName(r.Name); err != nil {
@@ -420,18 +421,22 @@ func (r Registration) refuseClaimed(ctx context.Context, main string) error {
 	return existing.refuseRoot(r.Root)
 }
 
-// refuseUnreadable refuses to register anything while a context's settings
-// file cannot be read: dv cannot tell which repository and pool directory
-// that context holds, so a registration might give either to a second
-// context.
-func (existing registrations) refuseUnreadable() error {
+// refuseUnreadable refuses a change that places a context while a context's
+// settings file cannot be read: dv cannot tell which repository and pool
+// directory that context holds, so the change might give either to a second
+// context. refused says what dv does not do, such as refusedRegistration.
+func (existing registrations) refuseUnreadable(refused string) error {
 	if len(existing.unreadable) == 0 {
 		return nil
 	}
 	broken := existing.unreadable[0]
-	return fmt.Errorf("dv registers no context while a context's settings file cannot be read: %w; fix that file or forget the context %s",
-		broken.Err, broken.Context.Name())
+	return fmt.Errorf("%s while a context's settings file cannot be read: %w; fix that file or forget the context %s",
+		refused, broken.Err, broken.Context.Name())
 }
+
+// refusedRegistration is how refuseUnreadable describes a registration it
+// refuses.
+const refusedRegistration = "dv registers no context"
 
 // refuseTakenName refuses a name some context already has, even one whose
 // settings file cannot be read.

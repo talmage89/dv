@@ -202,6 +202,68 @@ func TestAnUnreadableContextOnlyWarns(t *testing.T) {
 	}
 }
 
+// A clone no context holds is in no context, even inside a context's pool
+// directory, so dv new there makes no branch in the pool's repository.
+func TestAnUnregisteredCloneInAPoolActsOnNoContext(t *testing.T) {
+	r := testrepo.New(t, 1)
+	stray := testrepo.BuildClone(t, r.Root, "docs", 0)
+	t.Chdir(stray.Main)
+	var code int
+	out := captureStderr(t, func() {
+		captureStdout(t, func() { code = Main(context.Background(), []string{"new", "stray-branch"}, "test") })
+	})
+	if code != 1 || !strings.Contains(out, "not in a context: "+stray.Main+" is a clone dv does not manage yet") {
+		t.Fatalf("dv new in a clone inside app's pool: exit %d, stderr %q", code, out)
+	}
+	for _, clone := range []*testrepo.Repo{r, stray} {
+		if branch := clone.Git(clone.Main, "branch", "--list", "stray-branch"); branch != "" {
+			t.Fatalf("dv new made the branch in %s", clone.Main)
+		}
+	}
+}
+
+// A broken settings file once let dv fall through from its context's clone
+// to the context whose pool directory holds that clone, so scale and new
+// acted on the other repository. dv refuses there instead, in one line
+// naming the file.
+func TestAnUnreadableContextsCloneActsOnNoOtherRepository(t *testing.T) {
+	home := testrepo.Isolate(t)
+	code := filepath.Join(home, "code")
+	app := testrepo.BuildClone(t, code, "app", 1)
+	broken := app.Register("app")
+	mono := testrepo.BuildClone(t, home, "mono", 0)
+	if _, err := config.Register(context.Background(), config.Registration{Name: "mono", Main: mono.Main, Root: code, Prefix: "dev-"}); err != nil {
+		t.Fatal(err)
+	}
+	mono.Git(mono.Main, "worktree", "add", "-q", "-b", "mono-feature", filepath.Join(code, "dev-1"), "origin/main")
+	if err := os.WriteFile(broken.File().Path, []byte("[dv\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	monoWorktrees := mono.Git(mono.Main, "worktree", "list", "--porcelain")
+
+	want := "dv: " + app.Main + " is the clone of the context app, whose settings file cannot be read: read " + broken.File().Path
+	for _, dir := range []string{app.Main, app.Slot(1)} {
+		t.Chdir(dir)
+		for _, args := range [][]string{{"scale", "2"}, {"new", "oops"}} {
+			var exit int
+			out := captureStderr(t, func() {
+				captureStdout(t, func() { exit = Main(context.Background(), args, "test") })
+			})
+			if exit != 1 || !strings.HasPrefix(out, want) || strings.Count(out, "\n") != 1 {
+				t.Fatalf("dv %s in %s: exit %d, stderr %q, want one line starting %q", strings.Join(args, " "), dir, exit, out, want)
+			}
+		}
+	}
+	if after := mono.Git(mono.Main, "worktree", "list", "--porcelain"); after != monoWorktrees {
+		t.Fatalf("mono's worktrees changed:\n%s", after)
+	}
+	for _, clone := range []*testrepo.Repo{app, mono} {
+		if branch := clone.Git(clone.Main, "branch", "--list", "oops"); branch != "" {
+			t.Fatalf("dv new made the branch in %s", clone.Main)
+		}
+	}
+}
+
 func TestConfigWritesEachKeyInItsScope(t *testing.T) {
 	r := testrepo.New(t, 1)
 	silence(t)

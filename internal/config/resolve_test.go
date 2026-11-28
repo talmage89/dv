@@ -181,7 +181,10 @@ func TestLocateDeepestMatchWins(t *testing.T) {
 	locateIn(t, outer.Slot(1), "aa-outer")
 }
 
-func TestLocatePoolInsideAnotherContextsClone(t *testing.T) {
+// The repository dv stands in decides, wherever pool directories sit: a pool
+// directory inside another context's clone belongs to that clone, while the
+// worktrees in it are their own repository's.
+func TestARepositoryBeatsAPoolDirectoryInsideIt(t *testing.T) {
 	home := testrepo.Isolate(t)
 	clone := testrepo.Build(t, home, testrepo.Beside, 0)
 	clone.Register("aa-clone")
@@ -190,8 +193,111 @@ func TestLocatePoolInsideAnotherContextsClone(t *testing.T) {
 	if _, err := config.Register(context.Background(), config.Registration{Name: "zz-other", Main: other.Main, Root: pool, Prefix: "dev-"}); err != nil {
 		t.Fatal(err)
 	}
-	locateIn(t, pool, "zz-other")
+	pooled := filepath.Join(pool, "dev-1")
+	other.Git(other.Main, "worktree", "add", "-q", "--detach", pooled, "origin/main")
+
+	locateIn(t, pool, "aa-clone")
+	locateIn(t, mkdir(t, filepath.Join(pool, "notes")), "aa-clone")
 	locateIn(t, filepath.Join(clone.Main, "pools"), "aa-clone")
+	locateIn(t, pooled, "zz-other")
+}
+
+// A clone no context holds is in no context, even under a context's pool
+// directory, so nothing typed there acts on the pool's repository. The pool
+// directory and the plain directories in it still open the pool's context.
+func TestAnUnregisteredCloneInAPoolIsInNoContext(t *testing.T) {
+	home := testrepo.Isolate(t)
+	r := testrepo.Build(t, home, testrepo.Nested, 1)
+	r.Register("app")
+	stray := testrepo.BuildClone(t, r.Root, "docs", 1)
+	for _, dir := range []string{stray.Main, mkdir(t, filepath.Join(stray.Main, "src")), stray.Slot(1)} {
+		location, _, err := config.Locate(context.Background(), dir)
+		if err != nil {
+			t.Fatalf("Locate(%s): %v", dir, err)
+		}
+		if location != (config.InRepository{Main: stray.Main}) {
+			t.Fatalf("Locate(%s) = %#v, want the clone %s, which no context holds", dir, location, stray.Main)
+		}
+	}
+	for _, dir := range []string{r.Root, mkdir(t, filepath.Join(r.Root, "notes")), stray.Root} {
+		locateIn(t, dir, "app")
+	}
+}
+
+// refusesNamingTheBrokenFile fails the test unless Locate refuses dir as the
+// clone at main of the context broken, whose settings file cannot be read,
+// naming that file.
+func refusesNamingTheBrokenFile(t *testing.T, dir, main string, broken config.Context) {
+	t.Helper()
+	location, _, err := config.Locate(context.Background(), dir)
+	want := main + " is the clone of the context " + broken.Name() + ", whose settings file cannot be read: read " + broken.File().Path
+	if err == nil || !strings.HasPrefix(err.Error(), want) || !strings.HasSuffix(err.Error(), "; fix that file or forget the context "+broken.Name()) {
+		t.Fatalf("Locate(%s) = %#v, %v; want a refusal starting %q", dir, location, err, want)
+	}
+}
+
+// A context whose settings file cannot be read still decides where its own
+// clone stands: dv refuses there, naming the file, rather than fall through
+// to the context whose pool directory holds the clone.
+func TestAnUnreadableContextsCloneFallsToNoOuterPool(t *testing.T) {
+	home := testrepo.Isolate(t)
+	code := filepath.Join(home, "code")
+	app := testrepo.BuildClone(t, code, "app", 1)
+	broken := app.Register("app")
+	mono := testrepo.BuildClone(t, home, "mono", 0)
+	if _, err := config.Register(context.Background(), config.Registration{Name: "mono", Main: mono.Main, Root: code, Prefix: "dev-"}); err != nil {
+		t.Fatal(err)
+	}
+	monoWorktree := filepath.Join(code, "dev-1")
+	mono.Git(mono.Main, "worktree", "add", "-q", "-b", "mono-feature", monoWorktree, "origin/main")
+	locateIn(t, app.Slot(1), "app")
+
+	writeFile(t, broken.File().Path, "[dv\n")
+	for _, dir := range []string{app.Main, mkdir(t, filepath.Join(app.Main, "src")), app.Slot(1)} {
+		refusesNamingTheBrokenFile(t, dir, app.Main, broken)
+	}
+	locateIn(t, monoWorktree, "mono")
+	locateIn(t, mkdir(t, filepath.Join(code, "notes")), "mono")
+}
+
+// A submodule registered as its own context is that context, not its
+// superproject's, and stays so once its settings file cannot be read: dv
+// refuses there instead of working in the superproject.
+func TestAnUnreadableSubmoduleContextFallsToNoSuperproject(t *testing.T) {
+	home := testrepo.Isolate(t)
+	library := testrepo.BuildClone(t, filepath.Join(home, "upstream"), "library", 0)
+	r := testrepo.Build(t, filepath.Join(home, "project"), testrepo.Beside, 1)
+	r.Register("project")
+	r.Git(r.Main, "submodule", "add", "-q", library.Main, "vendor/library")
+	r.Git(r.Main, "commit", "-qm", "add the library")
+	submodule := filepath.Join(r.Main, "vendor", "library")
+	own, err := config.Register(context.Background(), config.Beside(submodule))
+	if err != nil {
+		t.Fatal(err)
+	}
+	locateIn(t, submodule, "library")
+
+	writeFile(t, own.File().Path, "[dv\n")
+	refusesNamingTheBrokenFile(t, submodule, submodule, own)
+	locateIn(t, r.Main, "project")
+	locateIn(t, r.Slot(1), "project")
+}
+
+// dv cannot read which repository an unreadable context holds, so it knows
+// that context's clone only by the name the clone gives a context: a clone
+// whose name the context does not have counts as no context's.
+func TestAnUnreadableContextIsKnownByItsClonesName(t *testing.T) {
+	home := testrepo.Isolate(t)
+	r := testrepo.Build(t, home, testrepo.Beside, 1)
+	broken, err := config.Register(context.Background(), config.Registration{Name: "my-project", Main: r.Main, Root: r.Root, Prefix: "dev-"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, broken.File().Path, "[dv\n")
+	location, unreadable, err := config.Locate(context.Background(), r.Slot(1))
+	if err != nil || location != (config.InRepository{Main: r.Main}) || len(unreadable) != 1 {
+		t.Fatalf("Locate = %#v, unreadable %v, %v; want the clone %s with my-project reported", location, unreadable, err, r.Main)
+	}
 }
 
 func TestRepositoryMatchBeatsPoolMatchAtTheSameDepth(t *testing.T) {
