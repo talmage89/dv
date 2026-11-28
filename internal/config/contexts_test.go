@@ -1,16 +1,57 @@
 package config_test
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/talmage89/dv/internal/config"
 	"github.com/talmage89/dv/internal/testrepo"
 )
+
+// hiddenClone clones a fresh repository's origin into dir/.dotfiles with
+// slots worktrees beside it, as an older dv pooled it, and returns the clone.
+func hiddenClone(t *testing.T, dir string, slots int) string {
+	t.Helper()
+	r := testrepo.Build(t, filepath.Join(dir, "source"), testrepo.Beside, 0)
+	clone := filepath.Join(dir, ".dotfiles")
+	r.Git(dir, "clone", "-q", filepath.Join(r.Dir, "origin.git"), clone)
+	for i := 1; i <= slots; i++ {
+		r.Git(clone, "worktree", "add", "-q", "--detach", filepath.Join(clone+"-worktrees", "dev-"+strconv.Itoa(i)), "origin/main")
+	}
+	return clone
+}
+
+func TestAHiddenCloneNamesItsContextWithoutTheDots(t *testing.T) {
+	home := testrepo.Isolate(t)
+	clone := hiddenClone(t, home, 0)
+	registered, err := config.Register(context.Background(), config.Beside(clone))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if registered.Name() != "dotfiles" {
+		t.Fatalf("the context is named %q", registered.Name())
+	}
+	locateIn(t, clone, "dotfiles")
+}
+
+// Upgrading names the context after the clone the same way, so an older
+// pool kept for a hidden clone carries over rather than being refused.
+func TestUpgradeCarriesAHiddenClone(t *testing.T) {
+	home := testrepo.Isolate(t)
+	clone := hiddenClone(t, home, 2)
+	setOlder(t, "repo", "~/.dotfiles", "syncEnv", "true")
+	repository := asContext(t, mustUpgrade(t))
+	if repository.Context.Name() != "dotfiles" || repository.Main != clone || repository.Root != clone+"-worktrees" {
+		t.Fatalf("repository = %+v", repository)
+	}
+}
 
 // Writers of one env suffix each stage their own file, so none fails for
 // another's rename and the suffix ends as one whole write.

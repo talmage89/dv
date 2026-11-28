@@ -154,11 +154,18 @@ type Registration struct {
 }
 
 // Beside is today's layout as a registration for the clone whose main
-// worktree is main: the clone stays where it is and names the context, and
-// its pool sits beside it at <clone>-worktrees. It is also where an older dv
-// kept every pool it did not get a root for.
+// worktree is main: the clone stays where it is and names the context (see
+// ContextName), and its pool sits beside it at <clone>-worktrees. It is also
+// where an older dv kept every pool it did not get a root for.
 func Beside(main string) Registration {
-	return Registration{Name: filepath.Base(main), Main: main, Root: besideRoot(main), Prefix: defaultPrefix}
+	return Registration{Name: ContextName(main), Main: main, Root: besideRoot(main), Prefix: defaultPrefix}
+}
+
+// ContextName is the name a context for the clone at clone takes: the
+// clone's directory name without its leading dots, so a hidden clone such as
+// ~/.dotfiles becomes the context dotfiles.
+func ContextName(clone string) string {
+	return strings.TrimLeft(filepath.Base(clone), ".")
 }
 
 // Register adds a context and writes its first settings. It refuses a name
