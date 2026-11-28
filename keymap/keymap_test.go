@@ -32,6 +32,11 @@ func TestDefaultsBindEveryActionWithoutConflicts(t *testing.T) {
 			t.Errorf("%s is not on %s", action, key)
 		}
 	}
+	for _, key := range []string{"M", "W", "Z"} {
+		if !k.Is(key, HomeMoved) {
+			t.Errorf("%s is not on %s", HomeMoved, key)
+		}
+	}
 }
 
 func TestOverridesFollowRenamedActionsAndSayWhereRemovedOnesWent(t *testing.T) {

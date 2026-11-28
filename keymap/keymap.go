@@ -68,11 +68,9 @@ const (
 	HomeLog      Action = "home.log"
 	HomeFetch    Action = "home.fetch"
 
-	// Keys whose actions moved in the redesign, each saying where its
-	// action went.
-	HomeMovedMain  Action = "home.moved-main"
-	HomeMovedFresh Action = "home.moved-fresh"
-	HomeMovedPark  Action = "home.moved-park"
+	// HomeMoved is on the keys whose actions moved in the redesign, to say
+	// where they went.
+	HomeMoved Action = "home.moved"
 
 	ListUp        Action = "list.up"
 	ListDown      Action = "list.down"
@@ -142,7 +140,7 @@ var actions = []Action{
 	HomePageUp, HomePageDown, HomeSearch, HomeQuit, HomeHelp,
 	HomeNew, HomeJump, HomePark, HomeDetach, HomeRemove, HomeCopy,
 	HomeSweep, HomeExec, HomeContexts, HomeConfig, HomeLog, HomeFetch,
-	HomeMovedMain, HomeMovedFresh, HomeMovedPark,
+	HomeMoved,
 	ListUp, ListDown, ListPageUp, ListPageDown, ListToggle, ListToggleAll,
 	ListStash, ListConfirm, ListBack, ListHelp,
 	TextSubmit, TextCancel,
