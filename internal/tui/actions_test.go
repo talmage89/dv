@@ -16,7 +16,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/talmage89/dv/internal/config"
 	"github.com/talmage89/dv/internal/pool"
 	"github.com/talmage89/dv/internal/testrepo"
 	"github.com/talmage89/dv/keymap"
@@ -644,7 +643,7 @@ func TestQuittingWithoutWaitingSaysWhatStillRuns(t *testing.T) {
 		return len(text), nil
 	})
 	t.Cleanup(func() { stderr = os.Stderr })
-	typeKeys, ended := startRun(t, context.Background())
+	typeKeys, ended := startRun(t, context.Background(), r)
 	typeKeys(keys.Key(keymap.HomeNew))
 	typeKeys("me/new")
 	typeKeys("\r")
@@ -733,13 +732,9 @@ type runOutcome struct {
 
 // startRun runs the interface on keys written to the returned function, one
 // write at a time, as a terminal would deliver them.
-func startRun(t *testing.T, ctx context.Context, programOptions ...tea.ProgramOption) (typeKeys func(string), ended <-chan runOutcome) {
+func startRun(t *testing.T, ctx context.Context, r *testrepo.Repo, programOptions ...tea.ProgramOption) (typeKeys func(string), ended <-chan runOutcome) {
 	t.Helper()
-	cfg, err := config.Load(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	repo, err := pool.Open(ctx, cfg)
+	repo, err := pool.Open(ctx, r.Context)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -748,7 +743,7 @@ func startRun(t *testing.T, ctx context.Context, programOptions ...tea.ProgramOp
 	outcome := make(chan runOutcome, 1)
 	go func() {
 		options := append([]tea.ProgramOption{tea.WithInput(input), tea.WithOutput(io.Discard), tea.WithWindowSize(100, 30)}, programOptions...)
-		res, err := Run(ctx, cfg, repo, Options{Version: "test", CanCD: true}, options...)
+		res, err := Run(ctx, repo.Config, repo, Options{Version: "test", CanCD: true}, options...)
 		outcome <- runOutcome{res, err, time.Now()}
 	}()
 	typeKeys = func(text string) {
@@ -765,7 +760,7 @@ func startRun(t *testing.T, ctx context.Context, programOptions ...tea.ProgramOp
 func TestCancellingAFetchWhileQuittingReportsIt(t *testing.T) {
 	r := testrepo.New(t, 1)
 	slowOrigin(t, r, 30)
-	typeKeys, ended := startRun(t, context.Background())
+	typeKeys, ended := startRun(t, context.Background(), r)
 	typeKeys(keys.Key(keymap.HomeNew))
 	typeKeys("me/new")
 	typeKeys("\r")
@@ -799,7 +794,7 @@ func TestAFailureAfterTheInterfaceEndsIsReturned(t *testing.T) {
 	slowOrigin(t, r, 30)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	typeKeys, ended := startRun(t, ctx)
+	typeKeys, ended := startRun(t, ctx, r)
 	typeKeys(keys.Key(keymap.HomeNew))
 	typeKeys("me/new")
 	typeKeys("\r")
@@ -828,7 +823,7 @@ func TestAnInterruptedInterfaceCancelsItsActions(t *testing.T) {
 		}
 		return msg
 	})
-	typeKeys, ended := startRun(t, context.Background(), interruptOnCtrlC)
+	typeKeys, ended := startRun(t, context.Background(), r, interruptOnCtrlC)
 	typeKeys(keys.Key(keymap.HomeNew))
 	typeKeys("me/new")
 	typeKeys("\r")

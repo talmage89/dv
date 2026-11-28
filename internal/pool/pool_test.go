@@ -18,48 +18,24 @@ import (
 	"github.com/talmage89/dv/internal/testrepo"
 )
 
-// fixture is a throwaway repository laid out like a real dv setup:
+// fixture is a throwaway repository laid out like a real dv setup and
+// registered as the context "app":
 //
 //	<tmp>/origin.git     bare remote
 //	<tmp>/root/app       main worktree
 //	<tmp>/root/dev-1..n  pool slots, detached at origin/main
 type fixture struct {
-	t    *testing.T
-	dir  string
-	root string
-	main string
-	repo *Repo
-}
-
-// isolateGit points git at an empty global config so the developer's own
-// settings (commit signing, hooks, aliases) cannot leak into tests.
-func isolateGit(t *testing.T) string {
-	t.Helper()
-	// Resolve symlinks (macOS temp dirs live under /var -> /private/var) so
-	// paths compare equal to the real paths git reports.
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	global := filepath.Join(dir, "gitconfig")
-	if err := os.WriteFile(global, []byte("[user]\n\tname = dv test\n\temail = dv@example.com\n[init]\n\tdefaultBranch = main\n[advice]\n\tdetachedHead = false\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("GIT_CONFIG_GLOBAL", global)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("HOME", dir)
-	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(dir, "claude"))
-	t.Setenv("XDG_CACHE_HOME", filepath.Join(dir, "cache"))
-	testrepo.FakeClaude(t, dir)
-	for _, k := range []string{"DEV_REPO", "DEV_ROOT", "DEV_USER"} {
-		t.Setenv(k, "")
-	}
-	return dir
+	t       *testing.T
+	dir     string
+	root    string
+	main    string
+	context config.Context
+	repo    *Repo
 }
 
 func newFixture(t *testing.T, slots int) *fixture {
 	t.Helper()
-	dir := isolateGit(t)
+	dir := testrepo.Isolate(t)
 	f := &fixture{t: t, dir: dir, root: filepath.Join(dir, "root")}
 	f.main = filepath.Join(f.root, "app")
 	origin := filepath.Join(dir, "origin.git")
@@ -73,20 +49,18 @@ func newFixture(t *testing.T, slots int) *fixture {
 	for i := 1; i <= slots; i++ {
 		f.git(f.main, "worktree", "add", "-q", "--detach", filepath.Join(f.root, "dev-"+itoa(i)), "origin/main")
 	}
-	t.Setenv("DEV_REPO", f.main)
-	t.Setenv("DEV_ROOT", f.root)
-	t.Setenv("DEV_USER", "me")
+	registered, err := config.Register(context.Background(), config.Registration{Name: "app", Main: f.main, Root: f.root, Prefix: "dev-"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.context = registered
 	f.reopen()
 	return f
 }
 
 func (f *fixture) reopen() {
 	f.t.Helper()
-	cfg, err := config.Load(context.Background())
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	repo, err := Open(context.Background(), cfg)
+	repo, err := Open(context.Background(), f.context)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -498,13 +472,12 @@ func slotNames(snap *Snapshot) string {
 
 func TestSyncEnv(t *testing.T) {
 	f := newFixture(t, 2)
-	if err := config.Set(context.Background(), config.KeyEnvLine, "DATABASE_URL=postgres://localhost/app-{name}"); err != nil {
-		t.Fatal(err)
-	}
-	f.reopen()
+	past := time.Now().Add(-time.Hour)
+	suffix := f.context.EnvSuffixPath()
+	f.write(filepath.Dir(suffix), filepath.Base(suffix), "DATABASE_URL=postgres://localhost/app-{name}\n")
+	os.Chtimes(suffix, past, past)
 	src := filepath.Join(f.root, ".env")
 	f.write(f.root, ".env", "A=1")
-	past := time.Now().Add(-time.Hour)
 	os.Chtimes(src, past, past)
 	wts := []string{f.main, f.slot(1), f.slot(2)}
 
@@ -535,6 +508,50 @@ func TestSyncEnv(t *testing.T) {
 	f.write(f.root, ".env", "A=2\n")
 	if rep := f.repo.SyncEnv(wts, SyncAuto); len(rep.Changes) != 3 || len(rep.Issues) != 0 {
 		t.Fatalf("propagate = %+v", rep)
+	}
+}
+
+// The worktree copies are newer than the shared source, so only the suffix
+// having changed after them lets auto sync rewrite them.
+func TestSyncEnvPropagatesANewerSuffix(t *testing.T) {
+	f := newFixture(t, 2)
+	hourAgo, halfHourAgo := time.Now().Add(-time.Hour), time.Now().Add(-30*time.Minute)
+	f.write(f.root, ".env", "A=1\n")
+	os.Chtimes(filepath.Join(f.root, ".env"), hourAgo, hourAgo)
+	worktrees := []string{f.slot(1), f.slot(2)}
+	for _, worktree := range worktrees {
+		f.write(worktree, ".env", "A=1\n")
+		os.Chtimes(filepath.Join(worktree, ".env"), halfHourAgo, halfHourAgo)
+	}
+
+	suffix := f.context.EnvSuffixPath()
+	f.write(filepath.Dir(suffix), filepath.Base(suffix), "PORT_FILE=/tmp/{name}.port\nDEBUG=1\n\n\n")
+	report := f.repo.SyncEnv(worktrees, SyncAuto)
+	if len(report.Issues) != 0 || len(report.Changes) != 2 {
+		t.Fatalf("sync after the suffix changed = %+v", report)
+	}
+	got, _ := os.ReadFile(filepath.Join(f.slot(2), ".env"))
+	if want := "A=1\nPORT_FILE=/tmp/dev-2.port\nDEBUG=1\n"; string(got) != want {
+		t.Fatalf(".env = %q, want %q", got, want)
+	}
+}
+
+func TestExpectedEnv(t *testing.T) {
+	for _, example := range []struct {
+		source, suffix, want string
+	}{
+		{"A=1\n", "", "A=1\n"},
+		{"A=1\n", "\n\n", "A=1\n"},
+		// A suffix of one line, with or without its newline, gives exactly what
+		// the one-line envLine setting gave, so upgrading rewrites no .env.
+		{"A=1", "URL=db-{name}", "A=1\nURL=db-dev-3\n"},
+		{"A=1", "URL=db-{name}\n", "A=1\nURL=db-dev-3\n"},
+		{"A=1\n", "X={name}\n\nY={name}\n\n", "A=1\nX=dev-3\n\nY=dev-3\n"},
+		{"", "X=1\n", "X=1\n"},
+	} {
+		if got := string(expectedEnv([]byte(example.source), []byte(example.suffix), "dev-3")); got != example.want {
+			t.Errorf("expectedEnv(%q, %q) = %q, want %q", example.source, example.suffix, got, example.want)
+		}
 	}
 }
 
@@ -730,7 +747,7 @@ func TestSessionsMergeEveryRuntimeAndNameIt(t *testing.T) {
 // A pool kept inside the main worktree puts every slot under main's
 // directory. A session in a slot is the slot's, not main's.
 func TestSessionsBelongToTheDeepestWorktree(t *testing.T) {
-	dir := isolateGit(t)
+	dir := testrepo.Isolate(t)
 	main := filepath.Join(dir, "app")
 	slot := filepath.Join(main, ".worktrees", "dev-1")
 	reported := []Session{
@@ -852,4 +869,102 @@ func names(bs []*Branch) []string {
 		out[i] = b.Name
 	}
 	return out
+}
+
+func TestActionLogReadsNewestFirst(t *testing.T) {
+	f := newFixture(t, 1)
+	if actions, err := f.repo.Actions(); err != nil || len(actions) != 0 {
+		t.Fatalf("before any action: %v, %v", actions, err)
+	}
+	at := time.Date(2026, 11, 25, 9, 58, 0, 0, time.UTC)
+	recorded := []Action{
+		{Time: at, Kind: ActionCheckout, Branch: "me/one", Commit: "2c7e9b0b3f9a1c0e27d4f6a8c1b3e5d7f9a0c2e4", Worktree: f.slot(1)},
+		{Time: at.Add(time.Minute), Kind: ActionDetach, Branch: "me/one", Commit: "2c7e9b0b3f9a1c0e27d4f6a8c1b3e5d7f9a0c2e4", Worktree: f.slot(1), Stash: "d81b3f0d81b3f0d81b3f0d81b3f0d81b3f0d81b3"},
+		{Time: at.Add(2 * time.Minute), Kind: ActionRemove, By: ActionSweep, Branch: "me/one", Commit: "2c7e9b0b3f9a1c0e27d4f6a8c1b3e5d7f9a0c2e4"},
+		{Time: at.Add(3 * time.Minute), Kind: ActionAddWorktree, By: ActionScale, Worktree: f.slot(2)},
+	}
+	for _, action := range recorded {
+		if err := f.repo.RecordAction(action); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A line cut short by a crash is skipped rather than hiding the rest.
+	file, err := os.OpenFile(f.context.ActionLogPath(), os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file.WriteString(`{"time":"2026-11-25T10:00:00Z","act`)
+	file.Close()
+
+	actions, err := f.repo.Actions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(actions) != 4 || actions[0].Kind != ActionAddWorktree || actions[3].Kind != ActionCheckout {
+		t.Fatalf("actions = %+v", actions)
+	}
+	if swept := actions[1]; swept.Kind != ActionRemove || swept.By != ActionSweep {
+		t.Fatalf("the swept branch read back as %+v", swept)
+	}
+	detach := actions[2]
+	if !detach.Time.Equal(recorded[1].Time) {
+		t.Fatalf("detach time read back as %v", detach.Time)
+	}
+	detach.Time = recorded[1].Time
+	if detach != recorded[1] {
+		t.Fatalf("detach read back as %+v", detach)
+	}
+
+	data, _ := os.ReadFile(f.context.ActionLogPath())
+	lines := strings.Split(string(data), "\n")
+	for i, want := range map[int]string{
+		0: `{"time":"2026-11-25T09:58:00Z","action":"checkout","branch":"me/one","commit":"2c7e9b0b3f9a1c0e27d4f6a8c1b3e5d7f9a0c2e4","worktree":"` + f.slot(1) + `"}`,
+		2: `{"time":"2026-11-25T10:00:00Z","action":"remove","by":"sweep","branch":"me/one","commit":"2c7e9b0b3f9a1c0e27d4f6a8c1b3e5d7f9a0c2e4"}`,
+		3: `{"time":"2026-11-25T10:01:00Z","action":"add-worktree","by":"scale","worktree":"` + f.slot(2) + `"}`,
+	} {
+		if lines[i] != want {
+			t.Fatalf("stored line %d\n%s\nwant\n%s", i, lines[i], want)
+		}
+	}
+}
+
+func TestActionLogKeepsConcurrentLinesWhole(t *testing.T) {
+	f := newFixture(t, 1)
+	const writers, each = 8, 25
+	done := make(chan error, writers)
+	for writer := range writers {
+		go func() {
+			for i := range each {
+				action := Action{Time: time.Now(), Kind: ActionCheckout, Branch: fmt.Sprintf("writer-%d/branch-%d-%s", writer, i, strings.Repeat("x", 200))}
+				if err := f.repo.RecordAction(action); err != nil {
+					done <- err
+					return
+				}
+			}
+			done <- nil
+		}()
+	}
+	for range writers {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	actions, err := f.repo.Actions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(actions) != writers*each {
+		t.Fatalf("read %d whole actions, want %d", len(actions), writers*each)
+	}
+}
+
+func TestOpenExplainsAMissingClone(t *testing.T) {
+	f := newFixture(t, 1)
+	if err := os.Rename(f.main, f.main+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Open(context.Background(), f.context)
+	if err == nil || !strings.Contains(err.Error(), "context app: main clone "+f.main) {
+		t.Fatalf("opening a context whose clone moved gave %v", err)
+	}
 }

@@ -220,7 +220,7 @@ func (h *homeScreen) key(a *App, msg tea.KeyPressMsg) tea.Cmd {
 	case keys.Is(k, keymap.HomeSweep):
 		return a.push(newSweep())
 	case keys.Is(k, keymap.HomeExec):
-		return a.push(newRun())
+		return a.push(newRun(a))
 	case keys.Is(k, keymap.HomeContexts):
 		return a.openPicker()
 	case keys.Is(k, keymap.HomeConfig):

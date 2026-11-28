@@ -1,49 +1,139 @@
 // Package testrepo builds throwaway repositories laid out like a dv setup for
-// tests in other packages.
+// tests in other packages, inside an environment isolated from the
+// developer's own.
 package testrepo
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/talmage89/dv/internal/config"
 )
 
-// Repo is a bare origin, a main worktree at Root/app, and pool slots
-// Root/dev-1..n detached at origin/main.
+// Repo is a repository with a bare origin, a main worktree, and pool slots
+// detached at origin/main. Context is set once it is registered.
 type Repo struct {
-	T    testing.TB
-	Dir  string
-	Root string
-	Main string
+	T       testing.TB
+	Dir     string // the directory it was built in
+	Root    string // its pool directory
+	Main    string // its main worktree
+	Context config.Context
 }
 
-// New creates the repository and points DEV_REPO at it. Git is isolated from
-// the developer's own config.
+// Layout places a repository's clone relative to its pool.
+type Layout int
+
+const (
+	// Nested puts the clone and its pool slots in one pool directory:
+	// <dir>/root/app and <dir>/root/dev-<n>.
+	Nested Layout = iota
+	// Beside keeps the clone at <dir>/app with its pool beside it:
+	// <dir>/app-worktrees/dev-<n>.
+	Beside
+)
+
+// New isolates the test, builds a Nested repository with the given number of
+// slots in the isolated home, registers it as the context "app", and changes
+// into its main worktree, so dv finds the context the way a user's shell
+// would.
 func New(t testing.TB, slots int) *Repo {
 	t.Helper()
+	home := Isolate(t)
+	r := Build(t, home, Nested, slots)
+	r.Register("app")
+	t.Chdir(r.Main)
+	return r
+}
+
+// Isolate points everything dv and git read from the environment into a fresh
+// temporary directory and returns it: HOME, git's global and system config,
+// the XDG directories (so dv's settings directory too), the Claude config, a
+// stand-in `claude`, and dv's own variables. Tests then never read or write
+// the developer's real settings.
+func Isolate(t testing.TB) string {
+	t.Helper()
+	// Resolve symlinks (macOS temp dirs live under /var -> /private/var) so
+	// paths compare equal to the real paths git reports.
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	global := filepath.Join(dir, "gitconfig")
-	if err := os.WriteFile(global, []byte("[user]\n\tname = dv test\n\temail = dv@example.com\n[init]\n\tdefaultBranch = main\n[advice]\n\tdetachedHead = false\n"), 0o644); err != nil {
+	if err := os.WriteFile(global, []byte("[user]\n\tname = dv test\n\temail = dv@example.com\n[init]\n\tdefaultBranch = main\n[advice]\n\tdetachedHead = false\n[protocol \"file\"]\n\tallow = always\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("GIT_CONFIG_GLOBAL", global)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("HOME", dir)
-	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(dir, "claude"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(dir, "cache"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(dir, "state"))
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(dir, "claude"))
+	t.Setenv("USER", "me")
+	for _, name := range []string{config.SelectorEnvVar, "DEV_ROOT", "DEV_USER"} {
+		t.Setenv(name, "")
+	}
 	FakeClaude(t, dir)
-	r := &Repo{T: t, Dir: dir, Root: filepath.Join(dir, "root")}
-	r.Main = filepath.Join(r.Root, "app")
-	origin := filepath.Join(dir, "origin.git")
-	r.Git(dir, "init", "--bare", "-q", origin)
-	r.Git(dir, "clone", "-q", origin, r.Main)
+	return dir
+}
+
+// Build creates a repository named app under dir in the given layout, with
+// slots pool slots, without registering it. Call it after Isolate.
+func Build(t testing.TB, dir string, layout Layout, slots int) *Repo {
+	t.Helper()
+	r := &Repo{T: t, Dir: dir}
+	switch layout {
+	case Nested:
+		r.Root = filepath.Join(dir, "root")
+		r.Main = filepath.Join(r.Root, "app")
+	case Beside:
+		r.Main = filepath.Join(dir, "app")
+		r.Root = r.Main + "-worktrees"
+	}
+	r.build(filepath.Join(dir, "origin.git"), slots)
+	return r
+}
+
+// BuildClone creates a repository in the Beside layout whose clone is
+// dir/name, with its own origin, so several can share dir. Call it after
+// Isolate.
+func BuildClone(t testing.TB, dir, name string, slots int) *Repo {
+	t.Helper()
+	r := &Repo{T: t, Dir: dir, Main: filepath.Join(dir, name)}
+	r.Root = r.Main + "-worktrees"
+	r.build(filepath.Join(dir, name+"-origin.git"), slots)
+	return r
+}
+
+// BuildSeparateGitDir creates a repository like BuildClone whose clone keeps
+// its git directory at gitDir rather than inside it, as `git clone
+// --separate-git-dir` makes it. Call it after Isolate.
+func BuildSeparateGitDir(t testing.TB, dir, name, gitDir string, slots int) *Repo {
+	t.Helper()
+	r := &Repo{T: t, Dir: dir, Main: filepath.Join(dir, name)}
+	r.Root = r.Main + "-worktrees"
+	// git creates the git directory but not its parent.
+	if err := os.MkdirAll(filepath.Dir(gitDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.build(filepath.Join(dir, name+"-origin.git"), slots, "--separate-git-dir", gitDir)
+	return r
+}
+
+// build makes r's bare origin, its clone at r.Main with any further clone
+// options, and slots pool slots.
+func (r *Repo) build(origin string, slots int, cloneOptions ...string) {
+	r.T.Helper()
+	if err := os.MkdirAll(r.Dir, 0o755); err != nil {
+		r.T.Fatal(err)
+	}
+	r.Git(r.Dir, "init", "--bare", "-q", origin)
+	r.Git(r.Dir, append(append([]string{"clone", "-q"}, cloneOptions...), origin, r.Main)...)
 	r.Write(r.Main, "README.md", "hello\n")
 	r.Write(r.Main, ".gitignore", ".env\n")
 	r.Git(r.Main, "add", ".")
@@ -52,10 +142,18 @@ func New(t testing.TB, slots int) *Repo {
 	for i := 1; i <= slots; i++ {
 		r.Git(r.Main, "worktree", "add", "-q", "--detach", r.Slot(i), "origin/main")
 	}
-	t.Setenv("DEV_REPO", r.Main)
-	t.Setenv("DEV_ROOT", r.Root)
-	t.Setenv("DEV_USER", "me")
-	return r
+}
+
+// Register registers the repository as a context named name, with its main
+// worktree, pool directory and the dev- prefix.
+func (r *Repo) Register(name string) config.Context {
+	r.T.Helper()
+	registered, err := config.Register(context.Background(), config.Registration{Name: name, Main: r.Main, Root: r.Root, Prefix: "dev-"})
+	if err != nil {
+		r.T.Fatal(err)
+	}
+	r.Context = registered
+	return registered
 }
 
 // FakeClaude puts a stand-in `claude` first on the PATH so tests never reach
@@ -77,10 +175,11 @@ func FakeClaude(t testing.TB, dir string) {
 // ClaudeAgentsPath is the file the fake `claude agents --json` prints.
 func ClaudeAgentsPath(dir string) string { return filepath.Join(dir, "claude-agents.json") }
 
-// ClaudeAgents sets what the fake `claude agents --json` prints.
+// ClaudeAgents sets what the fake `claude agents --json` prints. Isolate
+// installed the fake in the isolated home.
 func (r *Repo) ClaudeAgents(json string) {
 	r.T.Helper()
-	if err := os.WriteFile(ClaudeAgentsPath(r.Dir), []byte(json), 0o644); err != nil {
+	if err := os.WriteFile(ClaudeAgentsPath(os.Getenv("HOME")), []byte(json), 0o644); err != nil {
 		r.T.Fatal(err)
 	}
 }

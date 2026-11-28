@@ -31,6 +31,9 @@ type Options struct {
 	// CanCD is false when dv runs without the shell integration, in which case
 	// opening a worktree cannot change the shell's directory.
 	CanCD bool
+	// Notice is shown on its own page when the interface opens, until a key
+	// closes it: what carrying over an older dv's settings wrote.
+	Notice []string
 }
 
 // Result is what the TUI hands back to the caller when it exits.
@@ -175,6 +178,9 @@ func newApp(ctx context.Context, cfg *config.Config, repo *pool.Repo, opts Optio
 		a.logf(levelWarn, "keymap: %s", warning)
 	}
 	a.stack = []screen{newHome()}
+	if len(opts.Notice) > 0 {
+		a.modal = &modal{title: "upgrade", lines: opts.Notice}
+	}
 	return a, nil
 }
 

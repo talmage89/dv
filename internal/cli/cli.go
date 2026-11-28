@@ -35,7 +35,7 @@ var removed = map[string]string{
 	"init":     "use `dv scale <n>`",
 	"add":      "use `dv scale <n>`",
 	"user":     "use `dv config user [<name>|--unset]`",
-	"repo":     "use `dv config repo [<path>|--unset]`",
+	"repo":     repoRetired,
 	"branches": "run `dv` for the interface, or `dv ls` for a plain list",
 	"migrate":  "the old alias setup is long gone",
 	"tutorial": "run `dv` and press ? for keys",
@@ -145,29 +145,70 @@ func fail(err error) int {
 	return 1
 }
 
-// loadRepo resolves config and the target repository.
-func (s *session) loadRepo() (*config.Config, *pool.Repo, error) {
-	cfg, err := config.Load(s.ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	repo, err := pool.Open(s.ctx, cfg)
-	if errors.Is(err, pool.ErrNoRepo) {
-		return nil, nil, fmt.Errorf("%w.\n\n"+
-			"  dv                      run the interface to be asked for one\n"+
-			"  dv config repo <path>   remember one (any worktree of it)\n"+
-			"  DEV_REPO=<path>         or set it per shell\n"+
-			"  or run dv from inside the repo", pool.ErrNoRepo)
-	}
-	return cfg, repo, err
-}
-
+// withRepo runs fn on the repository of the context dv is in, and refuses
+// outside a context.
 func (s *session) withRepo(fn func(*pool.Repo) int) int {
-	_, repo, err := s.loadRepo()
+	notice, location, basis, err := s.locate()
+	printNotice(notice.take())
+	if err != nil {
+		return fail(err)
+	}
+	in, ok := location.(config.InContext)
+	if !ok {
+		return fail(notInContext(s.ctx, location, basis))
+	}
+	repo, err := s.open(in.Context)
 	if err != nil {
 		return fail(err)
 	}
 	return fn(repo)
+}
+
+// open opens a context's repository and records that it was opened.
+func (s *session) open(dvContext config.Context) (*pool.Repo, error) {
+	repo, err := pool.Open(s.ctx, dvContext)
+	if err != nil {
+		return nil, err
+	}
+	// Recency only orders the contexts dv lists, so failing to record it is
+	// not worth failing the command.
+	_ = dvContext.MarkOpened()
+	return repo, nil
+}
+
+// notInContext explains why the command line refuses to run where dv stands,
+// naming the contexts it could run in.
+func notInContext(ctx context.Context, location config.Location, basis config.Basis) error {
+	// locate has warned about any context it left out.
+	registered, _, err := config.Contexts(ctx)
+	if err != nil {
+		return err
+	}
+	situation, recovery := "not in a context", "Run dv inside one"
+	switch place := location.(type) {
+	case config.InRepository:
+		clone := place.Main + " is a clone dv does not manage yet"
+		if basis == config.FromEnvironment {
+			clone = "$" + config.SelectorEnvVar + " points into " + place.Main + ", a clone dv does not manage yet"
+		}
+		situation += ": " + clone
+		recovery = "Run dv there to set it up"
+	case config.Elsewhere:
+		if basis == config.FromEnvironment {
+			situation = "$" + config.SelectorEnvVar + " is not inside a context"
+		}
+		if len(registered) == 0 {
+			recovery = "Run dv inside a clone to set one up"
+		}
+	}
+	if len(registered) == 0 {
+		return fmt.Errorf("%s. %s", situation, recovery)
+	}
+	names := make([]string, len(registered))
+	for i, known := range registered {
+		names[i] = known.Name()
+	}
+	return fmt.Errorf("%s. %s, or set %s to one of: %s", situation, recovery, config.SelectorEnvVar, strings.Join(names, ", "))
 }
 
 // cd hands a directory to the shell integration.
@@ -202,27 +243,47 @@ func (s *session) runTUI() int {
 		opts = append(opts, tea.WithInput(tty), tea.WithOutput(tty))
 		out = tty
 	}
-	cfg, repo, err := s.loadRepo()
-	if errors.Is(err, pool.ErrNoRepo) {
-		saved, setupErr := tui.RunSetup(s.ctx, opts...)
-		if setupErr != nil {
-			return fail(setupErr)
-		}
-		if !saved {
-			return 0
-		}
-		cfg, repo, err = s.loadRepo()
-	}
-	if err != nil {
+	notice, location, _, err := s.locate()
+	// The interface shows the notice once home opens, so it is taken only as
+	// the interface starts. When it fails before showing it, or may have, the
+	// terminal shows the notice with the error.
+	failWithNotice := func(err error) int {
+		printNotice(notice.take())
 		return fail(err)
 	}
-	res, err := tui.Run(s.ctx, cfg, repo, tui.Options{Version: s.version, CanCD: canCD(s.legacy)}, opts...)
+	if err != nil {
+		return failWithNotice(err)
+	}
+	current, inContext := location.(config.InContext)
+	if !inContext {
+		// The set-up screen draws below the cursor, so the notice stays above
+		// it, and nothing shows it again.
+		printNotice(notice.take())
+		notice.lines = nil
+		suggestion := ""
+		if unregistered, ok := location.(config.InRepository); ok {
+			suggestion = unregistered.Main
+		}
+		chosen, ok, err := tui.RunSetup(s.ctx, suggestion, opts...)
+		if err != nil {
+			return fail(err)
+		}
+		if !ok {
+			return 0
+		}
+		current = config.InContext{Context: chosen}
+	}
+	repo, err := s.open(current.Context)
+	if err != nil {
+		return failWithNotice(err)
+	}
+	res, err := tui.Run(s.ctx, repo.Config, repo, tui.Options{Version: s.version, CanCD: canCD(s.legacy), Notice: notice.take()}, opts...)
 	// Zellij keeps one kitty keyboard flag per screen rather than a stack, so
 	// the TUI's flag can survive onto the main screen and the shell then gets
 	// Ctrl+L as ESC[108;5u. Reset both keyboard protocols back on the shell's screen.
 	_, _ = io.WriteString(out, ansi.ResetModifyOtherKeys+ansi.PopKittyKeyboard(1))
 	if err != nil {
-		return fail(err)
+		return failWithNotice(err)
 	}
 	if res.Note != "" {
 		fmt.Fprintln(os.Stderr, res.Note)
@@ -617,26 +678,40 @@ func (s *session) scale(r *pool.Repo, args []string) int {
 	return code
 }
 
+// config shows and changes settings. Inside a context it covers every
+// setting; outside one, only the settings for all contexts. A write goes to
+// the file the setting's scope names.
 func (s *session) config(args []string) int {
-	cfg, err := config.Load(s.ctx)
+	notice, location, _, err := s.locate()
+	printNotice(notice.take())
+	if err != nil {
+		return fail(err)
+	}
+	in, inContext := location.(config.InContext)
+	var cfg *config.Config
+	if inContext {
+		cfg, err = config.Load(s.ctx, in.Context)
+	} else {
+		cfg, err = config.LoadShared(s.ctx)
+	}
 	if err != nil {
 		return fail(err)
 	}
 	if len(args) == 0 {
-		// Resolve the repo so derived defaults (root, .env source) show.
-		_, _ = pool.Open(s.ctx, cfg)
-		w := 0
-		for _, sp := range config.Specs {
-			w = max(w, len(sp.Key))
-		}
-		for _, sp := range config.Specs {
-			v := cfg.Get(sp.Key)
-			fmt.Printf("%-*s  %s  (%s)\n", w, sp.Key, v.Value, v.SourceLabel())
-		}
+		listConfig(cfg, inContext)
 		return 0
 	}
+
+	switch args[0] {
+	case "repo":
+		fmt.Fprintf(os.Stderr, "dv: repo is no longer a setting: %s.\n", repoRetired)
+		return 2
+	case "envLine":
+		return envLine(location, args[1:])
+	}
 	key := config.Key(args[0])
-	if _, ok := config.SpecFor(key); !ok {
+	spec, ok := config.SpecFor(key)
+	if !ok {
 		keys := make([]string, len(config.Specs))
 		for i, sp := range config.Specs {
 			keys[i] = string(sp.Key)
@@ -645,24 +720,73 @@ func (s *session) config(args []string) int {
 		fmt.Fprintf(os.Stderr, "dv: unknown setting %q (known: %s)\n", key, strings.Join(keys, ", "))
 		return 2
 	}
+	if len(args) > 2 {
+		fmt.Fprintln(os.Stderr, "usage: dv config [<key> [<value> | --unset]] (quote a value that has spaces)")
+		return 2
+	}
+	if spec.Scope == config.ScopeContext && !inContext {
+		return fail(fmt.Errorf("%s is a per-context setting: run dv config inside a context, or set %s to one", key, config.SelectorEnvVar))
+	}
+	var file config.File
+	if inContext {
+		file, err = in.Context.FileFor(key)
+	} else {
+		file, err = config.SharedFile()
+	}
+	if err != nil {
+		return fail(err)
+	}
+
 	switch {
 	case len(args) == 1:
-		_, _ = pool.Open(s.ctx, cfg)
 		v := cfg.Get(key)
 		fmt.Printf("%s  (%s)\n", v.Value, v.SourceLabel())
 	case args[1] == "--unset":
-		if err := config.Unset(s.ctx, key); err != nil {
+		if err := config.Unset(s.ctx, file, key); err != nil {
 			return fail(err)
 		}
-		fmt.Printf("unset dev.%s\n", key)
+		fmt.Printf("unset %s in %s\n", key, file.Path)
+		if spec.Scope == config.ScopeShared && cfg.Overridden(key) {
+			fmt.Fprintf(os.Stderr, "note: %s overrides %s in %s, so its own value still applies there\n", in.Context.Name(), key, in.Context.File().Path)
+		}
 	default:
-		if err := config.Set(s.ctx, key, args[1]); err != nil {
+		if err := config.Set(s.ctx, file, key, args[1]); err != nil {
 			return fail(err)
 		}
-		fmt.Printf("set dev.%s\n", key)
-		if spec, _ := config.SpecFor(key); spec.EnvVar != "" && os.Getenv(spec.EnvVar) != "" {
+		fmt.Printf("set %s in %s\n", key, file.Path)
+		if spec.Scope == config.ScopeShared && cfg.Overridden(key) {
+			fmt.Fprintf(os.Stderr, "note: %s overrides %s in %s, so this value does not apply there\n", in.Context.Name(), key, in.Context.File().Path)
+		}
+		if spec.EnvVar != "" && os.Getenv(spec.EnvVar) != "" {
 			fmt.Fprintf(os.Stderr, "note: $%s is set in your environment and overrides this\n", spec.EnvVar)
 		}
 	}
 	return 0
+}
+
+// listConfig prints every setting that applies where dv stands, with where
+// its value came from. A setting written on several lines continues under
+// its first.
+func listConfig(cfg *config.Config, inContext bool) {
+	var shown []config.Spec
+	for _, spec := range config.Specs {
+		if spec.Scope == config.ScopeShared || inContext {
+			shown = append(shown, spec)
+		}
+	}
+	width := 0
+	for _, spec := range shown {
+		width = max(width, len(spec.Key))
+	}
+	for _, spec := range shown {
+		value := cfg.Get(spec.Key)
+		lines := strings.Split(value.Value, "\n")
+		fmt.Printf("%-*s  %s  (%s)\n", width, spec.Key, lines[0], value.SourceLabel())
+		for _, line := range lines[1:] {
+			fmt.Printf("%-*s  %s\n", width, "", line)
+		}
+	}
+	if !inContext {
+		fmt.Fprintln(os.Stderr, "Not in a context, so dv lists only the settings for all contexts.")
+	}
 }

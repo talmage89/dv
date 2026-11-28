@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,16 +19,25 @@ import (
 
 func newTestApp(t testing.TB) *App {
 	t.Helper()
+	return newTestAppWith(t, Options{Version: "test", CanCD: true})
+}
+
+func newTestAppWith(t testing.TB, opts Options) *App {
+	t.Helper()
 	ctx := context.Background()
-	cfg, err := config.Load(ctx)
+	location, _, _, err := config.Resolve(ctx, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	repo, err := pool.Open(ctx, cfg)
+	in, ok := location.(config.InContext)
+	if !ok {
+		t.Fatalf("the test repository resolves to %#v, not a context", location)
+	}
+	repo, err := pool.Open(ctx, in.Context)
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := newApp(ctx, cfg, repo, Options{Version: "test", CanCD: true})
+	a, err := newApp(ctx, repo.Config, repo, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,15 +352,87 @@ func TestValidRefName(t *testing.T) {
 }
 
 func TestHistoryRoundTrip(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	saveHistory(nil, "git status")
-	saveHistory(loadHistory(), "npm test")
-	saveHistory(loadHistory(), "git status")
-	got := loadHistory()
+	r := testrepo.New(t, 1)
+	path := r.Context.ExecHistoryPath()
+	saveHistory(path, nil, "git status")
+	saveHistory(path, loadHistory(path), "npm test")
+	saveHistory(path, loadHistory(path), "git status")
+	got := loadHistory(path)
 	if len(got) != 2 || got[0] != "npm test" || got[1] != "git status" {
 		t.Fatalf("history = %q", got)
 	}
-	if _, err := os.Stat(filepath.Join(os.Getenv("XDG_STATE_HOME"), "dv", "run_history")); err != nil {
+	if want := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "dv", "contexts", "app", "exec-history"); path != want {
+		t.Fatalf("history lives at %s, want %s", path, want)
+	}
+
+	// Each context keeps its own.
+	other := testrepo.Build(t, filepath.Join(r.Dir, "other"), testrepo.Beside, 0)
+	if history := loadHistory(other.Register("other").ExecHistoryPath()); len(history) != 0 {
+		t.Fatalf("another context's history = %q", history)
+	}
+}
+
+func TestConfigScreenSavesWhereTheValueLives(t *testing.T) {
+	r := testrepo.New(t, 1)
+	a := newTestApp(t)
+	screen := newConfigScreen()
+	a.push(screen)
+	saveSetting := func(key config.Key, value string) {
+		t.Helper()
+		screen.cursor = firstSettingRow + slices.IndexFunc(config.Specs, func(spec config.Spec) bool { return spec.Key == key })
+		screen.save(a, value)
+		if screen.err != "" {
+			t.Fatalf("saving %s: %s", key, screen.err)
+		}
+	}
+	read := func(path string) string {
+		t.Helper()
+		data, _ := os.ReadFile(path)
+		return string(data)
+	}
+	shared, err := config.SharedFile()
+	if err != nil {
 		t.Fatal(err)
+	}
+
+	saveSetting(config.KeySyncEnv, "true")
+	saveSetting(config.KeyPalette, "ember")
+	if own := read(r.Context.File().Path); !strings.Contains(own, "syncEnv = true") || strings.Contains(own, "palette") {
+		t.Fatalf("context file:\n%s", own)
+	}
+	if !strings.Contains(read(shared.Path), "palette = ember") {
+		t.Fatalf("shared file:\n%s", read(shared.Path))
+	}
+
+	// Editing a value the context overrides edits the override.
+	if err := config.Set(context.Background(), r.Context.File(), config.KeyPalette, "mono"); err != nil {
+		t.Fatal(err)
+	}
+	screen.reload(a, "")
+	saveSetting(config.KeyPalette, "orchid")
+	if !strings.Contains(read(r.Context.File().Path), "palette = orchid") || !strings.Contains(read(shared.Path), "palette = ember") {
+		t.Fatalf("after editing the override:\ncontext file:\n%s\nshared file:\n%s", read(r.Context.File().Path), read(shared.Path))
+	}
+}
+
+func TestUpgradeNoticeShowsOnceWhenTheInterfaceOpens(t *testing.T) {
+	testrepo.New(t, 1)
+	notice := []string{
+		"dv: copied your settings from [dev] in your global git config into ~/.config/dv:",
+		"  context app  ~/code/app, pool ~/code/app-worktrees",
+	}
+	a := newTestAppWith(t, Options{Version: "test", CanCD: true, Notice: notice})
+	screen := assertFrame(t, a)
+	for _, line := range notice {
+		if !strings.Contains(screen, strings.TrimSpace(line)) {
+			t.Fatalf("the notice line %q is not on screen:\n%s", line, screen)
+		}
+	}
+	press(a, "x")
+	if screen := assertFrame(t, a); strings.Contains(screen, "copied your settings") {
+		t.Fatalf("a key did not close the notice:\n%s", screen)
+	}
+	if a.modal != nil {
+		t.Fatal("the notice is still open")
 	}
 }
