@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +16,8 @@ import (
 )
 
 // configScreen edits dv's settings, stored in `git config --global dev.*`.
+// Its first row is the pool size, which opens the scale screen; the settings
+// follow it.
 type configScreen struct {
 	cursor  int
 	editing bool
@@ -31,7 +34,10 @@ func newConfigScreen() *configScreen {
 	return &configScreen{input: in}
 }
 
-func (s *configScreen) spec() config.Spec { return config.Specs[s.cursor] }
+// onPoolSize reports whether the cursor is on the pool size row.
+func (s *configScreen) onPoolSize() bool { return s.cursor == 0 }
+
+func (s *configScreen) spec() config.Spec { return config.Specs[s.cursor-1] }
 
 func (s *configScreen) update(a *App, msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
@@ -57,20 +63,31 @@ func (s *configScreen) update(a *App, msg tea.Msg) tea.Cmd {
 			s.input, cmd = s.input.Update(msg)
 			return cmd
 		}
-		spec := s.spec()
-		v := a.cfg.Get(spec.Key)
 		k := msg.String()
 		switch {
 		case keys.Is(k, keymap.ListHelp):
 			a.openHelp()
+			return nil
 		case keys.Is(k, keymap.ListBack):
 			a.pop()
+			return nil
 		case keys.Is(k, keymap.ListUp):
 			s.cursor = max(s.cursor-1, 0)
 			s.err = ""
+			return nil
 		case keys.Is(k, keymap.ListDown):
-			s.cursor = min(s.cursor+1, len(config.Specs)-1)
+			s.cursor = min(s.cursor+1, len(config.Specs))
 			s.err = ""
+			return nil
+		case s.onPoolSize():
+			if keys.Is(k, keymap.ConfigEdit) {
+				return a.push(newScale(a))
+			}
+			return nil
+		}
+		spec := s.spec()
+		v := a.cfg.Get(spec.Key)
+		switch {
 		case keys.Is(k, keymap.ConfigEdit), keys.Is(k, keymap.ListToggle):
 			if v.Source == config.SourceEnv {
 				s.err = "Set by $" + v.EnvVar + " in your environment; change it there."
@@ -155,10 +172,10 @@ func (s *configScreen) reload(a *App, toast string) tea.Cmd {
 func (s *configScreen) view(a *App, w, h int) string {
 	inner := w - 4
 	const labelW = 20
-	var body []string
+	body := []string{s.poolSizeRow(a, labelW, inner)}
 	for i, spec := range config.Specs {
 		v := a.cfg.Get(spec.Key)
-		selected := i == s.cursor
+		selected := i+1 == s.cursor
 		bar := "  "
 		label := pad(strings.ToLower(spec.Label), labelW)
 		if selected {
@@ -177,10 +194,13 @@ func (s *configScreen) view(a *App, w, h int) string {
 	}
 	body = append(body, "")
 	indent := strings.Repeat(" ", labelW+2)
-	spec := s.spec()
-	help := spec.Help
-	if spec.EnvVar != "" {
-		help += " $" + spec.EnvVar + " overrides it."
+	help := "How many worktrees the pool keeps. " + keys.Key(keymap.ConfigEdit) + " shows the worktrees a new size adds or removes before anything changes."
+	if !s.onPoolSize() {
+		spec := s.spec()
+		help = spec.Help
+		if spec.EnvVar != "" {
+			help += " $" + spec.EnvVar + " overrides it."
+		}
 	}
 	for _, l := range wrap(help, inner-labelW-2) {
 		body = append(body, indent+stMuted.Render(l))
@@ -199,6 +219,17 @@ func (s *configScreen) view(a *App, w, h int) string {
 	body = append(body, indent+stMuted.Render("settings live in your global git config under [dev]"))
 	body = append(body, indent+stMuted.Render(integration+" · dv "+a.opts.Version))
 	return panel("", body, w, h, true)
+}
+
+// poolSizeRow is the first row: how many worktrees the pool keeps.
+func (s *configScreen) poolSizeRow(a *App, labelW, inner int) string {
+	bar, label := "  ", pad("worktrees", labelW)
+	if s.onPoolSize() {
+		bar, label = selMarker()+" ", rainbow(label)
+	}
+	free, _ := a.freeCount()
+	value := fmt.Sprintf("%d", len(a.snap.Slots)) + stMuted.Render(fmt.Sprintf("   %d checked out · %d free", len(a.snap.CheckedOut()), free))
+	return bar + label + truncate(value, inner-labelW-2)
 }
 
 // value renders a setting's current value for its row.
@@ -234,6 +265,9 @@ func (s *configScreen) hints(a *App) []hint {
 	move := hint{keys.Pair(keymap.ListUp, keymap.ListDown), "move"}
 	reset := hint{keys.Key(keymap.ConfigReset), "reset"}
 	back := hint{keys.Key(keymap.ListBack), "back"}
+	if s.onPoolSize() {
+		return []hint{move, {keys.Key(keymap.ConfigEdit), "change"}, back}
+	}
 	if s.spec().Bool {
 		return []hint{move, {keys.Key(keymap.ListToggle), "toggle"}, reset, back}
 	}
@@ -247,7 +281,7 @@ func (s *configScreen) help() []helpSection {
 	return []helpSection{{"Config", []hint{
 		{keys.Keys(keymap.ListUp), "move up"},
 		{keys.Keys(keymap.ListDown), "move down"},
-		{keys.Keys(keymap.ConfigEdit), "edit (toggles on/off settings)"},
+		{keys.Keys(keymap.ConfigEdit), "edit (toggles on/off settings; on worktrees, changes the pool size)"},
 		{keys.Keys(keymap.ListToggle), "toggle an on/off setting"},
 		{keys.Keys(keymap.ConfigPrev) + " / " + keys.Keys(keymap.ConfigNext), "choose an option"},
 		{keys.Keys(keymap.ConfigReset), "reset to default (removes it from git config)"},

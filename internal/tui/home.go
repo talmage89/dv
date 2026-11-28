@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -218,27 +217,23 @@ func (h *homeScreen) key(a *App, msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case keys.Is(k, keymap.HomeNew):
 		return a.push(newNewBranch(a, h.newBranchSeed(a)))
-	case keys.Is(k, keymap.HomeFresh):
-		return h.fresh(a)
 	case keys.Is(k, keymap.HomeSweep):
 		return a.push(newSweep())
-	case keys.Is(k, keymap.HomeScale):
-		return a.push(newScale(a))
-	case keys.Is(k, keymap.HomeRun):
+	case keys.Is(k, keymap.HomeExec):
 		return a.push(newRun())
+	case keys.Is(k, keymap.HomeContexts):
+		return a.openPicker()
 	case keys.Is(k, keymap.HomeConfig):
 		return a.push(newConfigScreen())
 	case keys.Is(k, keymap.HomeLog):
 		return a.push(newLogScreen())
-	case keys.Is(k, keymap.HomeMain):
-		return a.open(a.snap.Main.Path)
 	case keys.Is(k, keymap.HomeFetch):
 		return a.maybeFetch(true)
 	case keys.Is(k, keymap.HomePark):
 		return h.park(a)
 	case keys.Is(k, keymap.HomeDetach):
 		return h.release(a)
-	case keys.Is(k, keymap.HomeDelete):
+	case keys.Is(k, keymap.HomeRemove):
 		return h.remove(a)
 	case keys.Is(k, keymap.HomeCopy):
 		return h.copy(a)
@@ -286,17 +281,6 @@ func (h *homeScreen) activate(a *App) tea.Cmd {
 		checkout.edits = []pool.Edit{pool.CheckedOut(name, slot.Path)}
 	}
 	return a.runOp(checkout)
-}
-
-func (h *homeScreen) fresh(a *App) tea.Cmd {
-	repo := a.repo
-	return a.runOp(action{label: "opening a fresh worktree", work: func(ctx context.Context) opResult {
-		path, err := repo.Fresh(ctx)
-		if err != nil {
-			return opResult{err: friendly(err)}
-		}
-		return opResult{cd: path, touched: []string{path}, toast: "Detached " + filepath.Base(path) + " at " + repo.Base}
-	}})
 }
 
 func (h *homeScreen) park(a *App) tea.Cmd {
@@ -410,7 +394,7 @@ func (h *homeScreen) remove(a *App) tea.Cmd {
 		}
 	}
 	wt := r.b.Worktree
-	a.confirm("delete", append([]string{stBold.Render(name), ""}, lines...), danger, "delete", func() tea.Cmd {
+	a.confirm("remove", append([]string{stBold.Render(name), ""}, lines...), danger, "remove", func() tea.Cmd {
 		return a.runOp(action{row: name, verb: "deleting", label: "deleting " + name, edits: []pool.Edit{pool.Removed(name)}, work: func(ctx context.Context) opResult {
 			if _, err := repo.Remove(ctx, name, pool.RefuseChanges); err != nil {
 				return opResult{err: friendly(err)}
@@ -738,7 +722,7 @@ func (h *homeScreen) status(a *App) string {
 	case !known:
 		parts = append(parts, "counting free…")
 	case free == 0:
-		parts = append(parts, stWarn.Render("no free worktrees")+stMuted.Render(", "+keys.Key(keymap.HomeScale)+" adds more"))
+		parts = append(parts, stWarn.Render("no free worktrees")+stMuted.Render(", "+keys.Key(keymap.HomeConfig)+" adds more"))
 	default:
 		parts = append(parts, fmt.Sprintf("%d free", free))
 	}
@@ -752,18 +736,22 @@ func (h *homeScreen) status(a *App) string {
 }
 
 func (h *homeScreen) hints(a *App) []hint {
-	return []hint{
-		{keys.Key(keymap.HomeOpen), "open"},
-		{keys.Key(keymap.HomeNew), "new"},
-		{keys.Key(keymap.HomeFresh), "fresh"},
-		{keys.Key(keymap.HomePark), "park"},
-		{keys.Key(keymap.HomeSweep), "sweep"},
-		{keys.Key(keymap.HomeRun), "run"},
-		{keys.Key(keymap.HomeScale), "scale"},
-		{keys.Key(keymap.HomeMain), "main"},
-		{keys.Key(keymap.HomeConfig), "config"},
-		{keys.Key(keymap.HomeHelp), "help"},
+	hints := []hint{{keys.Key(keymap.HomeNew), "new"}}
+	r, ok := h.selected(a)
+	switch {
+	case ok && r.kind == rowCheckedOut:
+		hints = append(hints, hint{keys.Key(keymap.HomePark), "park"}, hint{keys.Key(keymap.HomeDetach), "detach"})
+	case ok && r.kind == rowParked:
+		hints = append(hints, hint{keys.Key(keymap.HomePark), "unpark"})
+	case ok && r.kind == rowIdle:
+		hints = append(hints, hint{keys.Key(keymap.HomePark), "park"})
 	}
+	return append(hints,
+		hint{keys.Key(keymap.HomeSweep), "sweep"},
+		hint{keys.Key(keymap.HomeExec), "exec"},
+		hint{keys.Key(keymap.HomeContexts), "contexts"},
+		hint{keys.Key(keymap.HomeHelp), "help"},
+	)
 }
 
 func (h *homeScreen) help() []helpSection {
@@ -778,18 +766,16 @@ func (h *homeScreen) help() []helpSection {
 		}},
 		{"Branch", []hint{
 			{keys.Keys(keymap.HomePark), "park (free its worktree, keep it listed) / unpark"},
-			{keys.Keys(keymap.HomeDetach), "detach: free its worktree without parking"},
-			{keys.Keys(keymap.HomeDelete), "delete the branch"},
+			{keys.Keys(keymap.HomeDetach), "detach: free its worktree, keep the branch"},
+			{keys.Keys(keymap.HomeRemove), "remove the branch from the clone, freeing its worktree"},
 			{keys.Keys(keymap.HomeCopy), "copy the branch name"},
 		}},
 		{"Go to", []hint{
 			{keys.Keys(keymap.HomeNew), "new branch"},
-			{keys.Keys(keymap.HomeFresh), "fresh worktree: a free one, detached at the base ref"},
-			{keys.Keys(keymap.HomeMain), "main worktree"},
 			{keys.Keys(keymap.HomeSweep), "sweep: delete branches deleted on origin, free worktrees holding others' branches"},
-			{keys.Keys(keymap.HomeRun), "run a command in every worktree"},
-			{keys.Keys(keymap.HomeScale), "scale the number of worktrees"},
-			{keys.Keys(keymap.HomeConfig), "config"},
+			{keys.Keys(keymap.HomeExec), "exec: one command in every worktree"},
+			{keys.Keys(keymap.HomeContexts), "contexts: switch repository, or set one up"},
+			{keys.Keys(keymap.HomeConfig), "config: pool size and settings"},
 			{keys.Keys(keymap.HomeLog), "log and sync issues"},
 			{keys.Keys(keymap.HomeFetch), "fetch origin now"},
 		}},
@@ -800,7 +786,7 @@ func (h *homeScreen) help() []helpSection {
 func friendly(err error) error {
 	switch {
 	case errors.Is(err, pool.ErrNoFreeSlot):
-		return fmt.Errorf("no free worktree — press %s to add more, or %s to sweep merged and others' branches", keys.Key(keymap.HomeScale), keys.Key(keymap.HomeSweep))
+		return fmt.Errorf("no free worktree — %s adds more in config, or %s sweeps merged and others' branches", keys.Key(keymap.HomeConfig), keys.Key(keymap.HomeSweep))
 	case errors.Is(err, pool.ErrDirty):
 		return fmt.Errorf("%w — commit, stash, or discard first", err)
 	}

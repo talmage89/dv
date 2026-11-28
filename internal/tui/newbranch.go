@@ -143,7 +143,7 @@ func (s *newBranchScreen) view(a *App, w, h int) string {
 	default:
 		free, known := a.freeCount()
 		if known && free == 0 {
-			body = append(body, note("No free worktree. Go back and press "+keys.Key(keymap.HomeScale)+" to add one first.", inner, stWarn)...)
+			body = append(body, note("No free worktree. Go back and press "+keys.Key(keymap.HomeConfig)+" to add one in config first.", inner, stWarn)...)
 		} else {
 			body = append(body, note("Fetches "+strings.TrimSpace(s.base.Value())+", creates the branch in a free worktree, and opens it.", inner, stMuted)...)
 		}

@@ -182,14 +182,43 @@ func TestEveryScreenFits(t *testing.T) {
 	r := testrepo.New(t, 2)
 	r.Checkout(1, "me/a-very-long-branch-name-that-goes-on-and-on-and-on-past-the-edge-of-the-screen")
 	a := newTestApp(t)
+	screens := []keymap.Action{keymap.HomeNew, keymap.HomeSweep, keymap.HomeConfig, keymap.HomeRemove, keymap.HomeExec, keymap.HomeLog, keymap.HomeHelp}
 	for _, size := range [][2]int{{100, 30}, {60, 16}, {200, 50}} {
 		a.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-		for _, key := range []string{"N", "S", "O", "R", "C", "L", "?"} {
-			press(a, key)
+		for _, action := range screens {
+			press(a, keys.Key(action))
 			assertFrame(t, a)
 			press(a, "esc")
 		}
+		press(a, keys.Key(keymap.HomeConfig), "enter") // the pool size row opens the scale screen
 		assertFrame(t, a)
+		press(a, "esc", "esc")
+		assertFrame(t, a)
+	}
+}
+
+func TestContextsKeyEndsAskingForThePicker(t *testing.T) {
+	testrepo.New(t, 1)
+	a := newTestApp(t)
+	cmd := press(a, keys.Key(keymap.HomeContexts))
+	if a.exit != ExitPicker || a.cdTarget != "" {
+		t.Fatalf("exit = %v, cd = %q; want the picker and no directory", a.exit, a.cdTarget)
+	}
+	if _, ok := find[tea.QuitMsg](cmd); !ok {
+		t.Fatal("the contexts key did not end the interface")
+	}
+}
+
+func TestPoolSizeIsConfigsFirstRow(t *testing.T) {
+	testrepo.New(t, 3)
+	a := newTestApp(t)
+	press(a, keys.Key(keymap.HomeConfig))
+	if out := assertFrame(t, a); !strings.Contains(out, "worktrees           3   0 checked out · 3 free") {
+		t.Fatalf("config should open on the pool size:\n%s", out)
+	}
+	press(a, "enter")
+	if _, ok := a.top().(*scaleScreen); !ok {
+		t.Fatalf("enter on the pool size opened %T, want the scale screen", a.top())
 	}
 }
 
@@ -253,8 +282,8 @@ func TestEnterChecksOutIdleBranch(t *testing.T) {
 		t.Fatal("checkout never finished")
 	}
 	a.Update(done)
-	if a.cdTarget != r.Slot(1) {
-		t.Fatalf("cd = %q, want dev-1", a.cdTarget)
+	if a.exit != ExitCD || a.cdTarget != r.Slot(1) {
+		t.Fatalf("exit = %v, cd = %q; want dev-1", a.exit, a.cdTarget)
 	}
 }
 

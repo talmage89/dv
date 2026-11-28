@@ -33,9 +33,24 @@ type Options struct {
 
 // Result is what the TUI hands back to the caller when it exits.
 type Result struct {
-	CD   string // directory the shell should change into, if any
+	Exit Exit   // how the interface ended
+	CD   string // with ExitCD, the directory the shell should change into
 	Note string // what happened, for a line on stderr after the screen clears
 }
+
+// Exit is how the interface ended, which tells the command line what to do
+// next.
+type Exit int
+
+const (
+	// ExitQuit ends dv where it started.
+	ExitQuit Exit = iota
+	// ExitCD ends dv in Result.CD.
+	ExitCD
+	// ExitPicker asks the command line to open the context picker, as the
+	// home screen's contexts key does.
+	ExitPicker
+)
 
 // Run starts the TUI and blocks until it exits.
 func Run(ctx context.Context, cfg *config.Config, repo *pool.Repo, opts Options, progOpts ...tea.ProgramOption) (Result, error) {
@@ -52,7 +67,7 @@ func Run(ctx context.Context, cfg *config.Config, repo *pool.Repo, opts Options,
 		return Result{}, err
 	}
 	app.repo.SaveCache(pool.Cache{Statuses: app.observed.statuses, Sessions: app.sessions})
-	return Result{CD: app.cdTarget, Note: app.exitNote}, nil
+	return Result{Exit: app.exit, CD: app.cdTarget, Note: app.exitNote}, nil
 }
 
 // App is the root model. Screens hold a pointer to it and read shared state
@@ -100,6 +115,7 @@ type App struct {
 	lastStatusPass time.Time
 	syncing        bool
 
+	exit      Exit
 	cdTarget  string
 	exitNote  string
 	spinning  bool
@@ -471,7 +487,14 @@ func (a *App) open(path string) tea.Cmd {
 		a.notify(levelWarn, "Shell integration is not installed, so dv cannot change your directory. Run `dv install`.")
 		return nil
 	}
-	a.cdTarget = path
+	a.exit, a.cdTarget = ExitCD, path
+	return tea.Quit
+}
+
+// openPicker quits the TUI, asking the command line to open the context
+// picker.
+func (a *App) openPicker() tea.Cmd {
+	a.exit = ExitPicker
 	return tea.Quit
 }
 

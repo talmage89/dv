@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 //go:embed *.conf
@@ -18,27 +19,60 @@ var files embed.FS
 // Action names something a key can do, as "<scope>.<name>".
 type Action string
 
+// Scope is the part of an action's name before the dot: the screen or kind
+// of control whose keys it binds. A key means one action per scope.
+type Scope string
+
+const (
+	ScopeHome      Scope = "home"
+	ScopeList      Scope = "list"
+	ScopeText      Scope = "text"
+	ScopeNewBranch Scope = "newbranch"
+	ScopeConfig    Scope = "config"
+	ScopeLog       Scope = "log"
+	ScopeScale     Scope = "scale"
+	ScopeRun       Scope = "run"
+	ScopePicker    Scope = "picker"
+	ScopeSetup     Scope = "setup"
+	ScopeModal     Scope = "modal"
+)
+
+// Scope is the scope action belongs to.
+func (a Action) Scope() Scope {
+	scope, _, _ := strings.Cut(string(a), ".")
+	return Scope(scope)
+}
+
 const (
 	HomeOpen     Action = "home.open"
 	HomeEscape   Action = "home.escape"
 	HomeUp       Action = "home.up"
 	HomeDown     Action = "home.down"
+	HomeListUp   Action = "home.list-up"
+	HomeListDown Action = "home.list-down"
 	HomePageUp   Action = "home.page-up"
 	HomePageDown Action = "home.page-down"
+	HomeSearch   Action = "home.search"
+	HomeQuit     Action = "home.quit"
 	HomeHelp     Action = "home.help"
 	HomeNew      Action = "home.new"
-	HomeFresh    Action = "home.fresh"
+	HomeJump     Action = "home.jump"
 	HomePark     Action = "home.park"
 	HomeDetach   Action = "home.detach"
-	HomeDelete   Action = "home.delete"
+	HomeRemove   Action = "home.remove"
 	HomeCopy     Action = "home.copy"
 	HomeSweep    Action = "home.sweep"
-	HomeRun      Action = "home.run"
-	HomeScale    Action = "home.scale"
-	HomeMain     Action = "home.main"
+	HomeExec     Action = "home.exec"
+	HomeContexts Action = "home.contexts"
 	HomeConfig   Action = "home.config"
 	HomeLog      Action = "home.log"
 	HomeFetch    Action = "home.fetch"
+
+	// Keys whose actions moved in the redesign, each saying where its
+	// action went.
+	HomeMovedMain  Action = "home.moved-main"
+	HomeMovedFresh Action = "home.moved-fresh"
+	HomeMovedPark  Action = "home.moved-park"
 
 	ListUp        Action = "list.up"
 	ListDown      Action = "list.down"
@@ -46,6 +80,7 @@ const (
 	ListPageDown  Action = "list.page-down"
 	ListToggle    Action = "list.toggle"
 	ListToggleAll Action = "list.toggle-all"
+	ListStash     Action = "list.stash"
 	ListConfirm   Action = "list.confirm"
 	ListBack      Action = "list.back"
 	ListHelp      Action = "list.help"
@@ -60,6 +95,7 @@ const (
 	ConfigNext  Action = "config.next"
 	ConfigReset Action = "config.reset"
 
+	LogUndo      Action = "log.undo"
 	LogSync      Action = "log.sync"
 	LogForceSync Action = "log.force-sync"
 	LogClear     Action = "log.clear"
@@ -83,25 +119,58 @@ const (
 	RunStop        Action = "run.stop"
 	RunEdit        Action = "run.edit"
 
-	ModalYes Action = "modal.yes"
-	ModalNo  Action = "modal.no"
+	PickerOpen   Action = "picker.open"
+	PickerForget Action = "picker.forget"
+	PickerBack   Action = "picker.back"
+
+	SetupNextField  Action = "setup.next-field"
+	SetupPrevField  Action = "setup.prev-field"
+	SetupNextChoice Action = "setup.next-choice"
+	SetupPrevChoice Action = "setup.prev-choice"
+	SetupSubmit     Action = "setup.submit"
+	SetupCancel     Action = "setup.cancel"
+
+	ModalYes   Action = "modal.yes"
+	ModalStash Action = "modal.stash"
+	ModalNo    Action = "modal.no"
 )
 
-// actions lists every Action; defaults.conf must bind each one.
+// actions lists every Action; defaults.conf must bind each one. Where two
+// actions of a scope share a key, the earlier one wins.
 var actions = []Action{
-	HomeOpen, HomeEscape, HomeUp, HomeDown, HomePageUp, HomePageDown, HomeHelp,
-	HomeNew, HomeFresh, HomePark, HomeDetach, HomeDelete, HomeCopy,
-	HomeSweep, HomeRun, HomeScale, HomeMain, HomeConfig, HomeLog, HomeFetch,
+	HomeOpen, HomeEscape, HomeUp, HomeDown, HomeListUp, HomeListDown,
+	HomePageUp, HomePageDown, HomeSearch, HomeQuit, HomeHelp,
+	HomeNew, HomeJump, HomePark, HomeDetach, HomeRemove, HomeCopy,
+	HomeSweep, HomeExec, HomeContexts, HomeConfig, HomeLog, HomeFetch,
+	HomeMovedMain, HomeMovedFresh, HomeMovedPark,
 	ListUp, ListDown, ListPageUp, ListPageDown, ListToggle, ListToggleAll,
-	ListConfirm, ListBack, ListHelp,
+	ListStash, ListConfirm, ListBack, ListHelp,
 	TextSubmit, TextCancel,
 	NewBranchSwitch,
 	ConfigEdit, ConfigPrev, ConfigNext, ConfigReset,
-	LogSync, LogForceSync, LogClear,
+	LogUndo, LogSync, LogForceSync, LogClear,
 	ScaleDown, ScaleUp, ScaleErase, ScaleApply,
 	RunWhere, RunHistoryPrev, RunHistoryNext, RunPageUp, RunPageDown, RunTop,
 	RunBottom, RunZoom, RunFailedOnly, RunRerunFailed, RunRerunAll, RunStop, RunEdit,
-	ModalYes, ModalNo,
+	PickerOpen, PickerForget, PickerBack,
+	SetupNextField, SetupPrevField, SetupNextChoice, SetupPrevChoice,
+	SetupSubmit, SetupCancel,
+	ModalYes, ModalStash, ModalNo,
+}
+
+// renamed maps actions renamed in the redesign to their new names. An
+// override naming an old one applies to the new one, with a warning.
+var renamed = map[Action]Action{
+	"home.run":    HomeExec,
+	"home.delete": HomeRemove,
+}
+
+// removed maps actions that no longer exist to where their behavior went,
+// for the warning an override naming one gets.
+var removed = map[Action]string{
+	"home.fresh": "a free worktree at the base ref is a jump place now (" + string(HomeJump) + ")",
+	"home.main":  "the main worktree is a jump place now (" + string(HomeJump) + ")",
+	"home.scale": "the pool size is the first row of config now (" + string(HomeConfig) + ")",
 }
 
 // Keymap maps actions to the keys that trigger them.
@@ -119,6 +188,18 @@ func Load() (*Keymap, error) {
 	if err != nil {
 		return nil, err
 	}
+	overrides, overridesErr := files.ReadFile("overrides.conf")
+	k, err := load(defaults, overrides)
+	if err != nil {
+		return nil, err
+	}
+	if overridesErr != nil && !errors.Is(overridesErr, fs.ErrNotExist) {
+		k.Warnings = append(k.Warnings, "overrides.conf: "+overridesErr.Error())
+	}
+	return k, nil
+}
+
+func load(defaults, overrides []byte) (*Keymap, error) {
 	k := &Keymap{bindings: map[Action][]string{}}
 	if errs := k.apply(defaults); len(errs) > 0 {
 		return nil, fmt.Errorf("defaults.conf: %s", strings.Join(errs, "; "))
@@ -128,22 +209,18 @@ func Load() (*Keymap, error) {
 			return nil, fmt.Errorf("defaults.conf: %s is not bound", action)
 		}
 	}
-	overrides, err := files.ReadFile("overrides.conf")
-	switch {
-	case err == nil:
-		for _, msg := range k.apply(overrides) {
-			k.Warnings = append(k.Warnings, "overrides.conf: "+msg)
-		}
-	case !errors.Is(err, fs.ErrNotExist):
-		k.Warnings = append(k.Warnings, "overrides.conf: "+err.Error())
+	for _, msg := range k.apply(overrides) {
+		k.Warnings = append(k.Warnings, "overrides.conf: "+msg)
 	}
 	k.Warnings = append(k.Warnings, k.conflicts()...)
 	return k, nil
 }
 
-// apply reads binding lines into k and returns a message per bad line.
+// apply reads binding lines into k and returns a message per line that did
+// not apply as written: a renamed action's keys apply to its new name, and a
+// removed or unknown action's are ignored.
 func (k *Keymap) apply(data []byte) []string {
-	var errs []string
+	var messages []string
 	for n, line := range strings.Split(string(data), "\n") {
 		if i := strings.Index(line, "#"); i >= 0 && (i == 0 || line[i-1] == ' ' || line[i-1] == '\t') {
 			line = line[:i]
@@ -153,13 +230,21 @@ func (k *Keymap) apply(data []byte) []string {
 			continue
 		}
 		action := Action(fields[0])
+		if to, ok := renamed[action]; ok {
+			messages = append(messages, fmt.Sprintf("line %d: %s is %s now; its keys apply to %s", n+1, action, to, to))
+			action = to
+		}
+		if where, ok := removed[action]; ok {
+			messages = append(messages, fmt.Sprintf("line %d: %s was removed: %s", n+1, action, where))
+			continue
+		}
 		if !slices.Contains(actions, action) {
-			errs = append(errs, fmt.Sprintf("line %d: unknown action %q", n+1, action))
+			messages = append(messages, fmt.Sprintf("line %d: unknown action %q", n+1, action))
 			continue
 		}
 		k.bindings[action] = fields[1:]
 	}
-	return errs
+	return messages
 }
 
 // conflicts reports keys bound to two actions of the same scope.
@@ -167,9 +252,8 @@ func (k *Keymap) conflicts() []string {
 	var out []string
 	owner := map[string]Action{}
 	for _, action := range actions {
-		scope, _, _ := strings.Cut(string(action), ".")
 		for _, key := range k.bindings[action] {
-			id := scope + "\x00" + key
+			id := string(action.Scope()) + "\x00" + key
 			if other, ok := owner[id]; ok {
 				out = append(out, fmt.Sprintf("%s is bound to both %s and %s; %s wins where both apply", key, other, action, other))
 				continue
@@ -186,6 +270,40 @@ func (k *Keymap) Is(key string, action Action) bool {
 		key = "space"
 	}
 	return slices.Contains(k.bindings[action], key)
+}
+
+// ListFocus returns the key a screen acts on while its list has focus.
+// Letters no longer type into a search there, so a lowercase letter stands
+// for its uppercase form, and p runs what P runs, unless an action in one of
+// scopes binds the letter itself, as home.list-down binds j. Any other key
+// comes back as it was.
+func (k *Keymap) ListFocus(key string, scopes ...Scope) string {
+	if len(key) != 1 || key[0] < 'a' || key[0] > 'z' {
+		return key
+	}
+	for action, keys := range k.bindings {
+		if slices.Contains(scopes, action.Scope()) && slices.Contains(keys, key) {
+			return key
+		}
+	}
+	return strings.ToUpper(key)
+}
+
+// IsPlace reports whether pressed goes to the jump place whose key is
+// placeKey. Place keys work in either case, so e and E both go to the place
+// on e.
+func IsPlace(pressed, placeKey string) bool {
+	if pressed == " " {
+		pressed = "space"
+	}
+	if isLetter(pressed) && isLetter(placeKey) {
+		return strings.EqualFold(pressed, placeKey)
+	}
+	return pressed == placeKey
+}
+
+func isLetter(key string) bool {
+	return len(key) == 1 && unicode.IsLetter(rune(key[0]))
 }
 
 // Key is the display name of action's first key, for hint lines.
