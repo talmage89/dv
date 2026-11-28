@@ -424,7 +424,7 @@ func (h *homeScreen) remove(a *App) tea.Cmd {
 	a.confirm("remove", append([]string{stBold.Render(name), ""}, lines...), danger, "remove", func() tea.Cmd {
 		remove := step{
 			row:   name,
-			verb:  "deleting",
+			verb:  "removing",
 			edits: []pool.Edit{pool.Removed(name)},
 			work: func(ctx context.Context) opResult {
 				var res opResult
@@ -435,11 +435,11 @@ func (h *homeScreen) remove(a *App) tea.Cmd {
 					res.err = friendly(err)
 					return res
 				}
-				res.toast = "Deleted " + name
+				res.toast = "Removed " + name
 				return res
 			},
 		}
-		return a.runOp(action{label: "deleting " + name, steps: []step{remove}})
+		return a.runOp(action{label: "removing " + name, steps: []step{remove}})
 	})
 	return nil
 }

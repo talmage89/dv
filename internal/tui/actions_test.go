@@ -494,3 +494,21 @@ exit 0
 	press(a, "esc")
 	finishAction(t, a, removingA)
 }
+
+// Remove's row, activity line and message use the spec's word, as its key
+// and prompt do.
+func TestRemoveSaysRemoving(t *testing.T) {
+	r := testrepo.New(t, 1)
+	r.Checkout(1, "me/a")
+	a := newTestApp(t)
+
+	press(a, keys.Key(keymap.HomeRemove))
+	cmd := press(a, "y")
+	if verb, _ := a.rowVerb("me/a"); verb != "removing" || a.workingLabel() != "removing me/a" {
+		t.Fatalf("row verb %q, activity %q; want removing", verb, a.workingLabel())
+	}
+	finishAction(t, a, cmd)
+	if a.toast == nil || a.toast.text != "Removed me/a" {
+		t.Fatalf("toast = %+v, want Removed me/a", a.toast)
+	}
+}
