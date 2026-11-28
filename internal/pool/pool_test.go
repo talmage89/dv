@@ -376,13 +376,12 @@ func TestPlanScale(t *testing.T) {
 
 func TestSyncEnv(t *testing.T) {
 	f := newFixture(t, 2)
-	if err := config.Set(context.Background(), f.context.File(), config.KeyEnvLine, "DATABASE_URL=postgres://localhost/app-{name}"); err != nil {
-		t.Fatal(err)
-	}
-	f.reopen()
+	past := time.Now().Add(-time.Hour)
+	suffix := f.context.EnvSuffixPath()
+	f.write(filepath.Dir(suffix), filepath.Base(suffix), "DATABASE_URL=postgres://localhost/app-{name}\n")
+	os.Chtimes(suffix, past, past)
 	src := filepath.Join(f.root, ".env")
 	f.write(f.root, ".env", "A=1")
-	past := time.Now().Add(-time.Hour)
 	os.Chtimes(src, past, past)
 	wts := []string{f.main, f.slot(1), f.slot(2)}
 
@@ -413,6 +412,50 @@ func TestSyncEnv(t *testing.T) {
 	f.write(f.root, ".env", "A=2\n")
 	if rep := f.repo.SyncEnv(wts, SyncAuto); len(rep.Changes) != 3 || len(rep.Issues) != 0 {
 		t.Fatalf("propagate = %+v", rep)
+	}
+}
+
+// The worktree copies are newer than the shared source, so only the suffix
+// having changed after them lets auto sync rewrite them.
+func TestSyncEnvPropagatesANewerSuffix(t *testing.T) {
+	f := newFixture(t, 2)
+	hourAgo, halfHourAgo := time.Now().Add(-time.Hour), time.Now().Add(-30*time.Minute)
+	f.write(f.root, ".env", "A=1\n")
+	os.Chtimes(filepath.Join(f.root, ".env"), hourAgo, hourAgo)
+	wts := []string{f.slot(1), f.slot(2)}
+	for _, wt := range wts {
+		f.write(wt, ".env", "A=1\n")
+		os.Chtimes(filepath.Join(wt, ".env"), halfHourAgo, halfHourAgo)
+	}
+
+	suffix := f.context.EnvSuffixPath()
+	f.write(filepath.Dir(suffix), filepath.Base(suffix), "PORT_FILE=/tmp/{name}.port\nDEBUG=1\n\n\n")
+	rep := f.repo.SyncEnv(wts, SyncAuto)
+	if len(rep.Issues) != 0 || len(rep.Changes) != 2 {
+		t.Fatalf("sync after the suffix changed = %+v", rep)
+	}
+	got, _ := os.ReadFile(filepath.Join(f.slot(2), ".env"))
+	if want := "A=1\nPORT_FILE=/tmp/dev-2.port\nDEBUG=1\n"; string(got) != want {
+		t.Fatalf(".env = %q, want %q", got, want)
+	}
+}
+
+func TestExpectedEnv(t *testing.T) {
+	for _, c := range []struct {
+		src, suffix, want string
+	}{
+		{"A=1\n", "", "A=1\n"},
+		{"A=1\n", "\n\n", "A=1\n"},
+		// A suffix of one line, with or without its newline, gives exactly what
+		// the one-line envLine setting gave, so upgrading rewrites no .env.
+		{"A=1", "URL=db-{name}", "A=1\nURL=db-dev-3\n"},
+		{"A=1", "URL=db-{name}\n", "A=1\nURL=db-dev-3\n"},
+		{"A=1\n", "X={name}\n\nY={name}\n\n", "A=1\nX=dev-3\n\nY=dev-3\n"},
+		{"", "X=1\n", "X=1\n"},
+	} {
+		if got := string(expectedEnv([]byte(c.src), []byte(c.suffix), "dev-3")); got != c.want {
+			t.Errorf("expectedEnv(%q, %q) = %q, want %q", c.src, c.suffix, got, c.want)
+		}
 	}
 }
 

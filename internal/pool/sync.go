@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/talmage89/dv/internal/config"
 	"github.com/talmage89/dv/internal/gitx"
@@ -85,11 +86,11 @@ func (r *Repo) Sync(ctx context.Context, worktrees []string, mode SyncMode) Sync
 }
 
 // SyncEnv writes each worktree's .env as the shared source followed by the
-// configured extra line with {name} replaced by the worktree directory name.
+// context's env suffix, with {name} replaced by the worktree directory name.
 //
 // In auto mode a worktree .env that differs from the expected content is only
-// overwritten when the source is newer than it; a worktree .env edited after
-// the source changed is left alone and reported.
+// overwritten when the source or the suffix is newer than it; a worktree .env
+// edited after both last changed is left alone and reported.
 func (r *Repo) SyncEnv(worktrees []string, mode SyncMode) SyncReport {
 	var rep SyncReport
 	srcPath := r.Config.String(config.KeyEnvSource)
@@ -110,10 +111,18 @@ func (r *Repo) SyncEnv(worktrees []string, mode SyncMode) SyncReport {
 		rep.issue("", "env", SeverityError, "read %s: %v", srcPath, err)
 		return rep
 	}
-	line := r.Config.String(config.KeyEnvLine)
+	suffix, suffixChanged, err := readEnvSuffix(r.Context.EnvSuffixPath())
+	if err != nil {
+		rep.issue("", "env", SeverityError, "read the env suffix: %v", err)
+		return rep
+	}
+	inputsChanged := srcInfo.ModTime()
+	if suffixChanged.After(inputsChanged) {
+		inputsChanged = suffixChanged
+	}
 	for _, wt := range worktrees {
 		name := baseName(wt)
-		want := expectedEnv(src, line, name)
+		want := expectedEnv(src, suffix, name)
 		dst := filepath.Join(wt, ".env")
 		have, err := os.ReadFile(dst)
 		switch {
@@ -124,8 +133,8 @@ func (r *Repo) SyncEnv(worktrees []string, mode SyncMode) SyncReport {
 		case bytes.Equal(have, want):
 			continue
 		case mode == SyncAuto:
-			if info, err := os.Stat(dst); err == nil && !srcInfo.ModTime().After(info.ModTime()) {
-				rep.issue(name, "env", SeverityWarn, ".env was edited after the shared source; force sync to overwrite")
+			if info, err := os.Stat(dst); err == nil && !inputsChanged.After(info.ModTime()) {
+				rep.issue(name, "env", SeverityWarn, ".env was edited after the shared source and the env suffix; force sync to overwrite")
 				continue
 			}
 		}
@@ -138,16 +147,33 @@ func (r *Repo) SyncEnv(worktrees []string, mode SyncMode) SyncReport {
 	return rep
 }
 
-func expectedEnv(src []byte, line, name string) []byte {
+// readEnvSuffix returns the env suffix file's content and when it last
+// changed. A missing file is an empty suffix that never changed.
+func readEnvSuffix(path string) ([]byte, time.Time, error) {
+	info, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, time.Time{}, nil
+	}
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	suffix, err := os.ReadFile(path)
+	return suffix, info.ModTime(), err
+}
+
+// expectedEnv is the shared source, then the suffix's lines with {name}
+// replaced, ending in exactly one newline. An empty suffix adds nothing.
+func expectedEnv(src, suffix []byte, name string) []byte {
 	var b bytes.Buffer
 	b.Write(src)
-	if line == "" {
+	lines := bytes.TrimRight(suffix, "\n")
+	if len(lines) == 0 {
 		return b.Bytes()
 	}
 	if len(src) > 0 && src[len(src)-1] != '\n' {
 		b.WriteByte('\n')
 	}
-	b.WriteString(strings.ReplaceAll(line, "{name}", name))
+	b.Write(bytes.ReplaceAll(lines, []byte("{name}"), []byte(name)))
 	b.WriteByte('\n')
 	return b.Bytes()
 }

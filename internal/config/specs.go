@@ -20,7 +20,6 @@ const (
 	KeyJump            Key = "jump"
 	KeySyncEnv         Key = "syncEnv"
 	KeyEnvSource       Key = "envSource"
-	KeyEnvLine         Key = "envLine"
 	KeySyncClaude      Key = "syncClaude"
 	KeyUser            Key = "user"
 	KeyEmails          Key = "emails"
@@ -119,8 +118,6 @@ func specs() []Spec {
 				}
 				return ""
 			}},
-		{Key: KeyEnvLine, Scope: ScopeContext, Kind: KindText, Label: ".env extra line",
-			Help: "Appended to each worktree's .env, e.g. a per-worktree database URL. {name} is the worktree directory name."},
 		{Key: KeySyncClaude, Scope: ScopeContext, Kind: KindBool, Label: "Sync .claude",
 			Help:    "Symlink the main worktree's gitignored .claude files into every worktree.",
 			Default: func(*Config) string { return "true" }},
