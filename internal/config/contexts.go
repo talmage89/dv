@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	"github.com/talmage89/dv/internal/gitx"
 )
 
 // Context is a repository dv manages. Everything dv keeps for it lives in its
@@ -211,6 +213,39 @@ func (r Registration) normalized(ctx context.Context) (Registration, error) {
 // settings are the registration's settings as a context's file stores them.
 func (r Registration) settings() []setting {
 	return []setting{{KeyMain, []string{r.Main}}, {KeyRoot, []string{r.Root}}, {KeyPrefix, []string{r.Prefix}}}
+}
+
+// LaidOut reports whether the clone at r.Main already keeps worktrees where
+// r puts them: at least one directly in r.Root, named r.Prefix and a number
+// with no leading zero, as a pool names them. Set-up can then keep the clone
+// where it is rather than move it.
+func (r Registration) LaidOut(ctx context.Context) bool {
+	out, err := gitx.Run(ctx, r.Main, "worktree", "list", "--porcelain")
+	if err != nil {
+		return false
+	}
+	root, err := os.Stat(expandHome(r.Root))
+	if err != nil {
+		return false
+	}
+	for _, worktree := range gitx.ParseWorktrees(out) {
+		parent, err := os.Stat(filepath.Dir(worktree.Path))
+		inRoot := err == nil && os.SameFile(parent, root)
+		if inRoot && pooledName(filepath.Base(worktree.Path), r.Prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// pooledName reports whether name is a pooled worktree's name: the prefix,
+// then a number with no leading zero.
+func pooledName(name, prefix string) bool {
+	number, ok := strings.CutPrefix(name, prefix)
+	if !ok || number == "" || (len(number) > 1 && number[0] == '0') {
+		return false
+	}
+	return strings.Trim(number, "0123456789") == ""
 }
 
 // Registration reads back where the context lives, from its own settings

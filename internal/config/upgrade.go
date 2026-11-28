@@ -234,56 +234,24 @@ func (o olderSettings) repository(ctx context.Context, standing string) (string,
 	return o.pooledCloneAt(ctx, standing)
 }
 
-// pooledCloneAt returns the main worktree of the clone holding dir when at
-// least one of its worktrees sits in the older pool directory under the older
-// pool name.
+// pooledCloneAt returns the main worktree of the clone holding dir when it
+// keeps its worktrees where the older dv put them.
 func (o olderSettings) pooledCloneAt(ctx context.Context, dir string) (string, bool) {
 	if dir == "" {
 		return "", false
 	}
-	toplevel, err := gitx.Run(ctx, dir, "rev-parse", "--show-toplevel")
+	main, err := mainWorktree(ctx, dir)
 	if err != nil {
 		return "", false
 	}
-	out, err := gitx.Run(ctx, toplevel, "worktree", "list", "--porcelain")
-	if err != nil {
-		return "", false
-	}
-	worktrees := gitx.ParseWorktrees(out)
-	if len(worktrees) == 0 || worktrees[0].Bare {
-		return "", false
-	}
-	main := worktrees[0].Path
-	registration := o.registration(main)
-	poolDir := expandHome(registration.Root)
+	pool := o.registration(main)
 	// The older dv took the pool directory from DEV_ROOT first, as this
 	// version still does, so the pool it used may be there.
 	rootSpec, _ := SpecFor(KeyRoot)
 	if overridden := os.Getenv(rootSpec.EnvVar); overridden != "" {
-		poolDir = overridden
+		pool.Root = overridden
 	}
-	root, err := os.Stat(poolDir)
-	if err != nil {
-		return "", false
-	}
-	for _, worktree := range worktrees[1:] {
-		pooled := olderPoolName(filepath.Base(worktree.Path), registration.Prefix)
-		parent, err := os.Stat(filepath.Dir(worktree.Path))
-		if pooled && err == nil && os.SameFile(parent, root) {
-			return main, true
-		}
-	}
-	return "", false
-}
-
-// olderPoolName reports whether name is a pooled worktree's name as the older
-// dv named them: the prefix, then a number with no leading zero.
-func olderPoolName(name, prefix string) bool {
-	number, ok := strings.CutPrefix(name, prefix)
-	if !ok || number == "" || (len(number) > 1 && number[0] == '0') {
-		return false
-	}
-	return strings.Trim(number, "0123456789") == ""
+	return main, pool.LaidOut(ctx)
 }
 
 // standingDir is where Upgrade looks for an older pool: where the selector or

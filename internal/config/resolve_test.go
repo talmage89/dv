@@ -404,3 +404,28 @@ func TestEnvironmentOverridesNeverDecideTheContext(t *testing.T) {
 		t.Fatalf("second's registration = %+v, want %+v", registration, want)
 	}
 }
+
+// Set-up offers to keep a clone where it is when its worktrees already sit
+// where a layout puts them.
+func TestLaidOutRecognizesWhereAClonesWorktreesAre(t *testing.T) {
+	home := testrepo.Isolate(t)
+	ctx := context.Background()
+	beside := testrepo.Build(t, filepath.Join(home, "beside"), testrepo.Beside, 1)
+	if !config.Beside(beside.Main).LaidOut(ctx) {
+		t.Error("a beside pool is not laid out the beside way")
+	}
+	nested := testrepo.Build(t, filepath.Join(home, "nested"), testrepo.Nested, 1)
+	if config.Beside(nested.Main).LaidOut(ctx) {
+		t.Error("a nested pool is laid out the beside way")
+	}
+	if !(config.Registration{Name: "app", Main: nested.Slot(1), Root: nested.Root, Prefix: "dev-"}).LaidOut(ctx) {
+		t.Error("a nested pool is not laid out where its own registration puts it")
+	}
+	if (config.Registration{Name: "app", Main: nested.Main, Root: nested.Root, Prefix: "wt-"}).LaidOut(ctx) {
+		t.Error("worktrees under another prefix count")
+	}
+	empty := testrepo.Build(t, filepath.Join(home, "empty"), testrepo.Beside, 0)
+	if config.Beside(empty.Main).LaidOut(ctx) {
+		t.Error("a clone with no worktrees is laid out")
+	}
+}
