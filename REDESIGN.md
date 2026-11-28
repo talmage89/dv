@@ -310,6 +310,7 @@ Lanes: S settings, B building blocks, A around home, H inside home, F finish.
     - [ ] F: full tests; gofmt, vet, `make test`, golangci-lint
     - [ ] F: migration rehearsal on a sandboxed copy of a real older setup
     - [ ] F: release commit message listing each breaking change and the migration
+    - [ ] F: merge to `main` without REDESIGN.md or any other implementation-only markdown
 
 ## Decisions
 
@@ -320,3 +321,5 @@ Rulings and judgment calls made during delivery, newest last.
 - 2026-11-28, owner: the action log moves to the settings directory; park marks stay in git.
 - 2026-11-28, owner: opening another context may redraw for now; smooth it in the finishing phase.
 - 2026-11-28, owner: no commits reach `main` until the owner approves the release candidate.
+- 2026-11-28, owner: the branch may be pushed so CI runs golangci-lint.
+- 2026-11-28, owner: REDESIGN.md and any other implementation-only markdown stay on this branch and never reach `main` or a release.
