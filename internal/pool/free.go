@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/talmage89/dv/internal/gitx"
 )
@@ -224,27 +226,32 @@ func untrackedFiles(ctx context.Context, worktree string) ([]string, error) {
 	return files, nil
 }
 
-// removeUntracked deletes files from worktree, then the directories that
-// deleting them left empty. A file the checkout made tracked holds what the
-// checkout put there, not the discarded change, so it stays.
+// removeUntracked deletes those of files, the untracked files listed before
+// the worktree moved, that are untracked still, then the directories that
+// deleting them left empty. A path the checkout made tracked holds what the
+// checkout put there, not the discarded change, so it stays, and so does a
+// path that names a tracked file in other letter case, which on a
+// case-insensitive file system is that file.
 func removeUntracked(ctx context.Context, worktree string, files []string) error {
 	if len(files) == 0 {
 		return nil
 	}
-	out, err := gitx.Run(ctx, worktree, "ls-files", "-z")
+	untracked, err := untrackedNow(ctx, worktree)
 	if err != nil {
-		return errors.New(gitx.Message(err))
+		return err
 	}
-	tracked := map[string]bool{}
-	for _, file := range strings.Split(out, "\x00") {
-		tracked[file] = true
+	tracked, err := trackedByCase(ctx, worktree)
+	if err != nil {
+		return err
 	}
 	var failures []error
 	for _, file := range files {
-		if tracked[file] {
+		stillUntracked := untracked.holds(file)
+		sameFileAsTracked := tracked.sameFile(worktree, file)
+		if !stillUntracked || sameFileAsTracked {
 			continue
 		}
-		if err := os.Remove(filepath.Join(worktree, file)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := removeFile(worktree, file); err != nil {
 			failures = append(failures, err)
 			continue
 		}
@@ -253,10 +260,110 @@ func removeUntracked(ctx context.Context, worktree string, files []string) error
 	return errors.Join(failures...)
 }
 
+// untrackedPaths is what git lists as untracked in a worktree: files, and
+// directories holding nothing tracked, which end in a slash.
+type untrackedPaths map[string]bool
+
+// untrackedNow lists the untracked paths in worktree as it stands, ignored
+// ones included, since a file only the base ref ignores was still a change
+// on the branch.
+func untrackedNow(ctx context.Context, worktree string) (untrackedPaths, error) {
+	out, err := gitx.Run(ctx, worktree, "ls-files", "-z", "--others", "--directory")
+	if err != nil {
+		return nil, errors.New(gitx.Message(err))
+	}
+	untracked := untrackedPaths{}
+	for _, entry := range strings.Split(out, "\x00") {
+		untracked[entry] = true
+	}
+	return untracked, nil
+}
+
+// holds reports whether file, as git names it, is untracked: listed itself,
+// or inside a directory that holds nothing tracked.
+func (untracked untrackedPaths) holds(file string) bool {
+	if untracked[file] {
+		return true
+	}
+	for dir := path.Dir(file); dir != "."; dir = path.Dir(dir) {
+		if untracked[dir+"/"] {
+			return true
+		}
+	}
+	return false
+}
+
+// trackedPaths groups the paths tracked in a worktree by their lowercase
+// form, so a path differing from one only in letter case is found.
+type trackedPaths map[string][]string
+
+// trackedByCase lists the paths tracked in worktree as it stands.
+func trackedByCase(ctx context.Context, worktree string) (trackedPaths, error) {
+	out, err := gitx.Run(ctx, worktree, "ls-files", "-z")
+	if err != nil {
+		return nil, errors.New(gitx.Message(err))
+	}
+	tracked := trackedPaths{}
+	for _, file := range strings.Split(out, "\x00") {
+		lowercase := strings.ToLower(file)
+		tracked[lowercase] = append(tracked[lowercase], file)
+	}
+	return tracked, nil
+}
+
+// sameFile reports whether file, in worktree, is the file a tracked path in
+// other letter case names, as it is on a case-insensitive file system.
+func (tracked trackedPaths) sameFile(worktree, file string) bool {
+	info, err := os.Lstat(filepath.Join(worktree, file))
+	if err != nil {
+		return false
+	}
+	for _, other := range tracked[strings.ToLower(file)] {
+		otherInfo, err := os.Lstat(filepath.Join(worktree, other))
+		if other != file && err == nil && os.SameFile(info, otherInfo) {
+			return true
+		}
+	}
+	return false
+}
+
+// removeFile deletes file, a path git reported inside worktree. A directory
+// on its way that is a symbolic link stops it, so nothing beyond the link,
+// inside the worktree or outside it, is reached. A symbolic link at file is
+// itself deleted, never its target, and a directory is never deleted.
+func removeFile(worktree, file string) error {
+	if !filepath.IsLocal(file) {
+		return fmt.Errorf("%s is not inside the worktree", file)
+	}
+	dir := ""
+	for _, name := range strings.Split(filepath.Dir(file), string(filepath.Separator)) {
+		if name == "." {
+			break
+		}
+		dir = filepath.Join(dir, name)
+		info, err := os.Lstat(filepath.Join(worktree, dir))
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("kept %s: %s is a symbolic link", file, dir)
+		}
+	}
+	full := filepath.Join(worktree, file)
+	if err := syscall.Unlink(full); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return &fs.PathError{Op: "remove", Path: full, Err: err}
+	}
+	return nil
+}
+
 // removeEmptyParents removes dir, relative to worktree, and each directory
-// above it in turn while it is empty.
+// above it in turn while it is empty. It removes directories only: rmdir
+// refuses a symbolic link or a file standing where a directory was.
 func removeEmptyParents(worktree, dir string) {
-	for dir != "." && os.Remove(filepath.Join(worktree, dir)) == nil {
+	for dir != "." && syscall.Rmdir(filepath.Join(worktree, dir)) == nil {
 		dir = filepath.Dir(dir)
 	}
 }

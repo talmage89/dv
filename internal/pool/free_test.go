@@ -171,6 +171,291 @@ func TestDetachDiscardingJudgesUntrackedFilesByTheBranch(t *testing.T) {
 	}
 }
 
+// discardFixture is a fixture whose dev-1 holds me/work, made from
+// origin/main once base has committed to main and pushed; branch then makes
+// the branch's own commits and changes.
+func discardFixture(t *testing.T, base, branch func(f *fixture)) *fixture {
+	t.Helper()
+	f := newFixture(t, 1)
+	base(f)
+	f.git(f.main, "push", "-q", "origin", "main")
+	f.git(f.slot(1), "fetch", "-q", "origin")
+	f.git(f.slot(1), "checkout", "-q", "-b", "me/work", "origin/main")
+	branch(f)
+	return f
+}
+
+// assertDiscardedCleanly fails unless discarding the changes on me/work
+// reported no failure and no warning, and left dev-1 clean.
+func (f *fixture) assertDiscardedCleanly() {
+	f.t.Helper()
+	freed, err := f.repo.Detach(context.Background(), "me/work", DiscardChanges)
+	if err != nil || freed.Warning != "" {
+		f.t.Fatalf("freed = %+v, err = %v", freed, err)
+	}
+	if status := f.git(f.slot(1), "status", "--porcelain"); status != "" {
+		f.t.Fatalf("dev-1 is not clean after the discard:\n%s", status)
+	}
+}
+
+// The base tracks vendor as a symbolic link to a directory outside every
+// worktree; the branch made vendor a directory holding an untracked file of
+// the same name as one in the link's target. Discarding must reach nothing
+// through the link, nor take the link itself.
+func TestDiscardingReachesNothingThroughASymlinkTheBaseTracks(t *testing.T) {
+	var shared string
+	f := discardFixture(t, func(f *fixture) {
+		shared = filepath.Join(f.root, "shared")
+		f.write(shared, "new.txt", "outside every worktree\n")
+		if err := os.Symlink("../shared", filepath.Join(f.main, "vendor")); err != nil {
+			t.Fatal(err)
+		}
+		f.git(f.main, "add", "vendor")
+		f.git(f.main, "commit", "-qm", "vendor is a link")
+	}, func(f *fixture) {
+		f.git(f.slot(1), "rm", "-q", "vendor")
+		f.write(f.slot(1), "vendor/a.txt", "tracked on the branch\n")
+		f.git(f.slot(1), "add", "vendor/a.txt")
+		f.git(f.slot(1), "commit", "-qm", "vendor is a directory")
+		f.write(f.slot(1), "vendor/new.txt", "untracked on the branch\n")
+	})
+
+	f.assertDiscardedCleanly()
+	if got, _ := os.ReadFile(filepath.Join(shared, "new.txt")); string(got) != "outside every worktree\n" {
+		t.Errorf("the file outside the worktree reads %q after the discard", got)
+	}
+	if info, err := os.Lstat(filepath.Join(f.slot(1), "vendor")); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("vendor is no longer the symbolic link the base tracks (%v)", err)
+	}
+}
+
+// On a case-insensitive file system a path that differs from a tracked one
+// only in letter case is the tracked file. Discarding must leave the base's
+// file and the worktree clean: git sees to that when core.ignorecase is on,
+// and dv must when it is off, as in a repository copied from a
+// case-sensitive volume.
+func TestDiscardingKeepsWhatALetterCaseMatchMakesTracked(t *testing.T) {
+	probe := t.TempDir()
+	if err := os.WriteFile(filepath.Join(probe, "a"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(probe, "A")); err != nil {
+		t.Skip("the file system is case-sensitive")
+	}
+	for _, test := range []struct {
+		name, ignoreCase, tracked, untracked string
+	}{
+		{"a file", "true", "notes.txt", "Notes.txt"},
+		{"a directory", "false", "docs/guide.md", "Docs/guide.md"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := discardFixture(t, func(f *fixture) {
+				f.git(f.main, "config", "core.ignorecase", test.ignoreCase)
+				f.write(f.main, test.tracked, "the base's copy\n")
+				f.git(f.main, "add", test.tracked)
+				f.git(f.main, "commit", "-qm", "add "+test.tracked)
+			}, func(f *fixture) {
+				f.git(f.slot(1), "rm", "-q", test.tracked)
+				f.git(f.slot(1), "commit", "-qm", "drop "+test.tracked)
+				f.write(f.slot(1), test.untracked, "untracked on the branch\n")
+			})
+
+			freed, err := f.repo.Detach(context.Background(), "me/work", DiscardChanges)
+			if err != nil || freed.Warning != "" {
+				t.Fatalf("freed = %+v, err = %v", freed, err)
+			}
+			if got, _ := os.ReadFile(filepath.Join(f.slot(1), test.tracked)); string(got) != "the base's copy\n" {
+				t.Errorf("%s = %q, want the base's copy", test.tracked, got)
+			}
+			// With core.ignorecase off, git itself misreads the worktree.
+			f.git(f.main, "config", "core.ignorecase", "true")
+			if status := f.git(f.slot(1), "status", "--porcelain"); status != "" {
+				t.Errorf("dev-1 is not clean after the discard:\n%s", status)
+			}
+		})
+	}
+}
+
+// The branch has an untracked file where the base tracks a directory, which
+// the checkout puts in its place. There is nothing left to remove, so
+// nothing to warn about.
+func TestDiscardingLeavesTheDirectoryTheBaseTracksAtAnUntrackedFile(t *testing.T) {
+	f := discardFixture(t, func(f *fixture) {
+		f.write(f.main, "docs/readme.md", "the base's docs\n")
+		f.git(f.main, "add", "docs")
+		f.git(f.main, "commit", "-qm", "docs")
+	}, func(f *fixture) {
+		f.git(f.slot(1), "rm", "-rq", "docs")
+		f.git(f.slot(1), "commit", "-qm", "no docs")
+		f.write(f.slot(1), "docs", "an untracked file named docs\n")
+	})
+
+	f.assertDiscardedCleanly()
+	if got, _ := os.ReadFile(filepath.Join(f.slot(1), "docs", "readme.md")); string(got) != "the base's docs\n" {
+		t.Errorf("docs/readme.md = %q, want the base's", got)
+	}
+}
+
+// Each file that the branch's own rules ignored stays, whichever rule
+// ignored it, and every file they did not ignore goes.
+func TestDiscardingKeepsWhatEveryIgnoreRuleOfTheBranchIgnores(t *testing.T) {
+	branchIgnores := ".env\n*.log\n!keep.log\nbuild/*\n!build/keep/\n"
+	f := discardFixture(t, func(*fixture) {}, func(f *fixture) {
+		f.write(f.slot(1), "sub/.gitignore", "*.cache\n")
+		f.write(f.slot(1), ".gitignore", branchIgnores)
+		f.git(f.slot(1), "add", ".")
+		f.git(f.slot(1), "commit", "-qm", "the branch's ignore rules")
+	})
+	worktree := f.slot(1)
+	common := f.git(f.main, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	f.write(common, "info/exclude", "private.txt\n")
+	f.write(worktree, "sub/x.cache", "ignored by a nested .gitignore\n")
+	f.write(worktree, "sub/y.txt", "untracked\n")
+	f.write(worktree, "a.log", "ignored\n")
+	f.write(worktree, "keep.log", "untracked: a negated rule\n")
+	f.write(worktree, "build/out.bin", "ignored\n")
+	f.write(worktree, "build/keep/k.txt", "untracked: a negated directory\n")
+	f.write(worktree, "private.txt", "ignored by info/exclude\n")
+	f.write(worktree, "loose/.gitignore", "secret.txt\n")
+	f.write(worktree, "loose/secret.txt", "ignored by an untracked .gitignore\n")
+	f.write(worktree, "loose/other.txt", "untracked\n")
+	f.git(worktree, "init", "-q", "nested")
+	f.write(worktree, "nested/inner.txt", "inside a nested repository\n")
+	f.write(worktree, ".gitignore", branchIgnores+"local.db\n")
+	f.write(worktree, "local.db", "ignored by an uncommitted rule\n")
+
+	freed, err := f.repo.Detach(context.Background(), "me/work", DiscardChanges)
+	if err != nil || freed.Warning != "" {
+		t.Fatalf("freed = %+v, err = %v", freed, err)
+	}
+	for _, kept := range []string{"sub/x.cache", "a.log", "build/out.bin", "private.txt", "loose/secret.txt", "nested/inner.txt", "local.db"} {
+		if _, err := os.Lstat(filepath.Join(worktree, kept)); err != nil {
+			t.Errorf("%s, which the branch ignored, is gone: %v", kept, err)
+		}
+	}
+	for _, gone := range []string{"sub/y.txt", "keep.log", "build/keep", "loose/.gitignore", "loose/other.txt"} {
+		if _, err := os.Lstat(filepath.Join(worktree, gone)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s was untracked on the branch and is still there (%v)", gone, err)
+		}
+	}
+}
+
+// A worktree in the middle of a conflicted merge is freed with the merge
+// abandoned, its untracked file gone and its ignored file kept.
+func TestDiscardingAbandonsAMergeInProgress(t *testing.T) {
+	f := discardFixture(t, func(*fixture) {}, func(f *fixture) {
+		f.write(f.slot(1), "README.md", "mine\n")
+		f.git(f.slot(1), "commit", "-qam", "mine")
+		f.git(f.main, "checkout", "-q", "-b", "me/other", "origin/main")
+		f.write(f.main, "README.md", "theirs\n")
+		f.git(f.main, "commit", "-qam", "theirs")
+		f.git(f.main, "checkout", "-q", "main")
+	})
+	worktree := f.slot(1)
+	if out, err := exec.Command("git", "-C", worktree, "merge", "me/other").CombinedOutput(); err == nil {
+		t.Fatalf("the merge did not conflict:\n%s", out)
+	}
+	f.write(worktree, "scratch.txt", "untracked\n")
+	f.write(worktree, ".env", "ignored\n")
+
+	freed, err := f.repo.Detach(context.Background(), "me/work", DiscardChanges)
+	if err != nil || freed.Warning != "" {
+		t.Fatalf("freed = %+v, err = %v", freed, err)
+	}
+	f.assertDetachedAtBase(worktree)
+	if _, err := os.Stat(filepath.Join(worktree, "scratch.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("scratch.txt was untracked and is still there (%v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(worktree, ".env")); err != nil {
+		t.Errorf(".env was ignored and is gone: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.git(worktree, "rev-parse", "--absolute-git-dir"), "MERGE_HEAD")); err == nil {
+		t.Error("the merge is still in progress")
+	}
+}
+
+// removeFile goes through no symbolic link to reach a file, deletes a link
+// rather than what it points to, and deletes no directory.
+func TestRemoveFileGoesThroughNoSymbolicLink(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	worktree, outside := filepath.Join(dir, "worktree"), filepath.Join(dir, "outside")
+	for _, made := range []string{filepath.Join(worktree, "real", "dir"), filepath.Join(worktree, "empty"), outside} {
+		if err := os.MkdirAll(made, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	victim := filepath.Join(outside, "victim.txt")
+	if err := os.WriteFile(victim, []byte("outside\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for link, target := range map[string]string{
+		"link":           outside,
+		"real/dir/link":  outside,
+		"link-to-victim": victim,
+	} {
+		if err := os.Symlink(target, filepath.Join(worktree, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, through := range []string{"link/victim.txt", "real/dir/link/victim.txt", "../outside/victim.txt"} {
+		if err := removeFile(worktree, through); err == nil {
+			t.Errorf("removeFile(%s) reported success", through)
+		}
+	}
+	if err := removeFile(worktree, "empty"); err == nil {
+		t.Error("removeFile deleted a directory")
+	}
+	if err := removeFile(worktree, "link-to-victim"); err != nil {
+		t.Errorf("removeFile(link-to-victim) = %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(worktree, "link-to-victim")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the link is still there (%v)", err)
+	}
+	if _, err := os.Stat(victim); err != nil {
+		t.Errorf("deleting a link, or a path through one, reached the file outside: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(worktree, "empty")); err != nil {
+		t.Errorf("the directory is gone: %v", err)
+	}
+}
+
+// removeEmptyParents removes empty directories, and never a symbolic link or
+// a file standing where it expects a directory.
+func TestRemoveEmptyParentsRemovesOnlyDirectories(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	worktree, outside := filepath.Join(dir, "worktree"), filepath.Join(dir, "outside")
+	for _, made := range []string{filepath.Join(worktree, "a", "b"), outside} {
+		if err := os.MkdirAll(made, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(worktree, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(worktree, "file"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, emptied := range []string{"a/b", "link", "file"} {
+		removeEmptyParents(worktree, emptied)
+	}
+	if _, err := os.Lstat(filepath.Join(worktree, "a")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the empty directories are still there (%v)", err)
+	}
+	for _, kept := range []string{filepath.Join(worktree, "link"), filepath.Join(worktree, "file"), outside} {
+		if _, err := os.Lstat(kept); err != nil {
+			t.Errorf("%s is gone: %v", kept, err)
+		}
+	}
+}
+
 func TestDetachStashingKeepsEveryChangeInTheStash(t *testing.T) {
 	f := changedFixture(t, 1)
 	freed, err := f.repo.Detach(context.Background(), "me/work", StashChanges)
