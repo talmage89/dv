@@ -379,6 +379,36 @@ func TestAStepReportsToWhatStartedIt(t *testing.T) {
 	}
 }
 
+func TestASweepGoesOnAfterItsScreenCloses(t *testing.T) {
+	r := testrepo.New(t, 2)
+	for i, branch := range []string{"me/merged", "me/landed"} {
+		r.Checkout(i+1, branch)
+		r.Git(r.Slot(i+1), "push", "-q", "-u", "origin", branch)
+		r.Git(r.Main, "push", "-q", "origin", "--delete", branch)
+	}
+	r.Git(r.Main, "fetch", "-q", "--prune")
+	a := newTestApp(t)
+	fetched := mustFind[sweepFetchMsg](t, press(a, keys.Key(keymap.HomeSweep)))
+	_, listing := a.Update(fetched)
+	a.Update(mustFind[sweepListMsg](t, listing))
+
+	cmd := press(a, "enter")
+	if a.workingLabel() != "sweeping" {
+		t.Fatalf("activity = %q, want sweeping", a.workingLabel())
+	}
+	if a.snap.Branches["me/merged"] != nil || a.snap.Branches["me/landed"] != nil {
+		t.Fatal("the sweep did not land at once")
+	}
+	a.pop()
+	finishAction(t, a, cmd)
+	if a.toast == nil || a.toast.text != "Deleted 2 branches" {
+		t.Fatalf("toast = %+v, want the sweep's summary", a.toast)
+	}
+	if out := r.Git(r.Main, "branch", "--list", "me/*"); out != "" {
+		t.Fatalf("branches left: %s", out)
+	}
+}
+
 func mustFind[T tea.Msg](t *testing.T, cmd tea.Cmd) T {
 	t.Helper()
 	msg, ok := find[T](cmd)
@@ -387,4 +417,22 @@ func mustFind[T tea.Msg](t *testing.T, cmd tea.Cmd) T {
 		t.Fatalf("no %T came", zero)
 	}
 	return msg
+}
+
+func TestScalingAddsWorktreesThroughTheRunner(t *testing.T) {
+	r := testrepo.New(t, 1)
+	a := newTestApp(t)
+	press(a, keys.Key(keymap.HomeConfig), "enter", "up") // up raises the target
+	cmd := press(a, keys.Key(keymap.ScaleApply))
+	if len(a.snap.Slots) != 2 || a.workingLabel() != "scaling" {
+		t.Fatalf("slots = %d, activity = %q; want dev-2 shown at once while scaling", len(a.snap.Slots), a.workingLabel())
+	}
+	synced := mustFind[scaleSyncMsg](t, finishAction(t, a, cmd))
+	a.Update(synced)
+	if a.toast == nil || a.toast.text != "Scaled to 2 worktrees" {
+		t.Fatalf("toast = %+v", a.toast)
+	}
+	if _, err := os.Stat(r.Slot(2)); err != nil {
+		t.Fatalf("dev-2 was not created: %v", err)
+	}
 }

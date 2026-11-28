@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
@@ -21,8 +22,8 @@ const (
 
 type scaleStep struct {
 	label  string
-	add    string    // path to create
-	remove pool.Slot // slot to delete (when add is empty)
+	add    pool.Slot // slot to create
+	remove pool.Slot // slot to delete (when add is zero)
 	result string    // "", "ok", or an error
 }
 
@@ -65,31 +66,10 @@ func (s *scaleScreen) plan(a *App) pool.ScalePlan {
 	return a.repo.PlanScale(a.snap, s.target, statuses, a.sessions)
 }
 
-type scalePrepMsg struct{ err error }
-
-type scaleStepMsg struct {
-	i   int
-	err error
-}
-
 type scaleSyncMsg struct{ report pool.SyncReport }
 
 func (s *scaleScreen) update(a *App, msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
-	case scalePrepMsg:
-		if msg.err != nil {
-			s.prepErr = msg.err.Error()
-			s.finish(a)
-			return nil
-		}
-		return s.step(a, 0)
-	case scaleStepMsg:
-		if msg.err != nil {
-			s.steps[msg.i].result = msg.err.Error()
-		} else {
-			s.steps[msg.i].result = "ok"
-		}
-		return s.step(a, msg.i+1)
 	case scaleSyncMsg:
 		s.report = &msg.report
 		a.issues = append(a.issues, msg.report.Issues...)
@@ -154,19 +134,17 @@ func (s *scaleScreen) start(a *App) tea.Cmd {
 	}
 	s.steps = nil
 	for _, slot := range p.Add {
-		s.steps = append(s.steps, scaleStep{label: "create " + slot.Name, add: slot.Path})
+		s.steps = append(s.steps, scaleStep{label: "create " + slot.Name, add: slot})
 	}
 	for _, sl := range p.Remove {
 		s.steps = append(s.steps, scaleStep{label: "remove " + sl.Name, remove: sl})
 	}
 	run := func() tea.Cmd {
-		s.phase = scaleRunning
-		a.busy = "scaling"
-		if len(p.Add) == 0 {
-			return s.step(a, 0)
+		cmd := a.runOp(s.scale(a, p))
+		if cmd != nil {
+			s.phase = scaleRunning
 		}
-		repo, ctx := a.repo, a.ctx
-		return func() tea.Msg { return scalePrepMsg{err: repo.PrepareAdd(ctx)} }
+		return cmd
 	}
 	if len(p.Remove) > 0 {
 		a.confirm("remove "+plural(len(p.Remove), "worktree", "worktrees"), []string{
@@ -177,36 +155,68 @@ func (s *scaleScreen) start(a *App) tea.Cmd {
 	return run()
 }
 
-func (s *scaleScreen) step(a *App, i int) tea.Cmd {
-	if i >= len(s.steps) {
-		var added []string
-		for _, st := range s.steps {
-			if st.add != "" && st.result == "ok" {
-				added = append(added, st.add)
+// scale is the action that resizes the pool. Adding fetches the base ref
+// first, which every worktree added needs; each worktree added or removed
+// after that stands alone.
+func (s *scaleScreen) scale(a *App, plan pool.ScalePlan) action {
+	repo := a.repo
+	var steps []step
+	if len(plan.Add) > 0 {
+		steps = append(steps, step{work: func(ctx context.Context) opResult {
+			return opResult{err: repo.PrepareAdd(ctx)}
+		}, after: func(_ *App, res opResult) tea.Cmd {
+			if res.err != nil {
+				s.prepErr = res.err.Error()
 			}
-		}
-		if len(added) == 0 {
-			s.finish(a)
-			return tea.Batch(a.reloadSnapshot(), a.refreshStatuses(nil))
-		}
-		repo, ctx := a.repo, a.ctx
-		return func() tea.Msg { return scaleSyncMsg{report: repo.Sync(ctx, added, pool.SyncAuto)} }
+			return nil
+		}})
 	}
-	st, repo, ctx := s.steps[i], a.repo, a.ctx
-	return func() tea.Msg {
-		var err error
-		if st.add != "" {
-			err = repo.AddSlot(ctx, st.add)
-		} else {
-			err = repo.RemoveSlot(ctx, st.remove)
-		}
-		return scaleStepMsg{i: i, err: err}
+	for i := range s.steps {
+		steps = append(steps, s.resize(a, &s.steps[i]))
 	}
+	return action{label: "scaling", steps: steps, done: s.ended}
+}
+
+// resize is the step that creates or removes one worktree.
+func (s *scaleScreen) resize(a *App, st *scaleStep) step {
+	repo := a.repo
+	change := step{independent: true, after: func(_ *App, res opResult) tea.Cmd {
+		st.result = "ok"
+		if res.err != nil {
+			st.result = res.err.Error()
+		}
+		return nil
+	}}
+	if added := st.add; added.Path != "" {
+		change.edits = []pool.Edit{pool.SlotAdded(added)}
+		change.work = func(ctx context.Context) opResult { return opResult{err: repo.AddSlot(ctx, added.Path)} }
+	} else {
+		removed := st.remove
+		change.edits = []pool.Edit{pool.SlotRemoved(removed)}
+		change.work = func(ctx context.Context) opResult { return opResult{err: repo.RemoveSlot(ctx, removed)} }
+	}
+	return change
+}
+
+// ended syncs .env and .claude into the worktrees the scale added, then sums
+// up.
+func (s *scaleScreen) ended(a *App, _ []opResult) tea.Cmd {
+	var added []string
+	for _, st := range s.steps {
+		if st.add.Path != "" && st.result == "ok" {
+			added = append(added, st.add.Path)
+		}
+	}
+	if len(added) == 0 {
+		s.finish(a)
+		return tea.Batch(a.reloadSnapshot(), a.refreshStatuses(nil))
+	}
+	repo, ctx := a.repo, a.ctx
+	return func() tea.Msg { return scaleSyncMsg{report: repo.Sync(ctx, added, pool.SyncAuto)} }
 }
 
 func (s *scaleScreen) finish(a *App) {
 	s.phase = scaleDone
-	a.busy = ""
 	failed := 0
 	for _, st := range s.steps {
 		if st.result != "ok" {
@@ -215,7 +225,7 @@ func (s *scaleScreen) finish(a *App) {
 	}
 	switch {
 	case s.prepErr != "":
-		a.notify(levelError, s.prepErr)
+		// The failed fetch is on the message line already.
 	case failed > 0:
 		a.notify(levelError, fmt.Sprintf("%d of %d steps failed", failed, len(s.steps)))
 	case s.report != nil && len(s.report.Issues) > 0:

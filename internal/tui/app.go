@@ -107,7 +107,6 @@ type App struct {
 	actions        []*runningAction
 	actionsStarted int
 	running        sync.WaitGroup // action work in flight, which Run waits for
-	busy           string         // a screen's own running sequence: sweeping, scaling
 	fetching       bool
 	lastFetch      time.Time
 	fetchErr       string
@@ -241,7 +240,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // active reports whether anything shown with a spinner is in progress.
 func (a *App) active() bool {
-	if a.busy != "" || a.working() > 0 || a.fetching || a.statusPending > 0 || a.syncing {
+	if a.working() > 0 || a.fetching || a.statusPending > 0 || a.syncing {
 		return true
 	}
 	if an, ok := a.top().(interface{ animating() bool }); ok {
@@ -267,7 +266,7 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.toast = nil
 		}
 		cmds := []tea.Cmd{tick(msg.n + 1)}
-		if msg.n%5 == 0 && a.busy == "" {
+		if msg.n%5 == 0 {
 			cmds = append(cmds, a.reloadSnapshot(), a.loadSessions())
 		}
 		return a, tea.Batch(cmds...)
@@ -458,8 +457,6 @@ func (a *App) renderStatus(w int) string {
 		right = append(right, a.spinner.View()+" "+a.workingLabel())
 	case a.working() > 1:
 		right = append(right, a.spinner.View()+fmt.Sprintf(" %d actions running", a.working()))
-	case a.busy != "":
-		right = append(right, a.spinner.View()+" "+a.busy)
 	case a.fetching:
 		right = append(right, a.spinner.View()+" fetching")
 	case a.statusPending > 0:

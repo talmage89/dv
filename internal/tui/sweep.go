@@ -1,9 +1,11 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -48,11 +50,6 @@ type sweepListMsg struct {
 	err   error
 }
 
-type sweptMsg struct {
-	i   int
-	err error
-}
-
 func (s *sweepScreen) init(a *App) tea.Cmd {
 	if a.fetching {
 		return nil // the background fetch's result is forwarded here
@@ -94,14 +91,6 @@ func (s *sweepScreen) update(a *App, msg tea.Msg) tea.Cmd {
 		}
 		s.state = sweepReady
 		return nil
-	case sweptMsg:
-		it := &s.items[msg.i]
-		if msg.err != nil {
-			it.result = friendly(msg.err).Error()
-		} else {
-			it.result = "ok"
-		}
-		return s.next(a, msg.i+1)
 	case tea.KeyPressMsg:
 		return s.key(a, msg)
 	}
@@ -164,9 +153,11 @@ func (s *sweepScreen) start(a *App) tea.Cmd {
 		return nil
 	}
 	run := func() tea.Cmd {
-		s.state = sweepRunning
-		a.busy = "sweeping"
-		return s.next(a, 0)
+		cmd := a.runOp(s.sweep(a))
+		if cmd != nil {
+			s.state = sweepRunning
+		}
+		return cmd
 	}
 	if dirty > 0 {
 		a.confirm("discard changes", []string{
@@ -178,23 +169,54 @@ func (s *sweepScreen) start(a *App) tea.Cmd {
 	return run()
 }
 
-// next sweeps the next selected item at or after i, one at a time.
-func (s *sweepScreen) next(a *App, i int) tea.Cmd {
-	for ; i < len(s.items); i++ {
-		if s.items[i].selected && s.items[i].result == "" {
-			it, repo, ctx, idx := s.items[i], a.repo, a.ctx, i
-			changes := pool.RefuseChanges
-			if it.c.Status.Dirty {
-				changes = pool.DiscardChanges // the user confirmed this in start
-			}
-			return func() tea.Msg {
-				_, err := repo.Sweep(ctx, it.c, changes)
-				return sweptMsg{i: idx, err: err}
-			}
+// sweep is the action that sweeps the selected branches one after another.
+// Each stands alone, so one that fails leaves the rest to run.
+func (s *sweepScreen) sweep(a *App) action {
+	var steps []step
+	for i := range s.items {
+		if s.items[i].selected {
+			steps = append(steps, s.sweepStep(a, &s.items[i]))
 		}
 	}
+	return action{label: "sweeping", steps: steps, done: s.finish}
+}
+
+func (s *sweepScreen) sweepStep(a *App, it *sweepItem) step {
+	c, repo := it.c, a.repo
+	changes := pool.RefuseChanges
+	if c.Status.Dirty {
+		changes = pool.DiscardChanges // the user confirmed this in start
+	}
+	swept := step{row: c.Branch, verb: "sweeping", independent: true, work: func(ctx context.Context) opResult {
+		var res opResult
+		if c.Worktree != "" {
+			res.touched = []string{c.Worktree}
+		}
+		if _, err := repo.Sweep(ctx, c, changes); err != nil {
+			res.err = friendly(err)
+		}
+		return res
+	}, after: func(_ *App, res opResult) tea.Cmd {
+		it.result = "ok"
+		if res.err != nil {
+			it.result = res.err.Error()
+		}
+		return nil
+	}}
+	if c.Gone {
+		swept.edits = []pool.Edit{pool.Removed(c.Branch)}
+	} else {
+		swept.edits = []pool.Edit{pool.Detached(c.Branch)}
+	}
+	if changes == pool.DiscardChanges {
+		swept.statuses = map[string]pool.Status{c.Worktree: {CheckedAt: time.Now()}}
+	}
+	return swept
+}
+
+// finish sums up the sweep once every selected branch has been swept.
+func (s *sweepScreen) finish(a *App, _ []opResult) tea.Cmd {
 	s.state = sweepDone
-	a.busy = ""
 	deleted, freed, failed := 0, 0, 0
 	for _, it := range s.items {
 		switch {
@@ -223,7 +245,7 @@ func (s *sweepScreen) next(a *App, i int) tea.Cmd {
 	} else {
 		a.notify(levelInfo, text)
 	}
-	return tea.Batch(a.reloadSnapshot(), a.loadSessions())
+	return nil
 }
 
 func (s *sweepScreen) view(a *App, w, h int) string {
