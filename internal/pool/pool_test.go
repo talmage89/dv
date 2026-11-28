@@ -207,6 +207,38 @@ func TestCheckoutRemoteOnlyBranchTracksOrigin(t *testing.T) {
 	}
 }
 
+// A jump place opens a free worktree at a ref, such as a release branch
+// pushed since the last fetch.
+func TestFreshDetachesAFreeWorktreeAtARef(t *testing.T) {
+	f := newFixture(t, 2)
+	ctx := context.Background()
+	f.git(f.slot(1), "checkout", "-q", "-b", "me/busy", "origin/main")
+	f.write(f.main, "release.txt", "release\n")
+	f.git(f.main, "add", "release.txt")
+	f.git(f.main, "commit", "-qm", "release")
+	f.git(f.main, "push", "-q", "origin", "HEAD:refs/heads/release")
+	f.git(f.main, "reset", "-q", "--hard", "origin/main")
+	f.git(f.main, "update-ref", "-d", "refs/remotes/origin/release")
+	pushed := f.git(filepath.Join(f.dir, "origin.git"), "rev-parse", "release")
+
+	path, err := f.repo.Fresh(ctx, "origin/release")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path != f.slot(2) {
+		t.Fatalf("opened %s, want dev-2, the free worktree", path)
+	}
+	if head := f.git(path, "rev-parse", "HEAD"); head != pushed {
+		t.Fatalf("dev-2 is at %s, want origin/release at %s", head, pushed)
+	}
+	if _, err := exec.Command("git", "-C", path, "symbolic-ref", "-q", "HEAD").CombinedOutput(); err == nil {
+		t.Fatal("dev-2 holds a branch; it should stay free")
+	}
+	if _, err := f.repo.Fresh(ctx, "origin/nope"); err == nil || !strings.Contains(err.Error(), "origin/nope") {
+		t.Fatalf("err = %v, want one naming origin/nope", err)
+	}
+}
+
 func TestCheckoutErrors(t *testing.T) {
 	f := newFixture(t, 1)
 	ctx := context.Background()

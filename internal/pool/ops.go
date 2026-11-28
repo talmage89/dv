@@ -128,7 +128,7 @@ func (r *Repo) NewBranch(ctx context.Context, branch, base string) (string, erro
 	if !gitx.ValidBranchName(ctx, branch) {
 		return "", fmt.Errorf("%q is not a valid branch name", branch)
 	}
-	if err := r.fetchBase(ctx, base); err != nil {
+	if err := r.fetchRef(ctx, base); err != nil {
 		return "", err
 	}
 	before, err := r.Snapshot(ctx)
@@ -156,11 +156,11 @@ func (r *Repo) NewBranch(ctx context.Context, branch, base string) (string, erro
 	return slot.Path, nil
 }
 
-// Fresh fetches the base ref and detaches a free slot at it, for work that
-// has no branch yet. The slot stays free until it has changes or an agent
-// session.
-func (r *Repo) Fresh(ctx context.Context) (string, error) {
-	if err := r.fetchBase(ctx, r.Base); err != nil {
+// Fresh detaches a free slot at ref, for work that has no branch yet,
+// fetching ref first when it names a remote's branch. The slot stays free
+// until it has changes or an agent session.
+func (r *Repo) Fresh(ctx context.Context, ref string) (string, error) {
+	if err := r.fetchRef(ctx, ref); err != nil {
 		return "", err
 	}
 	before, err := r.Snapshot(ctx)
@@ -179,22 +179,22 @@ func (r *Repo) Fresh(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err := gitx.Run(ctx, slot.Path, "checkout", "--detach", r.Base); err != nil {
-		return "", fmt.Errorf("detach at %s: %s", r.Base, gitx.Message(err))
+	if _, err := gitx.Run(ctx, slot.Path, "checkout", "--detach", ref); err != nil {
+		return "", fmt.Errorf("detach at %s: %s", ref, gitx.Message(err))
 	}
 	return slot.Path, nil
 }
 
-// fetchBase updates base from its remote when it names one, and confirms it
-// resolves.
-func (r *Repo) fetchBase(ctx context.Context, base string) error {
-	if remote, rb, ok := strings.Cut(base, "/"); ok && r.isRemote(ctx, remote) {
-		if _, err := gitx.Run(ctx, r.Main, "fetch", remote, rb); err != nil {
-			return fmt.Errorf("fetch %s: %s", base, gitx.Message(err))
+// fetchRef updates ref from its remote when it names a remote's branch, and
+// confirms it resolves.
+func (r *Repo) fetchRef(ctx context.Context, ref string) error {
+	if remote, branch, ok := strings.Cut(ref, "/"); ok && r.isRemote(ctx, remote) {
+		if _, err := gitx.Run(ctx, r.Main, "fetch", remote, branch); err != nil {
+			return fmt.Errorf("fetch %s: %s", ref, gitx.Message(err))
 		}
 	}
-	if !r.refExists(ctx, base) {
-		return fmt.Errorf("base %s does not exist", base)
+	if !r.refExists(ctx, ref) {
+		return fmt.Errorf("%s does not exist", ref)
 	}
 	return nil
 }
