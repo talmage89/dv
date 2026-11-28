@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -466,6 +467,71 @@ func TestAForgottenOlderPoolStaysForgotten(t *testing.T) {
 		t.Fatal(err)
 	}
 	noOlderPool(t, app)
+}
+
+// The carry checks the forgotten repositories under the settings lock, so the
+// repository dev.repo names stays forgotten when an upgrade killed before its
+// shared file is completed after the context was forgotten.
+func TestUpgradeNeverRegistersAForgottenRepositoryAgain(t *testing.T) {
+	home := testrepo.Isolate(t)
+	r := testrepo.Build(t, home, testrepo.Beside, 1)
+	setOlder(t, "repo", r.Main, "user", "alex")
+	if err := asContext(t, mustUpgrade(t)).Context.Forget(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	shared, _ := config.SharedFile()
+	if err := os.Remove(shared.Path); err != nil {
+		t.Fatal(err)
+	}
+
+	upgraded := mustUpgrade(t)
+	if refused, ok := upgraded.Repository.(config.RepositoryRefused); !ok || !strings.Contains(refused.Reason.Error(), "forgotten") {
+		t.Fatalf("repository = %#v, want it refused as forgotten", upgraded.Repository)
+	}
+	if registered, _, _ := config.Contexts(context.Background()); len(registered) != 0 {
+		t.Fatalf("contexts = %v", registered)
+	}
+}
+
+// A context forgotten after RegisterOlderPool found its older pool, but
+// before it took the settings lock, stays forgotten: the carry checks again
+// once it holds the lock.
+func TestAForgetBeforeTheLockKeepsAnOlderPoolForgotten(t *testing.T) {
+	home := testrepo.Isolate(t)
+	r := testrepo.Build(t, home, testrepo.Beside, 1)
+	lockPath := filepath.Join(settingsDir(t), ".lock")
+	writeFile(t, lockPath, "")
+	lock, err := os.OpenFile(lockPath, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { lock.Close() })
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	type registered struct {
+		repository config.UpgradedRepository
+		err        error
+	}
+	result := make(chan registered)
+	go func() {
+		repository, _, err := config.RegisterOlderPool(context.Background(), r.Main)
+		result <- registered{repository, err}
+	}()
+
+	// Long past its first check, it waits for the lock while dv forgets the
+	// context, recording the repository as Forget does under the lock.
+	time.Sleep(time.Second)
+	writeFile(t, filepath.Join(settingsDir(t), "forgotten"), filepath.Join(r.Main, ".git")+"\n")
+	lock.Close()
+
+	got := <-result
+	if _, isContext := got.repository.(config.RepositoryAsContext); isContext || got.err != nil {
+		t.Fatalf("RegisterOlderPool = %#v, %v; want the forgotten repository left alone", got.repository, got.err)
+	}
+	if listed, _, _ := config.Contexts(context.Background()); len(listed) != 0 {
+		t.Fatalf("contexts = %v", listed)
+	}
 }
 
 // A run killed while registering an older pool leaves staging and a lock
