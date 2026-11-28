@@ -39,6 +39,12 @@ func Dir() (string, error) {
 	return filepath.Join(home, ".config", "dv"), nil
 }
 
+// configCommandDir is where dv runs git config on a settings file or the
+// global git config: the filesystem root, which needs no repository and
+// always exists, so a working directory deleted under dv cannot make git
+// refuse to start.
+const configCommandDir = string(filepath.Separator)
+
 // settingsPath joins rel onto the settings directory.
 func settingsPath(rel ...string) (string, error) {
 	dir, err := Dir()
@@ -56,7 +62,7 @@ func readFile(ctx context.Context, path string) (map[string][]string, error) {
 	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
 		return map[string][]string{}, nil
 	}
-	out, err := gitx.RunRaw(ctx, "", "config", "--file", path, "--null", "--list")
+	out, err := gitx.RunRaw(ctx, configCommandDir, "config", "--file", path, "--null", "--list")
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %s", path, gitx.Message(err))
 	}
@@ -78,11 +84,11 @@ func writeValues(ctx context.Context, path string, key Key, values []string) err
 		return err
 	}
 	name := section + "." + string(key)
-	if _, err := gitx.Run(ctx, "", "config", "--file", path, "--replace-all", name, values[0]); err != nil {
+	if _, err := gitx.Run(ctx, configCommandDir, "config", "--file", path, "--replace-all", name, values[0]); err != nil {
 		return fmt.Errorf("write %s: %s", path, gitx.Message(err))
 	}
 	for _, value := range values[1:] {
-		if _, err := gitx.Run(ctx, "", "config", "--file", path, "--add", name, value); err != nil {
+		if _, err := gitx.Run(ctx, configCommandDir, "config", "--file", path, "--add", name, value); err != nil {
 			return fmt.Errorf("write %s: %s", path, gitx.Message(err))
 		}
 	}
@@ -95,7 +101,7 @@ func removeKey(ctx context.Context, path string, key Key) error {
 	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	_, err := gitx.Run(ctx, "", "config", "--file", path, "--unset-all", section+"."+string(key))
+	_, err := gitx.Run(ctx, configCommandDir, "config", "--file", path, "--unset-all", section+"."+string(key))
 	const keyNotSet = 5
 	if err != nil && gitx.ExitCode(err) != keyNotSet {
 		return fmt.Errorf("write %s: %s", path, gitx.Message(err))

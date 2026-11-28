@@ -164,7 +164,7 @@ type olderSettings map[string]string
 // readOlderSettings reads [dev] from the global git config exactly as an
 // older dv did, so a value means here what it meant there.
 func readOlderSettings(ctx context.Context) (olderSettings, error) {
-	out, err := gitx.Run(ctx, "", "config", "--global", "--get-regexp", `^dev\.`)
+	out, err := gitx.Run(ctx, configCommandDir, "config", "--global", "--get-regexp", `^dev\.`)
 	const noMatch = 1
 	if gitx.ExitCode(err) == noMatch {
 		return olderSettings{}, nil

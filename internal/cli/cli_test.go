@@ -209,3 +209,21 @@ func TestConfigWritesEachKeyInItsScope(t *testing.T) {
 		t.Errorf("unsetting a per-context setting outside a context: exit %d", code)
 	}
 }
+
+func TestDevRepoWorksFromADeletedWorkingDirectory(t *testing.T) {
+	r := testrepo.New(t, 1)
+	gone := filepath.Join(r.Dir, "gone")
+	if err := os.Mkdir(gone, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(gone)
+	if err := os.Remove(gone); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DEV_REPO", "app")
+	f := cdFile(t)
+	silence(t)
+	if code := Main(context.Background(), []string{"main"}, "test"); code != 0 || readCD(t, f) != r.Main {
+		t.Fatalf("dv main: exit %d, cd %q", code, readCD(t, f))
+	}
+}

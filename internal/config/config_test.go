@@ -362,3 +362,33 @@ func TestUpgradeKeepsASharedFileWrittenMeanwhile(t *testing.T) {
 		t.Fatalf("the staged file remains: %v", err)
 	}
 }
+
+// Resolve counts a working directory deleted under dv as outside every
+// context, and $DEV_REPO still picks one there, so reading and writing
+// settings must not depend on it.
+func TestSettingsWorkFromADeletedWorkingDirectory(t *testing.T) {
+	isolate(t)
+	ctx := context.Background()
+	app := unregisteredContext(t, "app")
+	gone := filepath.Join(t.TempDir(), "gone")
+	if err := os.Mkdir(gone, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(gone)
+	if err := os.Remove(gone); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Set(ctx, app.File(), KeyPrefix, "wt-"); err != nil {
+		t.Fatal(err)
+	}
+	if got := load(t, app).String(KeyPrefix); got != "wt-" {
+		t.Fatalf("prefix = %q", got)
+	}
+	if err := Unset(ctx, app.File(), KeyPrefix); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Upgrade(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+}
