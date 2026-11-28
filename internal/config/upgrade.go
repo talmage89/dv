@@ -51,9 +51,9 @@ type Upgraded struct {
 // RepositoryAsContext, RepositoryRefused or NoRepository.
 type UpgradedRepository interface{ upgradedRepository() }
 
-// RepositoryAsContext is the repository registered as a context, with every
-// repository setting written explicitly. A context that already held the
-// repository is kept as it was.
+// RepositoryAsContext is the repository registered as a context with the
+// older dv's repository settings. A context that already held the repository
+// is kept as it was.
 type RepositoryAsContext struct {
 	Context Context
 	Main    string // its main worktree
@@ -87,9 +87,9 @@ func (NoRepository) upgradedRepository()        {}
 // An older setup is [dev] in the global git config, or, before this version
 // has opened a context, a clone whose worktrees follow the older layout where
 // dv stands. Upgrade registers the older dv's repository as a context named
-// after its clone, the one dev.repo names or else that clone, and writes its
-// root, prefix and every other repository setting explicitly, so no worktree
-// or pool directory moves. envLine becomes the
+// after its clone, the one dev.repo names or else that clone. It writes the
+// root and prefix explicitly, so no worktree or pool directory moves, and
+// syncEnv and syncClaude as the older dv resolved them. envLine becomes the
 // context's env suffix file and the older exec history becomes its own; user,
 // emails, palette and runJobs go to the shared file. A setting the older dv
 // derived by a rule this version keeps, envSource from the root and base from
@@ -108,6 +108,7 @@ func Upgrade(ctx context.Context, selector string) (Upgraded, bool, error) {
 	if exists(shared.Path) {
 		return Upgraded{}, false, nil
 	}
+
 	older, err := readOlderSettings(ctx)
 	if err != nil {
 		return Upgraded{}, false, err
@@ -120,8 +121,8 @@ func Upgrade(ctx context.Context, selector string) (Upgraded, bool, error) {
 	// Without [dev], only an older pool shows an older setup, and only until
 	// this version first opens a context: after that, a forgotten context
 	// stays forgotten.
-	neverOpened := !exists(recent)
-	if !fromGitConfig && !neverOpened {
+	contextOpened := exists(recent)
+	if !fromGitConfig && contextOpened {
 		// Nothing older can be carried from now on, so an empty shared file
 		// marks the upgrade done and later runs skip reading the global git
 		// config. Failing to write it only costs them that read.
@@ -169,13 +170,14 @@ type olderSettings map[string]string
 // older dv did, so a value means here what it meant there.
 func readOlderSettings(ctx context.Context) (olderSettings, error) {
 	out, err := gitx.Run(ctx, configCommandDir, "config", "--global", "--get-regexp", `^dev\.`)
-	const noMatch = 1
-	if gitx.ExitCode(err) == noMatch {
+	const noKeyMatched = 1
+	if gitx.ExitCode(err) == noKeyMatched {
 		return olderSettings{}, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read [dev] in your global git config: %s", gitx.Message(err))
 	}
+
 	known := map[string]bool{strings.ToLower(olderRepo): true}
 	for _, name := range olderRepositorySettings {
 		known[strings.ToLower(name)] = true
@@ -183,6 +185,7 @@ func readOlderSettings(ctx context.Context) (olderSettings, error) {
 	for _, key := range olderSharedSettings {
 		known[strings.ToLower(string(key))] = true
 	}
+
 	older := olderSettings{}
 	for _, line := range strings.Split(out, "\n") {
 		name, value, _ := strings.Cut(line, " ")

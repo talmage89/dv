@@ -206,9 +206,9 @@ func (m match) beats(other match) bool {
 	}
 }
 
-// directory is one ancestor of a located directory, physical path first.
+// directory is one ancestor of a located directory, depth components below
+// the filesystem root.
 type directory struct {
-	path  string
 	info  os.FileInfo
 	depth int
 }
@@ -219,7 +219,7 @@ func ancestorsOf(path string) []directory {
 	var ancestors []directory
 	for depth := strings.Count(path, string(filepath.Separator)); ; depth-- {
 		if info, err := os.Stat(path); err == nil {
-			ancestors = append(ancestors, directory{path: path, info: info, depth: depth})
+			ancestors = append(ancestors, directory{info: info, depth: depth})
 		}
 		parent := filepath.Dir(path)
 		if parent == path {
@@ -288,9 +288,12 @@ type repository struct {
 // first: the worktree dir is in, then, when that is a submodule's, the
 // superproject's worktree, and so on outward.
 func repositoriesAt(ctx context.Context, dir string) ([]repository, error) {
-	const notInWorktree = 128
+	const (
+		notInWorktree     = 128
+		maxSubmoduleDepth = 16
+	)
 	var repositories []repository
-	for range 16 {
+	for range maxSubmoduleDepth {
 		out, err := gitx.Run(ctx, dir, "rev-parse", "--path-format=absolute",
 			"--show-toplevel", "--git-common-dir", "--show-superproject-working-tree")
 		if gitx.ExitCode(err) == notInWorktree {
@@ -303,15 +306,20 @@ func repositoriesAt(ctx context.Context, dir string) ([]repository, error) {
 		if len(lines) < 2 {
 			return nil, fmt.Errorf("locate %s: unexpected output from git rev-parse: %q", dir, out)
 		}
-		commonDir, err := os.Stat(lines[1])
+		toplevel, commonDirPath, superproject := lines[0], lines[1], ""
+		if len(lines) > 2 {
+			superproject = lines[2]
+		}
+
+		commonDir, err := os.Stat(commonDirPath)
 		if err != nil {
 			return nil, err
 		}
-		repositories = append(repositories, repository{toplevel: lines[0], commonDir: commonDir})
-		if len(lines) < 3 || lines[2] == "" {
+		repositories = append(repositories, repository{toplevel: toplevel, commonDir: commonDir})
+		if superproject == "" {
 			return repositories, nil
 		}
-		dir = lines[2]
+		dir = superproject
 	}
 	return repositories, nil
 }

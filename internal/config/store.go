@@ -45,13 +45,13 @@ func Dir() (string, error) {
 // refuse to start.
 const configCommandDir = string(filepath.Separator)
 
-// settingsPath joins rel onto the settings directory.
-func settingsPath(rel ...string) (string, error) {
+// settingsPath joins path elements onto the settings directory.
+func settingsPath(elements ...string) (string, error) {
 	dir, err := Dir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(append([]string{dir}, rel...)...), nil
+	return filepath.Join(append([]string{dir}, elements...)...), nil
 }
 
 // readFile returns the values of every setting in the settings file at path,

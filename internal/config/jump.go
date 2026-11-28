@@ -27,6 +27,7 @@ const (
 	JumpToBase JumpTarget = "base"
 )
 
+// String is the place as its line in the jump setting.
 func (p JumpPlace) String() string {
 	return p.Key + " " + p.Label + " " + string(p.Target)
 }

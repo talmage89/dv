@@ -74,6 +74,7 @@ func rewriteRecent(change func(map[string]time.Time)) error {
 			delete(opened, name)
 		}
 	}
+
 	names := make([]string, 0, len(opened))
 	for name := range opened {
 		names = append(names, name)
@@ -88,6 +89,7 @@ func rewriteRecent(change func(map[string]time.Time)) error {
 	for _, name := range names {
 		lines.WriteString(opened[name].UTC().Format(time.RFC3339) + " " + name + "\n")
 	}
+
 	path, err := recentPath()
 	if err != nil {
 		return err

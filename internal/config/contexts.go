@@ -34,7 +34,7 @@ func (c Context) Dir() string { return c.dir }
 
 // File is the context's own settings file.
 func (c Context) File() File {
-	return File{Path: filepath.Join(c.dir, "config"), context: true}
+	return File{Path: filepath.Join(c.dir, "config"), ownedByContext: true}
 }
 
 // FileFor is the file a write of key belongs in from inside this context:
@@ -241,11 +241,10 @@ func (r Registration) LaidOut(ctx context.Context) bool {
 // pooledName reports whether name is a pooled worktree's name: the prefix,
 // then a number with no leading zero.
 func pooledName(name, prefix string) bool {
-	number, ok := strings.CutPrefix(name, prefix)
-	if !ok || number == "" || (len(number) > 1 && number[0] == '0') {
-		return false
-	}
-	return strings.Trim(number, "0123456789") == ""
+	number, hasPrefix := strings.CutPrefix(name, prefix)
+	allDigits := number != "" && strings.Trim(number, "0123456789") == ""
+	leadingZero := len(number) > 1 && number[0] == '0'
+	return hasPrefix && allDigits && !leadingZero
 }
 
 // Registration reads back where the context lives, from its own settings
@@ -343,6 +342,13 @@ func contextOf(ctx context.Context, main string) (Context, bool, error) {
 	return Context{}, false, nil
 }
 
+// holdsRepository reports whether the registration's main clone belongs to
+// the repository whose shared .git directory is repository.
+func (r Registration) holdsRepository(ctx context.Context, repository os.FileInfo) bool {
+	own, err := commonDirInfo(ctx, r.Main)
+	return err == nil && os.SameFile(repository, own)
+}
+
 // registeredContext is a context with its registration as read back.
 type registeredContext struct {
 	Registration
@@ -397,13 +403,6 @@ func (c Context) Forget() error {
 	return rewriteRecent(func(opened map[string]time.Time) {
 		delete(opened, c.name)
 	})
-}
-
-// holdsRepository reports whether the registration's main clone belongs to
-// the repository whose shared .git directory is repository.
-func (r Registration) holdsRepository(ctx context.Context, repository os.FileInfo) bool {
-	own, err := commonDirInfo(ctx, r.Main)
-	return err == nil && os.SameFile(repository, own)
 }
 
 // validName reports whether name can be a context's name: one directory name

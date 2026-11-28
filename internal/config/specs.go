@@ -78,9 +78,6 @@ func init() {
 	Specs = specs()
 }
 
-// PreviewSections are the preview's sections, in the order it draws them.
-var PreviewSections = []string{"status", "sessions", "commits", "files", "command"}
-
 func specs() []Spec {
 	return []Spec{
 		{Key: KeyMain, Scope: ScopeContext, Kind: KindPath, Label: "Main clone",
@@ -150,6 +147,9 @@ func specs() []Spec {
 			Default: func(*Config) string { return "4" }},
 	}
 }
+
+// PreviewSections are the preview's sections, in the order it draws them.
+var PreviewSections = []string{"status", "sessions", "commits", "files", "command"}
 
 // defaultPrefix starts the name of every pooled worktree unless a context
 // sets its own prefix.

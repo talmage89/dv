@@ -3,6 +3,7 @@ package config_test
 import (
 	"context"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,9 +16,9 @@ import (
 	"github.com/talmage89/dv/internal/testrepo"
 )
 
-// older writes an older dv's settings under [dev] in the isolated global git
-// config, as `dv config` once did, in name-value pairs.
-func older(t *testing.T, pairs ...string) {
+// setOlder writes an older dv's settings under [dev] in the isolated global
+// git config, as `dv config` once did, in name-value pairs.
+func setOlder(t *testing.T, pairs ...string) {
 	t.Helper()
 	for i := 0; i < len(pairs); i += 2 {
 		if out, err := exec.Command("git", "config", "--global", "dev."+pairs[i], pairs[i+1]).CombinedOutput(); err != nil {
@@ -33,6 +34,15 @@ func upgrade(t *testing.T) (config.Upgraded, bool) {
 		t.Fatal(err)
 	}
 	return upgraded, done
+}
+
+func mustUpgrade(t *testing.T) config.Upgraded {
+	t.Helper()
+	upgraded, done := upgrade(t)
+	if !done {
+		t.Fatal("nothing was upgraded")
+	}
+	return upgraded
 }
 
 func readFile(t *testing.T, path string) string {
@@ -113,7 +123,7 @@ func TestUpgradeCarriesTheStoredRepository(t *testing.T) {
 	home := testrepo.Isolate(t)
 	r := testrepo.Build(t, filepath.Join(home, "code"), testrepo.Beside, 2)
 	// Any worktree of the repository was a valid dev.repo.
-	older(t, "repo", r.Slot(2), "syncEnv", "true", "envLine", "DATABASE_URL=postgres://localhost/app-{name}",
+	setOlder(t, "repo", r.Slot(2), "syncEnv", "true", "envLine", "DATABASE_URL=postgres://localhost/app-{name}",
 		"user", "alex", "emails", "alex@example.com", "palette", "ember", "runJobs", "6")
 	history := filepath.Join(home, "state", "dv", "run_history")
 	writeFile(t, history, "make test\ngit status\n")
@@ -168,7 +178,7 @@ func TestUpgradeCarriesTheStoredRepository(t *testing.T) {
 func TestUpgradeDatesTheEnvSuffixBeforeEveryEnv(t *testing.T) {
 	home := testrepo.Isolate(t)
 	r := testrepo.Build(t, home, testrepo.Beside, 0)
-	older(t, "repo", r.Main, "envLine", "PORT={name}")
+	setOlder(t, "repo", r.Main, "envLine", "PORT={name}")
 	app := asContext(t, mustUpgrade(t)).Context
 	info, err := os.Stat(app.EnvSuffixPath())
 	if err != nil {
@@ -179,19 +189,10 @@ func TestUpgradeDatesTheEnvSuffixBeforeEveryEnv(t *testing.T) {
 	}
 }
 
-func mustUpgrade(t *testing.T) config.Upgraded {
-	t.Helper()
-	upgraded, done := upgrade(t)
-	if !done {
-		t.Fatal("nothing was upgraded")
-	}
-	return upgraded
-}
-
 func TestUpgradeRunsOnce(t *testing.T) {
 	home := testrepo.Isolate(t)
 	r := testrepo.Build(t, home, testrepo.Beside, 1)
-	older(t, "repo", r.Main, "palette", "mono")
+	setOlder(t, "repo", r.Main, "palette", "mono")
 	mustUpgrade(t)
 	before := tree(t, settingsDir(t))
 
@@ -199,32 +200,20 @@ func TestUpgradeRunsOnce(t *testing.T) {
 		t.Fatalf("a second run upgraded again: %+v", upgraded)
 	}
 	// [dev] is ignored from now on, even when it changes.
-	older(t, "palette", "orchid", "prefix", "wt-")
+	setOlder(t, "palette", "orchid", "prefix", "wt-")
 	if upgraded, done := upgrade(t); done {
 		t.Fatalf("a changed [dev] upgraded again: %+v", upgraded)
 	}
-	if after := tree(t, settingsDir(t)); !mapsEqual(before, after) {
+	if after := tree(t, settingsDir(t)); !maps.Equal(before, after) {
 		t.Fatalf("a later run changed the settings directory:\nbefore %v\nafter  %v", before, after)
 	}
-}
-
-func mapsEqual(a, b map[string]string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for key, value := range a {
-		if other, ok := b[key]; !ok || other != value {
-			return false
-		}
-	}
-	return true
 }
 
 func TestUpgradeFindsAnOlderPoolWhereDvStands(t *testing.T) {
 	home := testrepo.Isolate(t)
 	// A nested pool: the root [dev] holds is the directory holding the clone.
 	r := testrepo.Build(t, home, testrepo.Nested, 2)
-	older(t, "root", r.Root, "envLine", "PORT={name}")
+	setOlder(t, "root", r.Root, "envLine", "PORT={name}")
 	t.Chdir(r.Slot(1))
 
 	repository := asContext(t, mustUpgrade(t))
@@ -237,7 +226,7 @@ func TestUpgradeFindsAnOlderPoolWhereDvStands(t *testing.T) {
 func TestUpgradeFindsAnOlderPoolThroughDevRepo(t *testing.T) {
 	home := testrepo.Isolate(t)
 	r := testrepo.Build(t, home, testrepo.Beside, 1)
-	older(t, "user", "alex")
+	setOlder(t, "user", "alex")
 	t.Setenv(config.SelectorEnvVar, r.Main)
 	if repository := asContext(t, mustUpgrade(t)); repository.Main != r.Main {
 		t.Fatalf("repository = %+v", repository)
@@ -247,7 +236,7 @@ func TestUpgradeFindsAnOlderPoolThroughDevRepo(t *testing.T) {
 func TestUpgradeWithNoRepositoryCarriesTheSharedSettings(t *testing.T) {
 	home := testrepo.Isolate(t)
 	testrepo.Build(t, home, testrepo.Beside, 1)
-	older(t, "prefix", "wt-", "envLine", "PORT={name}", "user", "alex")
+	setOlder(t, "prefix", "wt-", "envLine", "PORT={name}", "user", "alex")
 	t.Chdir(home)
 
 	upgraded := mustUpgrade(t)
@@ -270,7 +259,7 @@ func TestUpgradeIgnoresAClonePooledOtherwise(t *testing.T) {
 	r.Git(r.Main, "worktree", "add", "-q", "--detach", filepath.Join(r.Root, "feature"), "origin/main")
 	r.Git(r.Main, "worktree", "add", "-q", "--detach", filepath.Join(home, "elsewhere", "dev-1"), "origin/main")
 	r.Git(r.Main, "worktree", "add", "-q", "--detach", filepath.Join(r.Root, "dev-01"), "origin/main")
-	older(t, "user", "alex")
+	setOlder(t, "user", "alex")
 	t.Chdir(r.Main)
 	upgraded := mustUpgrade(t)
 	if repository, ok := upgraded.Repository.(config.NoRepository); !ok || len(repository.Uncarried) != 0 {
@@ -359,7 +348,7 @@ func TestUpgradeFindsAnOlderPoolWhereDevRootPutsIt(t *testing.T) {
 	r := testrepo.Build(t, home, testrepo.Beside, 0)
 	pool := filepath.Join(home, "pool")
 	r.Git(r.Main, "worktree", "add", "-q", "--detach", filepath.Join(pool, "dev-1"), "origin/main")
-	older(t, "syncEnv", "true", "envLine", "PORT={name}")
+	setOlder(t, "syncEnv", "true", "envLine", "PORT={name}")
 	t.Setenv("DEV_ROOT", pool)
 	t.Chdir(r.Main)
 
@@ -372,7 +361,7 @@ func TestUpgradeFindsAnOlderPoolWhereDevRootPutsIt(t *testing.T) {
 func TestUpgradeIgnoresKeysTheOlderDvNeverRead(t *testing.T) {
 	home := testrepo.Isolate(t)
 	t.Chdir(home)
-	older(t, "editor", "vim", "repo", "")
+	setOlder(t, "editor", "vim", "repo", "")
 	if upgraded, done := upgrade(t); done {
 		t.Fatalf("upgraded from keys the older dv ignored: %+v", upgraded)
 	}
@@ -383,7 +372,7 @@ func TestUpgradeReadsValuesAsTheOlderDvDid(t *testing.T) {
 	r := testrepo.Build(t, home, testrepo.Beside, 0)
 	// The older dv parsed booleans with strconv, so git's "yes" was its
 	// default; an unknown palette drew tide, and runJobs below 1 meant 4.
-	older(t, "repo", r.Main, "syncEnv", "yes", "syncClaude", "0", "palette", "neon", "runJobs", "0",
+	setOlder(t, "repo", r.Main, "syncEnv", "yes", "syncClaude", "0", "palette", "neon", "runJobs", "0",
 		"base", "origin/release", "envSource", "~/shared/.env")
 	// The last of several values decided, and an empty one meant the default.
 	for _, value := range []string{filepath.Join(home, "elsewhere"), ""} {
@@ -413,20 +402,20 @@ func TestUpgradeReadsValuesAsTheOlderDvDid(t *testing.T) {
 func TestUpgradeReportsARepositoryThatCannotBeAContext(t *testing.T) {
 	for what, setUp := range map[string]func(t *testing.T, home string){
 		"a missing clone": func(t *testing.T, home string) {
-			older(t, "repo", filepath.Join(home, "gone"))
+			setOlder(t, "repo", filepath.Join(home, "gone"))
 		},
 		"a directory outside git": func(t *testing.T, home string) {
-			older(t, "repo", mkdir(t, filepath.Join(home, "plain")))
+			setOlder(t, "repo", mkdir(t, filepath.Join(home, "plain")))
 		},
 		"a prefix with a slash": func(t *testing.T, home string) {
 			r := testrepo.Build(t, home, testrepo.Beside, 0)
-			older(t, "repo", r.Main, "prefix", "pool/dev-")
+			setOlder(t, "repo", r.Main, "prefix", "pool/dev-")
 		},
 	} {
 		t.Run(what, func(t *testing.T) {
 			home := testrepo.Isolate(t)
 			setUp(t, home)
-			older(t, "user", "alex")
+			setOlder(t, "user", "alex")
 			upgraded := mustUpgrade(t)
 			if refused, ok := upgraded.Repository.(config.RepositoryRefused); !ok || refused.Reason == nil {
 				t.Fatalf("repository = %#v", upgraded.Repository)
@@ -446,7 +435,7 @@ func TestUpgradeReportsARepositoryThatCannotBeAContext(t *testing.T) {
 func TestUpgradeCompletesARunKilledMidway(t *testing.T) {
 	home := testrepo.Isolate(t)
 	r := testrepo.Build(t, home, testrepo.Beside, 1)
-	older(t, "repo", r.Main, "envLine", "PORT={name}", "user", "alex")
+	setOlder(t, "repo", r.Main, "envLine", "PORT={name}", "user", "alex")
 	first := asContext(t, mustUpgrade(t))
 	shared, _ := config.SharedFile()
 	contextFiles := tree(t, first.Context.Dir())
@@ -466,7 +455,7 @@ func TestUpgradeCompletesARunKilledMidway(t *testing.T) {
 	if got := settingsIn(t, shared.Path); !slices.Equal(got, []string{"dv.user=alex"}) {
 		t.Fatalf("shared settings = %v", got)
 	}
-	if after := tree(t, first.Context.Dir()); !mapsEqual(contextFiles, after) {
+	if after := tree(t, first.Context.Dir()); !maps.Equal(contextFiles, after) {
 		t.Fatalf("the context written before the kill changed:\nbefore %v\nafter  %v", contextFiles, after)
 	}
 	if registered, _ := config.Contexts(); len(registered) != 1 {
@@ -477,7 +466,7 @@ func TestUpgradeCompletesARunKilledMidway(t *testing.T) {
 func TestUpgradeKeepsAContextThatHasTheRepository(t *testing.T) {
 	home := testrepo.Isolate(t)
 	r := testrepo.Build(t, home, testrepo.Beside, 1)
-	older(t, "repo", r.Main, "prefix", "wt-", "user", "alex")
+	setOlder(t, "repo", r.Main, "prefix", "wt-", "user", "alex")
 	registered, err := config.Register(context.Background(), config.Registration{Name: "mine", Main: r.Main, Root: filepath.Join(home, "pool"), Prefix: "dev-"})
 	if err != nil {
 		t.Fatal(err)
@@ -488,7 +477,7 @@ func TestUpgradeKeepsAContextThatHasTheRepository(t *testing.T) {
 	if repository.Context.Name() != "mine" || repository.Root != filepath.Join(home, "pool") {
 		t.Fatalf("repository = %+v", repository)
 	}
-	if after := tree(t, registered.Dir()); !mapsEqual(before, after) {
+	if after := tree(t, registered.Dir()); !maps.Equal(before, after) {
 		t.Fatalf("the existing context changed:\nbefore %v\nafter  %v", before, after)
 	}
 }
@@ -497,7 +486,7 @@ func TestUpgradeKeepsAContextThatHasTheRepository(t *testing.T) {
 func TestUpgradeNeverWritesOverASharedFile(t *testing.T) {
 	home := testrepo.Isolate(t)
 	r := testrepo.Build(t, home, testrepo.Beside, 1)
-	older(t, "repo", r.Main, "user", "alex")
+	setOlder(t, "repo", r.Main, "user", "alex")
 	shared, _ := config.SharedFile()
 	writeFile(t, shared.Path, "[dv]\n\tuser = sam\n")
 	before := tree(t, settingsDir(t))
@@ -505,7 +494,7 @@ func TestUpgradeNeverWritesOverASharedFile(t *testing.T) {
 	if upgraded, done := upgrade(t); done {
 		t.Fatalf("upgraded over a shared file: %+v", upgraded)
 	}
-	if after := tree(t, settingsDir(t)); !mapsEqual(before, after) {
+	if after := tree(t, settingsDir(t)); !maps.Equal(before, after) {
 		t.Fatalf("the settings directory changed:\nbefore %v\nafter  %v", before, after)
 	}
 }
@@ -531,7 +520,7 @@ func TestUpgradeProcess(t *testing.T) {
 func TestRacingUpgradesWriteOnce(t *testing.T) {
 	home := testrepo.Isolate(t)
 	r := testrepo.Build(t, home, testrepo.Beside, 1)
-	older(t, "repo", r.Main, "envLine", "PORT={name}", "user", "alex")
+	setOlder(t, "repo", r.Main, "envLine", "PORT={name}", "user", "alex")
 	writeFile(t, filepath.Join(home, "state", "dv", "run_history"), "make\n")
 
 	const processes = 6

@@ -11,7 +11,7 @@ import (
 	"github.com/talmage89/dv/internal/testrepo"
 )
 
-// locate fails the test unless dir resolves into the context named want.
+// locateIn fails the test unless dir resolves into the context named want.
 func locateIn(t *testing.T, dir, want string) {
 	t.Helper()
 	location, err := config.Locate(context.Background(), dir)
@@ -353,12 +353,12 @@ func TestConcurrentWritersKeepEveryChange(t *testing.T) {
 	}
 
 	var contexts []config.Context
-	for _, r := range repos[1:] {
-		contexts = append(contexts, r.Register(filepath.Base(r.Dir)))
+	for _, repo := range repos[1:] {
+		contexts = append(contexts, repo.Register(filepath.Base(repo.Dir)))
 	}
 	done := make(chan error, len(contexts))
-	for _, c := range contexts {
-		go func() { done <- c.MarkOpened() }()
+	for _, dvContext := range contexts {
+		go func() { done <- dvContext.MarkOpened() }()
 	}
 	for range contexts {
 		if err := <-done; err != nil {
@@ -369,9 +369,9 @@ func TestConcurrentWritersKeepEveryChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range contexts {
-		if _, ok := opened[c.Name()]; !ok {
-			t.Errorf("lost %s's recent entry: %v", c.Name(), opened)
+	for _, dvContext := range contexts {
+		if _, ok := opened[dvContext.Name()]; !ok {
+			t.Errorf("lost %s's recent entry: %v", dvContext.Name(), opened)
 		}
 	}
 }

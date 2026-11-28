@@ -54,11 +54,11 @@ func sharedFile(t *testing.T) File {
 
 func load(t *testing.T, dvContext Context) *Config {
 	t.Helper()
-	c, err := Load(context.Background(), dvContext)
+	settings, err := Load(context.Background(), dvContext)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return c
+	return settings
 }
 
 func TestDirFollowsXDGElseHome(t *testing.T) {
@@ -82,39 +82,39 @@ func TestPrecedence(t *testing.T) {
 	isolate(t)
 	ctx := context.Background()
 	app := unregisteredContext(t, "app")
-	if c := load(t, app); c.Get(KeyUser) != (Value{Value: "fallback", Source: SourceDefault}) || c.Shared(KeyUser) != c.Get(KeyUser) {
-		t.Fatalf("default user = %+v, for all contexts %+v", c.Get(KeyUser), c.Shared(KeyUser))
+	if settings := load(t, app); settings.Get(KeyUser) != (Value{Value: "fallback", Source: SourceDefault}) || settings.Shared(KeyUser) != settings.Get(KeyUser) {
+		t.Fatalf("default user = %+v, for all contexts %+v", settings.Get(KeyUser), settings.Shared(KeyUser))
 	}
 	if err := Set(ctx, sharedFile(t), KeyUser, "shared"); err != nil {
 		t.Fatal(err)
 	}
-	if v := load(t, app).Get(KeyUser); v.Value != "shared" || v.Source != SourceShared {
-		t.Fatalf("shared user = %+v", v)
+	if user := load(t, app).Get(KeyUser); user.Value != "shared" || user.Source != SourceShared {
+		t.Fatalf("shared user = %+v", user)
 	}
 	if err := Set(ctx, app.File(), KeyUser, "own"); err != nil {
 		t.Fatal(err)
 	}
-	if v := load(t, app).Get(KeyUser); v.Value != "own" || v.Source != SourceContext {
-		t.Fatalf("overridden user = %+v", v)
+	if user := load(t, app).Get(KeyUser); user.Value != "own" || user.Source != SourceContext {
+		t.Fatalf("overridden user = %+v", user)
 	}
-	if v := load(t, unregisteredContext(t, "other")).Get(KeyUser); v.Value != "shared" {
-		t.Fatalf("an override leaked into another context: %+v", v)
+	if user := load(t, unregisteredContext(t, "other")).Get(KeyUser); user.Value != "shared" {
+		t.Fatalf("an override leaked into another context: %+v", user)
 	}
 	t.Setenv("DEV_USER", "fromenv")
-	if v := load(t, app).Get(KeyUser); v.Value != "fromenv" || v.Source != SourceEnv {
-		t.Fatalf("env user = %+v", v)
+	if user := load(t, app).Get(KeyUser); user.Value != "fromenv" || user.Source != SourceEnv {
+		t.Fatalf("env user = %+v", user)
 	}
 	// Under the environment variable, the override and the value for all
 	// contexts are still known.
-	if c := load(t, app); !c.Overridden(KeyUser) || c.Shared(KeyUser) != (Value{Value: "shared", Source: SourceShared}) {
-		t.Fatalf("overridden %v, shared %+v", c.Overridden(KeyUser), c.Shared(KeyUser))
+	if settings := load(t, app); !settings.Overridden(KeyUser) || settings.Shared(KeyUser) != (Value{Value: "shared", Source: SourceShared}) {
+		t.Fatalf("overridden %v, shared %+v", settings.Overridden(KeyUser), settings.Shared(KeyUser))
 	}
 	t.Setenv("DEV_USER", "")
 	if err := Unset(ctx, app.File(), KeyUser); err != nil {
 		t.Fatal(err)
 	}
-	if c := load(t, app); c.Get(KeyUser).Value != "shared" || c.Overridden(KeyUser) {
-		t.Fatalf("after unsetting the override, user = %+v, overridden %v", c.Get(KeyUser), c.Overridden(KeyUser))
+	if settings := load(t, app); settings.Get(KeyUser).Value != "shared" || settings.Overridden(KeyUser) {
+		t.Fatalf("after unsetting the override, user = %+v, overridden %v", settings.Get(KeyUser), settings.Overridden(KeyUser))
 	}
 	if err := Unset(ctx, app.File(), KeyUser); err != nil {
 		t.Fatalf("unsetting twice: %v", err)
@@ -123,8 +123,8 @@ func TestPrecedence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v := shared.Get(KeyUser); v.Value != "shared" || v.Source != SourceShared {
-		t.Fatalf("outside a context, user = %+v", v)
+	if user := shared.Get(KeyUser); user.Value != "shared" || user.Source != SourceShared {
+		t.Fatalf("outside a context, user = %+v", user)
 	}
 }
 
@@ -148,11 +148,11 @@ func TestContextSettingsNeverComeFromTheSharedFile(t *testing.T) {
 	if err := writeValues(ctx, app.File().Path, KeyMain, []string{"/work/app"}); err != nil {
 		t.Fatal(err)
 	}
-	c := load(t, app)
-	if v := c.Get(KeyRoot); v.Value != "/work/app-worktrees" || v.Source != SourceDefault {
-		t.Errorf("root = %+v, want the default beside the main clone", v)
+	settings := load(t, app)
+	if root := settings.Get(KeyRoot); root.Value != "/work/app-worktrees" || root.Source != SourceDefault {
+		t.Errorf("root = %+v, want the default beside the main clone", root)
 	}
-	if c.Bool(KeySyncEnv) {
+	if settings.Bool(KeySyncEnv) {
 		t.Error("syncEnv came from the shared file")
 	}
 }
@@ -163,21 +163,21 @@ func TestDefaultsDeriveFromTheMainClone(t *testing.T) {
 	if err := writeValues(context.Background(), app.File().Path, KeyMain, []string{"/work/app"}); err != nil {
 		t.Fatal(err)
 	}
-	c := load(t, app)
-	if got := c.String(KeyRoot); got != "/work/app-worktrees" {
+	settings := load(t, app)
+	if got := settings.String(KeyRoot); got != "/work/app-worktrees" {
 		t.Errorf("root = %q", got)
 	}
-	if got := c.String(KeyEnvSource); got != "/work/app-worktrees/.env" {
+	if got := settings.String(KeyEnvSource); got != "/work/app-worktrees/.env" {
 		t.Errorf("env source = %q", got)
 	}
-	if got := c.String(KeyPrefix); got != "dev-" {
+	if got := settings.String(KeyPrefix); got != "dev-" {
 		t.Errorf("prefix = %q", got)
 	}
-	if got := c.List(KeyPreviewSections); !slices.Equal(got, PreviewSections) {
+	if got := settings.List(KeyPreviewSections); !slices.Equal(got, PreviewSections) {
 		t.Errorf("preview sections = %q", got)
 	}
 	want := []JumpPlace{{"e", "empty", JumpToBase}, {"m", "main", JumpToMain}}
-	if got := c.JumpPlaces(); !slices.Equal(got, want) {
+	if got := settings.JumpPlaces(); !slices.Equal(got, want) {
 		t.Errorf("jump places = %+v", got)
 	}
 }
@@ -205,9 +205,9 @@ func TestSetValidates(t *testing.T) {
 		{app.File(), KeyBase, "  "},
 		{shared, "nope", "x"},
 	}
-	for _, r := range rejected {
-		if err := Set(ctx, r.file, r.key, r.value); err == nil {
-			t.Errorf("Set(%s, %q) accepted", r.key, r.value)
+	for _, rejection := range rejected {
+		if err := Set(ctx, rejection.file, rejection.key, rejection.value); err == nil {
+			t.Errorf("Set(%s, %q) accepted", rejection.key, rejection.value)
 		}
 	}
 	if err := Set(ctx, app.File(), KeySyncEnv, "FALSE"); err != nil {
@@ -262,14 +262,14 @@ func TestPreviewSectionsStoreInTheirOwnOrder(t *testing.T) {
 	if err := Set(ctx, shared, KeyPreviewSections, "files status,files"); err != nil {
 		t.Fatal(err)
 	}
-	c, err := LoadShared(ctx)
+	settings, err := LoadShared(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := c.String(KeyPreviewSections); got != "status, files" {
+	if got := settings.String(KeyPreviewSections); got != "status, files" {
 		t.Errorf("stored %q", got)
 	}
-	if got := c.List(KeyPreviewSections); !slices.Equal(got, []string{"status", "files"}) {
+	if got := settings.List(KeyPreviewSections); !slices.Equal(got, []string{"status", "files"}) {
 		t.Errorf("list = %q", got)
 	}
 }
@@ -311,8 +311,8 @@ func TestRecentListsMostRecentlyOpenedFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	var names []string
-	for _, c := range registered {
-		names = append(names, c.Name())
+	for _, listed := range registered {
+		names = append(names, listed.Name())
 	}
 	if want := []string{"second", "first", "never"}; !slices.Equal(names, want) {
 		t.Fatalf("contexts = %q, want %q", names, want)

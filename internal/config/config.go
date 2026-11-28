@@ -95,7 +95,7 @@ func readShared(ctx context.Context) (map[string][]string, error) {
 // stored resolves each setting from the files alone: a context's own file,
 // else, for a shared setting, the shared file.
 func stored(shared, own map[string][]string) *Config {
-	c := &Config{values: map[Key]Value{}, shared: map[Key]Value{}, overridden: map[Key]bool{}}
+	settings := &Config{values: map[Key]Value{}, shared: map[Key]Value{}, overridden: map[Key]bool{}}
 	for _, spec := range Specs {
 		name := strings.ToLower(string(spec.Key))
 		isShared := spec.Scope == ScopeShared
@@ -106,17 +106,17 @@ func stored(shared, own map[string][]string) *Config {
 		inShared = inShared && isShared
 
 		if inShared {
-			c.shared[spec.Key] = Value{Value: sharedValue, Source: SourceShared}
+			settings.shared[spec.Key] = Value{Value: sharedValue, Source: SourceShared}
 		}
 		switch {
 		case inOwn:
-			c.values[spec.Key] = Value{Value: ownValue, Source: SourceContext}
-			c.overridden[spec.Key] = isShared
+			settings.values[spec.Key] = Value{Value: ownValue, Source: SourceContext}
+			settings.overridden[spec.Key] = isShared
 		case inShared:
-			c.values[spec.Key] = c.shared[spec.Key]
+			settings.values[spec.Key] = settings.shared[spec.Key]
 		}
 	}
-	return c
+	return settings
 }
 
 // withEnvironment puts each setting's environment variable, when it is set,
@@ -157,8 +157,8 @@ func storedValue(spec Spec, lines []string) (string, bool) {
 
 // Get resolves key as it applies here, falling back to its default.
 func (c *Config) Get(key Key) Value {
-	if v, ok := c.values[key]; ok {
-		return v
+	if value, ok := c.values[key]; ok {
+		return value
 	}
 	return c.defaultValue(key)
 }
@@ -168,8 +168,8 @@ func (c *Config) Get(key Key) Value {
 // environment variable applies. A per-context setting has no shared value, so
 // it resolves to its default.
 func (c *Config) Shared(key Key) Value {
-	if v, ok := c.shared[key]; ok {
-		return v
+	if value, ok := c.shared[key]; ok {
+		return value
 	}
 	return c.defaultValue(key)
 }
@@ -235,9 +235,9 @@ func (c *Config) JumpPlaces() []JumpPlace {
 // File is one settings file: the shared one, or a context's own.
 type File struct {
 	Path string
-	// context is true for a context's own file, which holds per-context
-	// settings as well as overrides of shared ones.
-	context bool
+	// ownedByContext is true for a context's own file, which holds
+	// per-context settings as well as overrides of shared ones.
+	ownedByContext bool
 }
 
 // SharedFile is the file holding the settings for all contexts.
@@ -273,6 +273,17 @@ func Unset(ctx context.Context, file File, key Key) error {
 	return removeKey(ctx, file.Path, key)
 }
 
+func writableSpec(file File, key Key) (Spec, error) {
+	spec, ok := SpecFor(key)
+	if !ok {
+		return Spec{}, fmt.Errorf("unknown setting %q", key)
+	}
+	if spec.Scope == ScopeContext && !file.ownedByContext {
+		return Spec{}, fmt.Errorf("%s is a per-context setting, so it belongs in a context's settings, not in %s", key, file.Path)
+	}
+	return spec, nil
+}
+
 // setting is one setting's lines, checked and normalized as Set stores them.
 type setting struct {
 	key   Key
@@ -289,17 +300,6 @@ func normalizeSetting(ctx context.Context, key Key, value string) (setting, erro
 	return setting{key: key, lines: lines}, err
 }
 
-func writableSpec(file File, key Key) (Spec, error) {
-	spec, ok := SpecFor(key)
-	if !ok {
-		return Spec{}, fmt.Errorf("unknown setting %q", key)
-	}
-	if spec.Scope == ScopeContext && !file.context {
-		return Spec{}, fmt.Errorf("%s is a per-context setting, so it belongs in a context's settings, not in %s", key, file.Path)
-	}
-	return spec, nil
-}
-
 // normalize checks value against the spec's kind and returns the lines to
 // store: one for every kind but KindPlaces, which stores one per place.
 func (s Spec) normalize(ctx context.Context, value string) ([]string, error) {
@@ -309,17 +309,17 @@ func (s Spec) normalize(ctx context.Context, value string) ([]string, error) {
 	}
 	switch s.Kind {
 	case KindBool:
-		b, err := strconv.ParseBool(value)
+		parsed, err := strconv.ParseBool(value)
 		if err != nil {
 			return nil, fmt.Errorf("%s must be true or false", s.Key)
 		}
-		return []string{strconv.FormatBool(b)}, nil
+		return []string{strconv.FormatBool(parsed)}, nil
 	case KindCount:
-		n, err := strconv.Atoi(value)
-		if err != nil || n < 1 {
+		count, err := strconv.Atoi(value)
+		if err != nil || count < 1 {
 			return nil, fmt.Errorf("%s must be a positive number", s.Key)
 		}
-		return []string{strconv.Itoa(n)}, nil
+		return []string{strconv.Itoa(count)}, nil
 	case KindChoice:
 		if !slices.Contains(s.Options, value) {
 			return nil, fmt.Errorf("%s must be one of %s", s.Key, strings.Join(s.Options, ", "))
