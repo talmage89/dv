@@ -94,13 +94,8 @@ func specs() []Spec {
 			Help:    "Pooled worktrees are named <prefix><n> inside the root.",
 			Default: func(*Config) string { return defaultPrefix }},
 		{Key: KeyBase, Scope: ScopeContext, Kind: KindText, Label: "New branch base",
-			Help: "Ref new branches start from. Fetched before each new branch. Defaults to origin's default branch.",
-			Default: func(c *Config) string {
-				if ref, err := gitx.Run(context.Background(), c.String(KeyMain), "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"); err == nil && ref != "" {
-					return ref
-				}
-				return "origin/main"
-			}},
+			Help:    "Ref new branches start from. Fetched before each new branch. Defaults to origin's default branch.",
+			Default: func(c *Config) string { return DefaultBase(context.Background(), c.String(KeyMain)) }},
 		{Key: KeyJump, Scope: ScopeContext, Kind: KindPlaces, Label: "Jump places",
 			Help:    "Places jump mode offers, one per line: a key, a label, and main (the main worktree), base (a free worktree at the base ref), or a ref.",
 			Default: func(*Config) string { return "e empty base\nm main main" }},
@@ -141,7 +136,7 @@ func specs() []Spec {
 			Default: func(*Config) string { return "tide" }},
 		{Key: KeyTemplate, Scope: ScopeShared, Kind: KindText, Label: "Template",
 			Help:    "The layout set-up offers first: nested, beside, main, or one of your own in templates/.",
-			Default: func(*Config) string { return "nested" }},
+			Default: func(*Config) string { return DefaultTemplate }},
 		{Key: KeyRunJobs, Scope: ScopeShared, Kind: KindCount, Label: "Run parallelism",
 			Help:    "How many worktrees the exec screen runs a command in at once.",
 			Default: func(*Config) string { return "4" }},
@@ -154,6 +149,15 @@ var PreviewSections = []string{"status", "sessions", "commits", "files", "comman
 // defaultPrefix starts the name of every pooled worktree unless a context
 // sets its own prefix.
 const defaultPrefix = "dev-"
+
+// DefaultBase is the base ref of a context whose main clone is main and
+// that sets none: origin's default branch, else origin/main.
+func DefaultBase(ctx context.Context, main string) string {
+	if ref, err := gitx.Run(ctx, main, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"); err == nil && ref != "" {
+		return ref
+	}
+	return "origin/main"
+}
 
 // besideRoot is the pool directory of today's beside layout: next to the
 // clone, named after it.

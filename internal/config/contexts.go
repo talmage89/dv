@@ -289,7 +289,7 @@ func (r Registration) planned(ctx context.Context) (Registration, error) {
 	if strings.TrimSpace(r.Main) == "" {
 		return Registration{}, fmt.Errorf("the context %s needs its main clone", r.Name)
 	}
-	main, err := filepath.Abs(expandHome(strings.TrimSpace(r.Main)))
+	main, err := filepath.Abs(ExpandHome(strings.TrimSpace(r.Main)))
 	if err != nil {
 		return Registration{}, err
 	}
@@ -324,7 +324,7 @@ func (r Registration) LaidOut(ctx context.Context) bool {
 // pooledIn reports whether at least one of worktrees sits directly in root,
 // named prefix and a number as a pool names them.
 func pooledIn(worktrees []gitx.Worktree, root, prefix string) bool {
-	rootInfo, err := os.Stat(expandHome(root))
+	rootInfo, err := os.Stat(ExpandHome(root))
 	if err != nil {
 		return false
 	}

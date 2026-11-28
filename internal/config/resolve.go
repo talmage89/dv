@@ -122,7 +122,7 @@ func Select(ctx context.Context, selector string) (Location, []UnreadableContext
 // selectedDir is the directory a selector names as a path: the path itself,
 // or a file's directory.
 func selectedDir(selector string) (string, error) {
-	path := expandHome(selector)
+	path := ExpandHome(selector)
 	info, err := os.Stat(path)
 	if err != nil {
 		return "", err

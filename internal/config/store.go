@@ -28,6 +28,7 @@ const section = "dv"
 //	contexts/<name>/env           its env suffix
 //	contexts/<name>/actions.log   its action log
 //	contexts/<name>/exec-history  its exec history
+//	templates/<name>              your own templates for set-up
 //	recent                        when each context was last opened
 //	forgotten                     the repositories of contexts forgotten
 //	older-pools                   [dev]'s repository settings, for older pools

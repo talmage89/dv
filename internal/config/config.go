@@ -151,7 +151,7 @@ func storedValue(spec Spec, lines []string) (string, bool) {
 	case spec.Kind == KindPlaces:
 		return strings.Join(nonEmpty, "\n"), true
 	case spec.Kind == KindPath:
-		return expandHome(nonEmpty[len(nonEmpty)-1]), true
+		return ExpandHome(nonEmpty[len(nonEmpty)-1]), true
 	default:
 		return nonEmpty[len(nonEmpty)-1], true
 	}
@@ -399,6 +399,11 @@ func (s Spec) normalize(ctx context.Context, value string) ([]string, error) {
 	case KindPath:
 		return s.normalizePath(ctx, value)
 	}
+	if s.Key == KeyTemplate {
+		if _, err := LookupTemplate(value); err != nil {
+			return nil, err
+		}
+	}
 	if s.Key == KeyPrefix && strings.ContainsRune(value, filepath.Separator) {
 		return nil, fmt.Errorf("prefix names directories inside the root, so it cannot contain %c", filepath.Separator)
 	}
@@ -406,7 +411,7 @@ func (s Spec) normalize(ctx context.Context, value string) ([]string, error) {
 }
 
 func (s Spec) normalizePath(ctx context.Context, value string) ([]string, error) {
-	path, err := filepath.Abs(expandHome(value))
+	path, err := filepath.Abs(ExpandHome(value))
 	if err != nil {
 		return nil, err
 	}
@@ -441,7 +446,9 @@ func parseList(spec Spec, value string) (chosen, unknown []string) {
 
 func joinList(options []string) string { return strings.Join(options, ", ") }
 
-func expandHome(p string) string {
+// ExpandHome expands a leading ~ in a path the user typed to their home
+// directory.
+func ExpandHome(p string) string {
 	if p == "~" || strings.HasPrefix(p, "~/") {
 		if home, err := os.UserHomeDir(); err == nil {
 			return filepath.Join(home, strings.TrimPrefix(p, "~"))

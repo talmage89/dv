@@ -136,7 +136,7 @@ func Upgrade(ctx context.Context) (Upgraded, bool, error) {
 	}
 	upgraded := Upgraded{Repository: NoRepository{}, RepositorySettings: older.repositorySettings()}
 	if stored, ok := older.value(olderRepo); ok {
-		upgraded.Repository, err = older.carryOrRefuse(ctx, expandHome(stored))
+		upgraded.Repository, err = older.carryOrRefuse(ctx, ExpandHome(stored))
 		if err != nil {
 			return Upgraded{}, false, err
 		}
