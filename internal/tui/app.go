@@ -592,7 +592,7 @@ func (a *App) refreshStatuses(paths []string) tea.Cmd {
 	ch := make(chan statusMsg, len(paths))
 	ctx, pass := a.ctx, a.statusPasses
 	go func() {
-		pool.StatusAll(ctx, paths, func(p string, st pool.Status) { ch <- statusMsg{path: p, st: st, pass: pass} })
+		pool.StatusAll(ctx, paths, func(path string, status pool.Status) { ch <- statusMsg{path: path, st: status, pass: pass} })
 		close(ch)
 	}()
 	var wait tea.Cmd
