@@ -566,7 +566,8 @@ func cancelOnceCreated(t *testing.T, started string) context.Context {
 
 // A signal ends dv's context while git checks out the base ref. The detach
 // must say it failed, since dev-1 still holds the branch, and name the stash
-// entry holding the changes.
+// entry holding the changes, which stay there rather than go back over the
+// files the checkout left at the base ref.
 func TestCancelledDetachSaysTheWorktreeKeptTheBranch(t *testing.T) {
 	f := changedFixture(t, 1)
 	started := filepath.Join(f.dir, "checkout-started")
@@ -584,6 +585,39 @@ func TestCancelledDetachSaysTheWorktreeKeptTheBranch(t *testing.T) {
 	}
 	if untracked := f.git(f.main, "show", "--name-only", "--format=", freed.Stash+"^3"); untracked != "untracked.txt" {
 		t.Fatalf("the stash entry holds untracked files %q", untracked)
+	}
+	if _, err := os.Stat(filepath.Join(f.slot(1), "untracked.txt")); err == nil {
+		t.Fatal("dv put stashed changes back over the files the cancelled checkout left")
+	}
+}
+
+// A signal ends dv's context while git moves HEAD for a detach whose
+// checkout changes no file, as when the branch's tree is the base ref's.
+// Nothing is partly at the base ref, so the stashed changes go back, though
+// the context has ended, and the failure says nothing about files to put
+// back.
+func TestCancelledDetachThatMovedNoFilePutsTheChangesBack(t *testing.T) {
+	f := newFixture(t, 1)
+	f.git(f.slot(1), "checkout", "-q", "-b", "me/work", "origin/main")
+	f.git(f.slot(1), "commit", "-q", "--allow-empty", "-m", "no change to any file")
+	f.makeChanges(f.slot(1))
+	before := f.stashList()
+	started := filepath.Join(f.dir, "checkout-started")
+	f.holdRefUpdates("HEAD", "prepared", started)
+
+	freed, err := f.repo.Detach(cancelOnceCreated(t, started), "me/work", StashChanges)
+	if err == nil {
+		t.Fatalf("the detach reported success (warning %q)", freed.Warning)
+	}
+	if strings.Contains(err.Error(), "checkout --force") {
+		t.Fatalf("err = %v; it tells the user to force a checkout over the changes dv put back", err)
+	}
+	if freed != (Freed{}) {
+		t.Fatalf("freed = %+v, err = %v; want everything put back", freed, err)
+	}
+	f.assertChanges(f.slot(1))
+	if after := f.stashList(); after != before {
+		t.Fatalf("stash list =\n%s\nwant it as it was:\n%s", after, before)
 	}
 }
 
@@ -623,6 +657,77 @@ func TestParkThatFailsLeavesNoMark(t *testing.T) {
 		t.Fatal("a park that failed left the branch marked")
 	}
 	f.assertChanges(f.slot(1))
+}
+
+// A signal ends dv's context while git checks out the base ref for a park.
+// The park fails, so the mark must come off, though the context that would
+// have run git to take it off has ended.
+func TestCancelledParkLeavesNoMark(t *testing.T) {
+	f := newFixture(t, 1)
+	f.git(f.slot(1), "checkout", "-q", "-b", "me/work", "origin/main")
+	started := filepath.Join(f.dir, "checkout-started")
+	f.holdRefUpdates("HEAD", "prepared", started)
+
+	if _, err := f.repo.Park(cancelOnceCreated(t, started), "me/work", RefuseChanges); err == nil {
+		t.Fatal("the cancelled park reported success")
+	}
+	if f.snap().Branches["me/work"].Parked {
+		t.Fatal("a park that was cancelled left the branch marked")
+	}
+}
+
+// A signal ends dv's context while git deletes the branch, after its
+// worktree was freed and its changes stashed. Undoing that must run to the
+// end: the branch checked out again with its changes, the stash as it was.
+func TestCancelledRemovePutsTheBranchBack(t *testing.T) {
+	f := changedFixture(t, 1)
+	before := f.stashList()
+	started := filepath.Join(f.dir, "delete-started")
+	common := f.git(f.main, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	hook := filepath.Join(common, "hooks", "reference-transaction")
+	f.write(filepath.Dir(hook), filepath.Base(hook), `#!/bin/sh
+[ "$1" = prepared ] || exit 0
+grep -q '^[0-9a-f]* 0* refs/heads/me/work$' || exit 0
+touch '`+started+`'
+sleep 2
+`)
+	if err := os.Chmod(hook, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	freed, err := f.repo.Remove(cancelOnceCreated(t, started), "me/work", StashChanges)
+	if err == nil || !strings.Contains(err.Error(), "remove me/work") {
+		t.Fatalf("err = %v, want deleting the branch to fail", err)
+	}
+	if freed != (Freed{}) {
+		t.Fatalf("freed = %+v, err = %v; want everything put back", freed, err)
+	}
+	f.assertChanges(f.slot(1))
+	if after := f.stashList(); after != before {
+		t.Fatalf("stash list =\n%s\nwant it as it was:\n%s", after, before)
+	}
+}
+
+// A signal ends dv's context once git has stored the stash entry and
+// cleaned the worktree, while it updates the branch's reflog. The entry
+// must go back into the worktree, though the context has ended.
+func TestCancelledStashPutsTheChangesBack(t *testing.T) {
+	f := changedFixture(t, 1)
+	before := f.stashList()
+	started := filepath.Join(f.dir, "stash-cleaned")
+	f.holdRefUpdates("refs/heads/me/work", "prepared", started)
+
+	freed, err := f.repo.Detach(cancelOnceCreated(t, started), "me/work", StashChanges)
+	if err == nil || !strings.Contains(err.Error(), "stash the changes") {
+		t.Fatalf("err = %v, want the stash to fail", err)
+	}
+	if freed != (Freed{}) {
+		t.Fatalf("freed = %+v, err = %v; want everything put back", freed, err)
+	}
+	f.assertChanges(f.slot(1))
+	if after := f.stashList(); after != before {
+		t.Fatalf("stash list =\n%s\nwant it as it was:\n%s", after, before)
+	}
 }
 
 func TestRemoveStashingReportsWhatBringsItBack(t *testing.T) {

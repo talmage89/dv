@@ -74,7 +74,8 @@ func (r *Repo) Detach(ctx context.Context, branch string, changes Changes) (Free
 
 // Park marks branch parked, so it stays listed on the home screen, and frees
 // its worktree as Detach does. A branch that holds no worktree is only
-// marked. If freeing fails, the branch is not left marked.
+// marked. If freeing fails, the mark comes off again, even once ctx is done:
+// a park cancelled partway must not leave the branch marked.
 func (r *Repo) Park(ctx context.Context, branch string, changes Changes) (Freed, error) {
 	poolChange.Lock()
 	defer poolChange.Unlock()
@@ -91,7 +92,9 @@ func (r *Repo) Park(ctx context.Context, branch string, changes Changes) (Freed,
 	}
 	freed, err := r.free(ctx, snap, branch, "park", changes)
 	if err != nil && !local.Parked {
-		_ = r.unpark(ctx, branch)
+		if unparkErr := r.unpark(context.WithoutCancel(ctx), branch); unparkErr != nil {
+			err = fmt.Errorf("%w; %s is still marked parked: %s", err, branch, gitx.Message(unparkErr))
+		}
 	}
 	return freed, err
 }
@@ -408,13 +411,22 @@ func detachWorktree(ctx context.Context, worktree, branch, target string, force 
 
 // detachFailure says why the checkout detaching branch failed, leaving HEAD
 // on branch. A checkout that ctx cut short can have left the worktree's files
-// partly at target, so the failure says so and how to put them back.
+// partly at target; unless the worktree is clean, the failure says so and how
+// to put them back.
 func detachFailure(ctx context.Context, freed Freed, branch, target string, err error) error {
-	if ctx.Err() != nil {
+	cutShort := ctx.Err() != nil
+	if cutShort && !worktreeClean(context.WithoutCancel(ctx), freed.Worktree) {
 		return fmt.Errorf("detach %s was cancelled partway: %s still holds it, though its files may be partly at %s (git checkout --force %s puts them back)",
 			branch, baseName(freed.Worktree), target, branch)
 	}
 	return fmt.Errorf("detach %s: %s", branch, gitx.Message(err))
+}
+
+// worktreeClean reports whether git status reads worktree as holding nothing
+// uncommitted.
+func worktreeClean(ctx context.Context, worktree string) bool {
+	status := StatusOf(ctx, worktree)
+	return status.Err == "" && !status.Dirty
 }
 
 // headLeft reports whether worktree's HEAD no longer holds branch: it is
@@ -432,12 +444,15 @@ func headLeft(ctx context.Context, worktree, branch string) bool {
 const symbolicRefNotSymbolic = 1
 
 // unfree checks branch out again in the worktree free took it from, and puts
-// back any stash free made, after a later step of an action failed. It
-// returns failure, adding whatever could not be put back.
+// back any stash free made, after a later step of an action failed. It runs
+// to the end even once ctx is done, since the step that failed may have been
+// cancelled, and an undo cut short would leave the branch out of its
+// worktree. It returns failure, adding whatever could not be put back.
 func (r *Repo) unfree(ctx context.Context, branch string, freed Freed, failure error) (Freed, error) {
 	if freed.Worktree == "" {
 		return Freed{}, failure
 	}
+	ctx = context.WithoutCancel(ctx)
 	if _, err := gitx.Run(ctx, freed.Worktree, "checkout", branch); err != nil {
 		failure = fmt.Errorf("%w; dv could not check it out again: %s", failure, gitx.Message(err))
 		if freed.Stash != "" {
@@ -452,17 +467,14 @@ func (r *Repo) unfree(ctx context.Context, branch string, freed Freed, failure e
 }
 
 // restoreAfter puts back the stash freed made, if any, after failure undid
-// the rest of an action. It returns failure, adding where the changes are if
-// they could not be put back. Once ctx is done it runs no more git, so the
-// changes stay in the stash.
+// the rest of an action. Like the rest of an undo, it runs to the end even
+// once ctx is done. It returns failure, adding where the changes are if they
+// could not be put back.
 func restoreAfter(ctx context.Context, freed Freed, failure error) (Freed, error) {
 	if freed.Stash == "" {
 		return Freed{}, failure
 	}
-	if ctx.Err() != nil {
-		return freed, fmt.Errorf("%w; its changes are in the stash as %s", failure, freed.Stash)
-	}
-	if err := restoreStash(ctx, freed.Worktree, freed.Stash); err != nil {
+	if err := restoreStash(context.WithoutCancel(ctx), freed.Worktree, freed.Stash); err != nil {
 		return freed, fmt.Errorf("%w; %w", failure, err)
 	}
 	return Freed{}, failure

@@ -20,8 +20,8 @@ import (
 //
 // git can store the entry and clean the worktree, then fail on a later step,
 // so a failed push is not taken to mean nothing happened: an entry it stored
-// is put back into the worktree. On error the commit is returned only when
-// the changes stay in the stash.
+// is put back into the worktree, even once ctx is done. On error the commit
+// is returned only when the changes stay in the stash.
 func stashChanges(ctx context.Context, worktree, message string) (string, error) {
 	token, err := stashToken()
 	if err != nil {
@@ -45,7 +45,7 @@ func stashChanges(ctx context.Context, worktree, message string) (string, error)
 		return "", fmt.Errorf("stashed them as %q, but could not read the stash list: %w", message, listErr)
 	case found && !pushed:
 		failure := errors.New(gitx.Message(pushErr))
-		if err := restoreStash(ctx, worktree, commit); err != nil {
+		if err := restoreStash(context.WithoutCancel(ctx), worktree, commit); err != nil {
 			return commit, fmt.Errorf("%w; %w", failure, err)
 		}
 		return "", failure
@@ -103,8 +103,13 @@ func stashEntries(ctx context.Context, dir string) ([]stashEntry, error) {
 
 // restoreStash puts the changes stashed at commit back into worktree, staged
 // changes and untracked files included, and drops the entry from the stash
-// list. Its error says where the changes are.
+// list. It puts them back only into a clean worktree: git applies them over
+// changes in other files, such as those a checkout cancelled partway left at
+// the base ref, and the two would mix. Its error says where the changes are.
 func restoreStash(ctx context.Context, worktree, commit string) error {
+	if !worktreeClean(ctx, worktree) {
+		return fmt.Errorf("the worktree holds other changes, so dv left its changes in the stash as %s", commit)
+	}
 	if _, err := gitx.Run(ctx, worktree, "stash", "apply", "--index", commit); err != nil {
 		return fmt.Errorf("dv could not put its changes back (%s), so they are in the stash as %s", gitx.Message(err), commit)
 	}
