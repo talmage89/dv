@@ -15,48 +15,24 @@ import (
 	"github.com/talmage89/dv/internal/testrepo"
 )
 
-// fixture is a throwaway repository laid out like a real dv setup:
+// fixture is a throwaway repository laid out like a real dv setup and
+// registered as the context "app":
 //
 //	<tmp>/origin.git     bare remote
 //	<tmp>/root/app       main worktree
 //	<tmp>/root/dev-1..n  pool slots, detached at origin/main
 type fixture struct {
-	t    *testing.T
-	dir  string
-	root string
-	main string
-	repo *Repo
-}
-
-// isolateGit points git at an empty global config so the developer's own
-// settings (commit signing, hooks, aliases) cannot leak into tests.
-func isolateGit(t *testing.T) string {
-	t.Helper()
-	// Resolve symlinks (macOS temp dirs live under /var -> /private/var) so
-	// paths compare equal to the real paths git reports.
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	global := filepath.Join(dir, "gitconfig")
-	if err := os.WriteFile(global, []byte("[user]\n\tname = dv test\n\temail = dv@example.com\n[init]\n\tdefaultBranch = main\n[advice]\n\tdetachedHead = false\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("GIT_CONFIG_GLOBAL", global)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("HOME", dir)
-	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(dir, "claude"))
-	t.Setenv("XDG_CACHE_HOME", filepath.Join(dir, "cache"))
-	testrepo.FakeClaude(t, dir)
-	for _, k := range []string{"DEV_REPO", "DEV_ROOT", "DEV_USER"} {
-		t.Setenv(k, "")
-	}
-	return dir
+	t       *testing.T
+	dir     string
+	root    string
+	main    string
+	context config.Context
+	repo    *Repo
 }
 
 func newFixture(t *testing.T, slots int) *fixture {
 	t.Helper()
-	dir := isolateGit(t)
+	dir := testrepo.Isolate(t)
 	f := &fixture{t: t, dir: dir, root: filepath.Join(dir, "root")}
 	f.main = filepath.Join(f.root, "app")
 	origin := filepath.Join(dir, "origin.git")
@@ -70,20 +46,18 @@ func newFixture(t *testing.T, slots int) *fixture {
 	for i := 1; i <= slots; i++ {
 		f.git(f.main, "worktree", "add", "-q", "--detach", filepath.Join(f.root, "dev-"+itoa(i)), "origin/main")
 	}
-	t.Setenv("DEV_REPO", f.main)
-	t.Setenv("DEV_ROOT", f.root)
-	t.Setenv("DEV_USER", "me")
+	registered, err := config.Register(context.Background(), config.Registration{Name: "app", Main: f.main, Root: f.root, Prefix: "dev-"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.context = registered
 	f.reopen()
 	return f
 }
 
 func (f *fixture) reopen() {
 	f.t.Helper()
-	cfg, err := config.Load(context.Background())
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	repo, err := Open(context.Background(), cfg)
+	repo, err := Open(context.Background(), f.context)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -402,7 +376,7 @@ func TestPlanScale(t *testing.T) {
 
 func TestSyncEnv(t *testing.T) {
 	f := newFixture(t, 2)
-	if err := config.Set(context.Background(), config.KeyEnvLine, "DATABASE_URL=postgres://localhost/app-{name}"); err != nil {
+	if err := config.Set(context.Background(), f.context.File(), config.KeyEnvLine, "DATABASE_URL=postgres://localhost/app-{name}"); err != nil {
 		t.Fatal(err)
 	}
 	f.reopen()

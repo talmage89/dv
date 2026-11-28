@@ -1,0 +1,127 @@
+package config
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+
+	"github.com/talmage89/dv/internal/gitx"
+)
+
+// section is the git config section every setting lives under, in the shared
+// file and in each context's file alike, so overriding a shared setting is
+// the same line in the context's file.
+const section = "dv"
+
+// Dir is dv's settings directory: $XDG_CONFIG_HOME/dv, else ~/.config/dv, on
+// every OS. Everything dv keeps between runs lives in it:
+//
+//	config                        settings for all contexts
+//	contexts/<name>/config        one context's settings, overriding shared ones
+//	contexts/<name>/env           its env suffix
+//	contexts/<name>/actions.log   its action log
+//	contexts/<name>/exec-history  its exec history
+//	recent                        when each context was last opened
+func Dir() (string, error) {
+	if xdg := os.Getenv("XDG_CONFIG_HOME"); filepath.IsAbs(xdg) {
+		return filepath.Join(xdg, "dv"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("find the settings directory: %w", err)
+	}
+	return filepath.Join(home, ".config", "dv"), nil
+}
+
+// settingsPath joins rel onto the settings directory.
+func settingsPath(rel ...string) (string, error) {
+	dir, err := Dir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(append([]string{dir}, rel...)...), nil
+}
+
+// readFile returns the values of every setting in the settings file at path,
+// keyed by lowercased name because git lowercases names when it lists them. A
+// setting written on several lines has several values, in file order. A
+// missing file holds no settings.
+func readFile(ctx context.Context, path string) (map[string][]string, error) {
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		return map[string][]string{}, nil
+	}
+	out, err := gitx.RunRaw(ctx, "", "config", "--file", path, "--null", "--list")
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %s", path, gitx.Message(err))
+	}
+	values := map[string][]string{}
+	for _, entry := range bytes.Split(out, []byte{0}) {
+		name, value, _ := strings.Cut(string(entry), "\n")
+		if name, ok := strings.CutPrefix(name, section+"."); ok {
+			values[name] = append(values[name], value)
+		}
+	}
+	return values, nil
+}
+
+// writeValues replaces key's values in the settings file at path, creating
+// the file and its directory as needed. Git locks the file for each write, so
+// a concurrent write fails rather than corrupting it.
+func writeValues(ctx context.Context, path string, key Key, values []string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	name := section + "." + string(key)
+	if _, err := gitx.Run(ctx, "", "config", "--file", path, "--replace-all", name, values[0]); err != nil {
+		return fmt.Errorf("write %s: %s", path, gitx.Message(err))
+	}
+	for _, value := range values[1:] {
+		if _, err := gitx.Run(ctx, "", "config", "--file", path, "--add", name, value); err != nil {
+			return fmt.Errorf("write %s: %s", path, gitx.Message(err))
+		}
+	}
+	return nil
+}
+
+// removeKey deletes every value of key from the settings file at path.
+// Removing a key that is not there is not an error.
+func removeKey(ctx context.Context, path string, key Key) error {
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	_, err := gitx.Run(ctx, "", "config", "--file", path, "--unset-all", section+"."+string(key))
+	const keyNotSet = 5
+	if err != nil && gitx.ExitCode(err) != keyNotSet {
+		return fmt.Errorf("write %s: %s", path, gitx.Message(err))
+	}
+	return nil
+}
+
+// lockSettings takes dv's lock on the settings directory and returns its
+// release. Registering, forgetting and recording when a context was opened
+// hold it, so two dv processes never interleave those changes. The operating
+// system drops the lock if the process dies holding it.
+func lockSettings() (func(), error) {
+	path, err := settingsPath(".lock")
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, err
+	}
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX); err != nil {
+		file.Close()
+		return nil, fmt.Errorf("lock %s: %w", path, err)
+	}
+	return func() { file.Close() }, nil
+}

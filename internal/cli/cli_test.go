@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/talmage89/dv/internal/config"
 	"github.com/talmage89/dv/internal/testrepo"
 )
 
@@ -131,5 +132,80 @@ func TestReorderFlags(t *testing.T) {
 	want := []string{"--base", "origin/dev", "me/x"}
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Fatalf("reorder = %q", got)
+	}
+}
+
+func captureStderr(t *testing.T, fn func()) string {
+	t.Helper()
+	rd, wr, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stderr
+	os.Stderr = wr
+	fn()
+	os.Stderr = old
+	wr.Close()
+	data, _ := io.ReadAll(rd)
+	return string(data)
+}
+
+func TestOutsideAContextTheCommandLineNamesTheContexts(t *testing.T) {
+	r := testrepo.New(t, 1)
+	t.Chdir(r.Dir)
+	var code int
+	out := captureStderr(t, func() { code = Main(context.Background(), []string{"ls"}, "test") })
+	if code != 1 || !strings.Contains(out, "not in a context") || !strings.Contains(out, "one of: app") {
+		t.Fatalf("exit %d, stderr %q", code, out)
+	}
+
+	other := testrepo.Build(t, filepath.Join(r.Dir, "other"), testrepo.Beside, 0)
+	t.Chdir(other.Main)
+	out = captureStderr(t, func() { code = Main(context.Background(), []string{"main"}, "test") })
+	if code != 1 || !strings.Contains(out, other.Main+" is a clone dv does not manage yet") {
+		t.Fatalf("in an unregistered clone: exit %d, stderr %q", code, out)
+	}
+
+	// DEV_REPO picks a context from anywhere.
+	t.Setenv("DEV_REPO", "app")
+	f := cdFile(t)
+	silence(t)
+	if code := Main(context.Background(), []string{"main"}, "test"); code != 0 || readCD(t, f) != r.Main {
+		t.Fatalf("with DEV_REPO: exit %d, cd %q", code, readCD(t, f))
+	}
+}
+
+func TestConfigWritesEachKeyInItsScope(t *testing.T) {
+	r := testrepo.New(t, 1)
+	silence(t)
+	ctx := context.Background()
+	for _, args := range [][]string{{"config", "palette", "ember"}, {"config", "prefix", "wt-"}} {
+		if code := Main(ctx, args, "test"); code != 0 {
+			t.Fatalf("dv %s: exit %d", strings.Join(args, " "), code)
+		}
+	}
+	shared, err := config.SharedFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharedText, _ := os.ReadFile(shared.Path)
+	ownText, _ := os.ReadFile(r.Context.File().Path)
+	if !strings.Contains(string(sharedText), "palette = ember") || strings.Contains(string(sharedText), "prefix") {
+		t.Errorf("shared file:\n%s", sharedText)
+	}
+	if !strings.Contains(string(ownText), "prefix = wt-") || strings.Contains(string(ownText), "palette") {
+		t.Errorf("context file:\n%s", ownText)
+	}
+
+	// Outside a context only shared settings can be read or written.
+	t.Chdir(r.Dir)
+	if code := Main(ctx, []string{"config", "palette", "orchid"}, "test"); code != 0 {
+		t.Errorf("writing a shared setting outside a context: exit %d", code)
+	}
+	if code := Main(ctx, []string{"config", "prefix", "x-"}, "test"); code != 1 {
+		t.Errorf("writing a per-context setting outside a context: exit %d", code)
+	}
+	if code := Main(ctx, []string{"config", "prefix", "--unset"}, "test"); code != 1 {
+		t.Errorf("unsetting a per-context setting outside a context: exit %d", code)
 	}
 }

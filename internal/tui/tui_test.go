@@ -18,15 +18,19 @@ import (
 func newTestApp(t testing.TB) *App {
 	t.Helper()
 	ctx := context.Background()
-	cfg, err := config.Load(ctx)
+	location, _, err := config.Resolve(ctx, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	repo, err := pool.Open(ctx, cfg)
+	in, ok := location.(config.InContext)
+	if !ok {
+		t.Fatalf("the test repository resolves to %#v, not a context", location)
+	}
+	repo, err := pool.Open(ctx, in.Context)
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := newApp(ctx, cfg, repo, Options{Version: "test", CanCD: true})
+	a, err := newApp(ctx, repo.Config, repo, Options{Version: "test", CanCD: true})
 	if err != nil {
 		t.Fatal(err)
 	}
