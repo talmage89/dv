@@ -135,13 +135,13 @@ func TestContextSettingsNeverComeFromTheSharedFile(t *testing.T) {
 		t.Fatal("wrote a per-context setting to the shared file")
 	}
 	// A hand-edited shared file can still hold one; it must not apply.
+	app := unregisteredContext(t, "app")
 	if err := writeValues(ctx, sharedFile(t).Path, KeyRoot, []string{"/shared/pool"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := writeValues(ctx, sharedFile(t).Path, KeySyncEnv, []string{"true"}); err != nil {
 		t.Fatal(err)
 	}
-	app := unregisteredContext(t, "app")
 	if err := Set(ctx, app.File(), KeyMain, t.TempDir()); err == nil {
 		t.Fatal("accepted a main clone that is not a git worktree")
 	}

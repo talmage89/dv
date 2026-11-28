@@ -78,12 +78,9 @@ func readFile(ctx context.Context, path string) (map[string][]string, error) {
 }
 
 // writeValues replaces key's values in the settings file at path, creating
-// the file and its directory as needed. Git locks the file for each write, so
-// a concurrent write fails rather than corrupting it.
+// the file as needed but never its directory. Git locks the file for each
+// write, so a concurrent write fails rather than corrupting it.
 func writeValues(ctx context.Context, path string, key Key, values []string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
 	name := section + "." + string(key)
 	if _, err := gitx.Run(ctx, configCommandDir, "config", "--file", path, "--replace-all", name, values[0]); err != nil {
 		return fmt.Errorf("write %s: %s", path, gitx.Message(err))

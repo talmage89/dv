@@ -11,7 +11,9 @@ package config
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -261,7 +263,24 @@ func Set(ctx context.Context, file File, key Key, value string) error {
 	if err != nil {
 		return err
 	}
+	if err := file.ready(key); err != nil {
+		return err
+	}
 	return writeValues(ctx, file.Path, key, values)
+}
+
+// ready makes sure a write of key can go into the file. The shared file's
+// directory is created as needed. A context's directory is not, so a context
+// forgotten while a screen still held it stays forgotten.
+func (f File) ready(key Key) error {
+	dir := filepath.Dir(f.Path)
+	if !f.ownedByContext {
+		return os.MkdirAll(dir, 0o755)
+	}
+	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%s is no longer a context, so dv did not save %s; set it up again to keep settings for it", filepath.Base(dir), key)
+	}
+	return nil
 }
 
 // Unset removes key from file, so the next file in its precedence decides.

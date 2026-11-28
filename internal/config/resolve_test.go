@@ -320,6 +320,17 @@ func TestForgetLeavesTheRepositoryAlone(t *testing.T) {
 	if _, found, _ := config.Lookup("app"); found {
 		t.Fatal("writing the env suffix registered the context again")
 	}
+	// Saving its own setting or an override of a shared one, as the config
+	// screen does, cannot either.
+	for key, value := range map[config.Key]string{config.KeySyncEnv: "true", config.KeyPalette: "ember"} {
+		err := config.Set(context.Background(), r.Context.File(), key, value)
+		if err == nil || !strings.Contains(err.Error(), "app is no longer a context") {
+			t.Fatalf("saving %s in a forgotten context: %v", key, err)
+		}
+	}
+	if _, found, _ := config.Lookup("app"); found {
+		t.Fatal("saving a setting registered the context again")
+	}
 }
 
 // Each goroutine opens the lock file itself, so they contend for the lock as
