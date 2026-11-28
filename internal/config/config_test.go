@@ -397,3 +397,56 @@ func TestSettingsWorkFromADeletedWorkingDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A run killed while it held the settings lock leaves its staging behind.
+// The next run to take the lock clears it, and no run clears staging while
+// another holds the lock and may still be using it.
+func TestTakingTheSettingsLockClearsAbandonedStaging(t *testing.T) {
+	isolate(t)
+	settings, _ := Dir()
+	contexts, _ := contextsDir()
+	stage := func(path string) string {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("[dv]\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	abandoned := []string{
+		filepath.Dir(stage(filepath.Join(contexts, ".new-123", "config"))),
+		filepath.Dir(stage(filepath.Join(contexts, ".forget-app", "config"))),
+		stage(filepath.Join(settings, "config.new")),
+	}
+	kept := filepath.Dir(stage(filepath.Join(contexts, "app", "config")))
+	app := unregisteredContext(t, "app")
+	if err := app.MarkOpened(); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range abandoned {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("the abandoned %s remains: %v", path, err)
+		}
+	}
+	if _, err := os.Stat(kept); err != nil {
+		t.Fatalf("clearing staging removed a context: %v", err)
+	}
+
+	unlock, err := lockSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	inUse := filepath.Dir(stage(filepath.Join(contexts, ".new-456", "config")))
+	waiting := make(chan error)
+	go func() { waiting <- app.MarkOpened() }()
+	time.Sleep(200 * time.Millisecond)
+	if _, err := os.Stat(inUse); err != nil {
+		t.Fatalf("staging was cleared while another run held the lock: %v", err)
+	}
+	unlock()
+	if err := <-waiting; err != nil {
+		t.Fatal(err)
+	}
+}

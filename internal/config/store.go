@@ -207,7 +207,9 @@ func removeAbandoned(target string) {
 // lockSettings takes dv's lock on the settings directory and returns its
 // release. Registering, forgetting and recording when a context was opened
 // hold it, so two dv processes never interleave those changes. The operating
-// system drops the lock if the process dies holding it.
+// system drops the lock if the process dies holding it. Only a holder stages
+// a context's directory or the shared file, so taking the lock also clears
+// what a run killed while holding it left staged.
 func lockSettings() (func(), error) {
 	path, err := settingsPath(".lock")
 	if err != nil {
@@ -224,5 +226,36 @@ func lockSettings() (func(), error) {
 		file.Close()
 		return nil, fmt.Errorf("lock %s: %w", path, err)
 	}
+	clearStaging()
 	return func() { file.Close() }, nil
+}
+
+// clearStaging removes what runs killed while holding the settings lock left
+// staged: contexts being registered or forgotten, and settings files not yet
+// renamed into place. Its caller holds the lock, so no live run is using any
+// of it. What it cannot remove waits for the next run.
+func clearStaging() {
+	if dir, err := Dir(); err == nil {
+		removeEach(dir, func(name string) bool {
+			return strings.HasSuffix(name, stagedSuffix)
+		})
+	}
+	if dir, err := contextsDir(); err == nil {
+		removeEach(dir, func(name string) bool {
+			return strings.HasPrefix(name, registeringPrefix) || strings.HasPrefix(name, forgettingPrefix)
+		})
+	}
+}
+
+// removeEach removes every entry of dir whose name staged picks.
+func removeEach(dir string, staged func(name string) bool) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if staged(entry.Name()) {
+			os.RemoveAll(filepath.Join(dir, entry.Name()))
+		}
+	}
 }

@@ -344,6 +344,14 @@ func (c Context) Registration(ctx context.Context) (Registration, error) {
 	}, nil
 }
 
+// A context's directory sits under one of these names, among the contexts,
+// while it is being registered or forgotten. No context's name starts with a
+// dot, so none is mistaken for a context.
+const (
+	registeringPrefix = ".new-"
+	forgettingPrefix  = ".forget-"
+)
+
 // create writes a new context's directory under a temporary name with fill,
 // then renames it into place, so no reader sees the context half written.
 // The caller holds the settings lock and has checked that the name is
@@ -356,7 +364,7 @@ func create(name string, fill func(staged Context) error) (Context, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return Context{}, err
 	}
-	staging, err := os.MkdirTemp(dir, ".new-*")
+	staging, err := os.MkdirTemp(dir, registeringPrefix+"*")
 	if err != nil {
 		return Context{}, err
 	}
@@ -524,7 +532,7 @@ func (c Context) Forget() error {
 	defer unlock()
 	// Moving the directory aside first makes the context vanish at once, even
 	// if deleting its files is slow or fails partway.
-	doomed := filepath.Join(filepath.Dir(c.dir), ".forget-"+c.name)
+	doomed := filepath.Join(filepath.Dir(c.dir), forgettingPrefix+c.name)
 	if err := os.RemoveAll(doomed); err != nil {
 		return err
 	}
