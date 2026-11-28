@@ -2,18 +2,21 @@ package gitx
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
 
-// A cancelled checkout is interrupted while its hook runs. git must get the
-// chance to remove its lock, or every later change of HEAD in the worktree
-// fails until someone deletes it, and the hook, still running and holding
-// git's output open, must not hold up the return.
-func TestCancelledGitRemovesItsLocksAndReturnsPromptly(t *testing.T) {
+// heldCheckout makes a repository with two commits whose
+// reference-transaction hook, once a checkout has written its files, creates
+// started and then holds the checkout for ten seconds, holding git's output
+// open as well.
+func heldCheckout(t *testing.T) (repo, started string) {
+	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -25,7 +28,7 @@ func TestCancelledGitRemovesItsLocksAndReturnsPromptly(t *testing.T) {
 	t.Setenv("GIT_CONFIG_GLOBAL", global)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("HOME", dir)
-	repo := filepath.Join(dir, "app")
+	repo = filepath.Join(dir, "app")
 	for _, args := range [][]string{
 		{"init", "-q", repo},
 		{"-C", repo, "commit", "-q", "--allow-empty", "-m", "first"},
@@ -35,24 +38,39 @@ func TestCancelledGitRemovesItsLocksAndReturnsPromptly(t *testing.T) {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
 	}
-	started := filepath.Join(dir, "hook-started")
+	started = filepath.Join(dir, "hook-started")
 	hook := filepath.Join(repo, ".git", "hooks", "reference-transaction")
 	if err := os.WriteFile(hook, []byte("#!/bin/sh\n[ \"$1\" = prepared ] || exit 0\ntouch '"+started+"'\nsleep 10\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	return repo, started
+}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+// endOnceCreated calls end once started exists.
+func endOnceCreated(t *testing.T, started string, end context.CancelFunc) {
+	t.Helper()
+	t.Cleanup(end)
 	go func() {
-		defer cancel()
+		defer end()
 		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 			if _, err := os.Stat(started); err == nil {
 				return
 			}
 		}
 	}()
+}
+
+// A cancelled checkout is signalled while its hook runs. git must get the
+// chance to remove its lock, or every later change of HEAD in the worktree
+// fails until someone deletes it, and the hook, still running and holding
+// git's output open, must not hold up the return.
+func TestCancelledGitRemovesItsLocksAndReturnsPromptly(t *testing.T) {
+	repo, started := heldCheckout(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	endOnceCreated(t, started, cancel)
+
 	began := time.Now()
-	_, err = Run(ctx, repo, "checkout", "-q", "--detach", "HEAD^")
+	_, err := Run(ctx, repo, "checkout", "-q", "--detach", "HEAD^")
 	waited := time.Since(began)
 
 	if err == nil {
@@ -63,5 +81,40 @@ func TestCancelledGitRemovesItsLocksAndReturnsPromptly(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(repo, ".git", "HEAD.lock")); err == nil {
 		t.Fatal("the interrupted checkout left HEAD.lock behind")
+	}
+}
+
+// A git that inherited SIGINT as ignored, as a background job of a
+// non-interactive shell does, removes its locks on SIGINT but goes on
+// running. Cancelling must still end it, not leave it to be killed.
+func TestCancelledGitEndsWhenItInheritedAnIgnoredInterrupt(t *testing.T) {
+	repo, started := heldCheckout(t)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(filepath.Dir(repo), "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ignoringInterrupts := "#!/bin/sh\ntrap '' INT\nexec '" + realGit + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(ignoringInterrupts), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ctx, cancel := context.WithCancel(context.Background())
+	endOnceCreated(t, started, cancel)
+
+	_, err = Run(ctx, repo, "checkout", "-q", "--detach", "HEAD^")
+
+	var exited *exec.ExitError
+	if !errors.As(err, &exited) {
+		t.Fatalf("err = %v, want git's exit", err)
+	}
+	if status, ok := exited.Sys().(syscall.WaitStatus); ok && status.Signaled() && status.Signal() == syscall.SIGKILL {
+		t.Fatal("git outlived the signal that cancelled it and was killed")
+	}
+	if _, err := os.Stat(filepath.Join(repo, ".git", "HEAD.lock")); err == nil {
+		t.Fatal("the cancelled checkout left HEAD.lock behind")
 	}
 }

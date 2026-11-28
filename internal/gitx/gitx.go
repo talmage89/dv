@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -82,14 +83,16 @@ func RunRaw(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	return RunInput(ctx, dir, nil, args...)
 }
 
-// RunInput executes git with the given stdin. When ctx ends, git is
-// interrupted rather than killed, so it removes its lock files on the way
-// out, and it is killed only if it is still running after cancelGrace.
+// RunInput executes git with the given stdin. When ctx ends, git is sent
+// SIGTERM rather than killed, so it removes its lock files on the way out,
+// and it is killed only if it is still running after cancelGrace. SIGTERM
+// rather than SIGINT, because a git that inherited SIGINT as ignored removes
+// its locks on SIGINT and then goes on running.
 func RunInput(ctx context.Context, dir string, stdin []byte, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	cmd.Env = baseEnv()
-	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = cancelGrace
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
@@ -105,7 +108,7 @@ func RunInput(ctx context.Context, dir string, stdin []byte, args ...string) ([]
 	return stdout.Bytes(), nil
 }
 
-// cancelGrace is how long git has to exit once interrupted, and how long dv
+// cancelGrace is how long git has to exit once signalled, and how long dv
 // waits for the output of a child that outlives git, such as ssh still
 // connecting when a fetch is cancelled or a hook's background job.
 const cancelGrace = 2 * time.Second
