@@ -31,6 +31,7 @@ func (s Slot) Detached() bool { return s.Branch == "" }
 // Branch is a local branch with the metadata the UI shows.
 type Branch struct {
 	Name       string
+	Commit     string // the commit the branch points at
 	Upstream   string
 	Gone       bool // upstream configured but deleted on the remote
 	Ahead      int  // commits ahead of upstream
@@ -206,6 +207,7 @@ func sortByActivity(bs []*Branch) {
 
 var branchFormat = strings.Join([]string{
 	"%(refname:short)",
+	"%(objectname)",
 	"%(upstream:short)",
 	"%(upstream:track,nobracket)",
 	"%(committerdate:unix)",
@@ -215,12 +217,12 @@ var branchFormat = strings.Join([]string{
 func parseBranches(snap *Snapshot, out string) {
 	for _, line := range strings.Split(out, "\n") {
 		f := strings.Split(line, "\x00")
-		if len(f) < 5 {
+		if len(f) < 6 {
 			continue
 		}
-		b := &Branch{Name: f[0], Upstream: f[1], Subject: f[4]}
-		parseTrack(b, f[2])
-		if ts, err := strconv.ParseInt(f[3], 10, 64); err == nil {
+		b := &Branch{Name: f[0], Commit: f[1], Upstream: f[2], Subject: f[5]}
+		parseTrack(b, f[3])
+		if ts, err := strconv.ParseInt(f[4], 10, 64); err == nil {
 			b.CommitTime = time.Unix(ts, 0)
 		}
 		snap.Branches[b.Name] = b

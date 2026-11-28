@@ -518,7 +518,11 @@ func (s *session) sweep(r *pool.Repo, args []string) int {
 			fmt.Printf("skip     %s (uncommitted changes; --force discards them)\n", c.Branch)
 			continue
 		}
-		if err := r.Sweep(s.ctx, c, force && c.Status.Dirty); err != nil {
+		changes := pool.RefuseChanges
+		if force && c.Status.Dirty {
+			changes = pool.DiscardChanges
+		}
+		if _, err := r.Sweep(s.ctx, c, changes); err != nil {
 			fmt.Fprintf(os.Stderr, "failed   %s: %v\n", c.Branch, err)
 			code = 1
 			continue
@@ -539,7 +543,7 @@ func (s *session) park(r *pool.Repo, sub string, args []string) int {
 	}
 	var err error
 	if sub == "park" {
-		err = r.Park(s.ctx, args[0])
+		_, err = r.Park(s.ctx, args[0], pool.RefuseChanges)
 	} else {
 		err = r.Unpark(s.ctx, args[0])
 	}

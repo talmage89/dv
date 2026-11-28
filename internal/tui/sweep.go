@@ -183,8 +183,13 @@ func (s *sweepScreen) next(a *App, i int) tea.Cmd {
 	for ; i < len(s.items); i++ {
 		if s.items[i].selected && s.items[i].result == "" {
 			it, repo, ctx, idx := s.items[i], a.repo, a.ctx, i
+			changes := pool.RefuseChanges
+			if it.c.Status.Dirty {
+				changes = pool.DiscardChanges // the user confirmed this in start
+			}
 			return func() tea.Msg {
-				return sweptMsg{i: idx, err: repo.Sweep(ctx, it.c, it.c.Status.Dirty)}
+				_, err := repo.Sweep(ctx, it.c, changes)
+				return sweptMsg{i: idx, err: err}
 			}
 		}
 	}

@@ -1,0 +1,425 @@
+package pool
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// changedFixture is a fixture whose dev-1 holds me/work, one commit ahead of
+// origin/main, with every kind of uncommitted change: an edited tracked file,
+// a staged new file and an untracked file, plus an ignored file.
+func changedFixture(t *testing.T, slots int) *fixture {
+	t.Helper()
+	f := newFixture(t, slots)
+	f.git(f.slot(1), "checkout", "-q", "-b", "me/work", "origin/main")
+	f.write(f.slot(1), "work.txt", "committed\n")
+	f.git(f.slot(1), "add", "work.txt")
+	f.git(f.slot(1), "commit", "-qm", "work")
+	f.makeChanges(f.slot(1))
+	return f
+}
+
+func (f *fixture) makeChanges(worktree string) {
+	f.t.Helper()
+	f.write(worktree, "README.md", "edited\n")
+	f.write(worktree, "staged.txt", "staged\n")
+	f.git(worktree, "add", "staged.txt")
+	f.write(worktree, "untracked.txt", "untracked\n")
+	f.write(worktree, ".env", "ignored\n")
+}
+
+// assertChanges fails unless worktree holds me/work with exactly the changes
+// makeChanges left, staged state included.
+func (f *fixture) assertChanges(worktree string) {
+	f.t.Helper()
+	if head := f.git(worktree, "symbolic-ref", "--short", "HEAD"); head != "me/work" {
+		f.t.Fatalf("%s is on %q, want me/work", filepath.Base(worktree), head)
+	}
+	want := "M README.md\nA  staged.txt\n?? untracked.txt"
+	if got := f.git(worktree, "status", "--porcelain"); got != want {
+		f.t.Fatalf("status of %s =\n%s\nwant\n%s", filepath.Base(worktree), got, want)
+	}
+	if got, _ := os.ReadFile(filepath.Join(worktree, "README.md")); string(got) != "edited\n" {
+		f.t.Fatalf("README.md = %q, want the edit", got)
+	}
+}
+
+// assertDetachedAtBase fails unless worktree is detached at origin/main with
+// nothing uncommitted.
+func (f *fixture) assertDetachedAtBase(worktree string) {
+	f.t.Helper()
+	if out, err := exec.Command("git", "-C", worktree, "symbolic-ref", "-q", "HEAD").CombinedOutput(); err == nil {
+		f.t.Fatalf("%s still holds %s", filepath.Base(worktree), out)
+	}
+	if head, base := f.git(worktree, "rev-parse", "HEAD"), f.git(f.main, "rev-parse", "origin/main"); head != base {
+		f.t.Fatalf("%s is at %s, want origin/main at %s", filepath.Base(worktree), head, base)
+	}
+	if status := f.git(worktree, "status", "--porcelain"); status != "" {
+		f.t.Fatalf("%s is not clean:\n%s", filepath.Base(worktree), status)
+	}
+}
+
+func (f *fixture) stashList() string {
+	f.t.Helper()
+	return f.git(f.main, "stash", "list", "--format=%H %gs")
+}
+
+// breakBase points the repo's base ref at a commit whose tree is missing, so
+// any checkout of it fails before git touches the worktree.
+func (f *fixture) breakBase() {
+	f.t.Helper()
+	cmd := exec.Command("git", "hash-object", "-t", "commit", "-w", "--literally", "--stdin")
+	cmd.Dir = f.main
+	cmd.Stdin = strings.NewReader("tree 1234567890abcdef1234567890abcdef12345678\nauthor a <a@example.com> 0 +0000\ncommitter a <a@example.com> 0 +0000\n\nbroken\n")
+	out, err := cmd.Output()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.git(f.main, "update-ref", "refs/dv-test/broken", strings.TrimSpace(string(out)))
+	f.repo.Base = "refs/dv-test/broken"
+}
+
+func TestDetachRefusesChangesUnlessAsked(t *testing.T) {
+	f := changedFixture(t, 1)
+	_, err := f.repo.Detach(context.Background(), "me/work", RefuseChanges)
+	if !errors.Is(err, ErrDirty) {
+		t.Fatalf("err = %v, want ErrDirty", err)
+	}
+	f.assertChanges(f.slot(1))
+}
+
+func TestDetachDiscardingFreesTheWorktreeAtBase(t *testing.T) {
+	f := changedFixture(t, 1)
+	tip := f.git(f.main, "rev-parse", "me/work")
+	freed, err := f.repo.Detach(context.Background(), "me/work", DiscardChanges)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.assertDetachedAtBase(f.slot(1))
+	if _, err := os.Stat(filepath.Join(f.slot(1), ".env")); err != nil {
+		t.Fatalf("the ignored file went with the changes: %v", err)
+	}
+	want := Freed{Commit: tip, Worktree: f.slot(1), Discarded: 3}
+	if freed != want {
+		t.Fatalf("freed = %+v, want %+v", freed, want)
+	}
+	if f.snap().Branches["me/work"] == nil {
+		t.Fatal("detaching deleted the branch")
+	}
+}
+
+func TestDetachStashingKeepsEveryChangeInTheStash(t *testing.T) {
+	f := changedFixture(t, 1)
+	freed, err := f.repo.Detach(context.Background(), "me/work", StashChanges)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.assertDetachedAtBase(f.slot(1))
+	top := f.git(f.main, "stash", "list", "-1", "--format=%H %gs")
+	if !strings.HasPrefix(top, freed.Stash+" On me/work: dv detach from dev-1 [") {
+		t.Fatalf("stash list top = %q, want the entry for %s with a dv message", top, freed.Stash)
+	}
+	if untracked := f.git(f.main, "show", "--name-only", "--format=", freed.Stash+"^3"); untracked != "untracked.txt" {
+		t.Fatalf("stashed untracked files = %q", untracked)
+	}
+
+	f.git(f.slot(1), "checkout", "-q", "me/work")
+	f.git(f.slot(1), "stash", "apply", "-q", "--index", freed.Stash)
+	f.assertChanges(f.slot(1))
+}
+
+// The stash list is shared by every worktree. A hook pushes another
+// worktree's changes the moment dv's entry lands, so dv's entry is no longer
+// on top when dv looks for it.
+func TestStashFindsItsOwnEntryWhenOthersPushAtOnce(t *testing.T) {
+	f := changedFixture(t, 3)
+	f.write(f.slot(2), "before.txt", "x")
+	f.git(f.slot(2), "stash", "push", "-q", "--include-untracked", "--message", "foreign before")
+	f.write(f.slot(3), "after.txt", "x")
+	hook := filepath.Join(f.git(f.main, "rev-parse", "--path-format=absolute", "--git-common-dir"), "hooks", "reference-transaction")
+	marker := filepath.Join(f.dir, "pushed")
+	f.write(filepath.Dir(hook), filepath.Base(hook), `#!/bin/sh
+[ "$1" = committed ] || exit 0
+grep -q ' refs/stash$' || exit 0
+[ -e '`+marker+`' ] && exit 0
+: > '`+marker+`'
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR
+cd '`+f.slot(3)+`' && git stash push -q --include-untracked --message 'foreign after'
+`)
+	if err := os.Chmod(hook, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	freed, err := f.repo.Detach(context.Background(), "me/work", StashChanges)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subjects := f.git(f.main, "stash", "list", "--format=%gs")
+	if !strings.HasPrefix(subjects, "On (no branch): foreign after\nOn me/work: dv detach from dev-1 [") || !strings.HasSuffix(subjects, "\nOn (no branch): foreign before") {
+		t.Fatalf("stash list =\n%s\nwant the hook's entry on top of dv's", subjects)
+	}
+	if ours := f.git(f.main, "stash", "list", "--format=%H", "--skip=1", "-1"); freed.Stash != ours {
+		t.Fatalf("freed.Stash = %s, want dv's own entry %s", freed.Stash, ours)
+	}
+}
+
+func TestFailedDetachPutsStashedChangesBack(t *testing.T) {
+	f := changedFixture(t, 2)
+	f.write(f.slot(2), "other.txt", "x")
+	f.git(f.slot(2), "stash", "push", "-q", "--include-untracked", "--message", "someone else's")
+	before := f.stashList()
+	f.breakBase()
+
+	freed, err := f.repo.Detach(context.Background(), "me/work", StashChanges)
+	if err == nil {
+		t.Fatal("detached at a base whose tree is missing")
+	}
+	if freed != (Freed{}) {
+		t.Fatalf("freed = %+v after a failure that put everything back", freed)
+	}
+	f.assertChanges(f.slot(1))
+	if after := f.stashList(); after != before {
+		t.Fatalf("stash list =\n%s\nwant it as it was:\n%s", after, before)
+	}
+}
+
+func TestFailedDetachDiscardsNothing(t *testing.T) {
+	f := changedFixture(t, 1)
+	f.breakBase()
+	if _, err := f.repo.Detach(context.Background(), "me/work", DiscardChanges); err == nil {
+		t.Fatal("detached at a base whose tree is missing")
+	}
+	f.assertChanges(f.slot(1))
+}
+
+func TestParkThatFailsLeavesNoMark(t *testing.T) {
+	f := changedFixture(t, 1)
+	if _, err := f.repo.Park(context.Background(), "me/work", RefuseChanges); !errors.Is(err, ErrDirty) {
+		t.Fatalf("err = %v, want ErrDirty", err)
+	}
+	if f.snap().Branches["me/work"].Parked {
+		t.Fatal("a park that failed left the branch marked")
+	}
+	f.assertChanges(f.slot(1))
+}
+
+func TestRemoveStashingReportsWhatBringsItBack(t *testing.T) {
+	f := changedFixture(t, 1)
+	tip := f.git(f.main, "rev-parse", "me/work")
+	freed, err := f.repo.Remove(context.Background(), "me/work", StashChanges)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.snap().Branches["me/work"] != nil {
+		t.Fatal("branch still exists")
+	}
+	f.assertDetachedAtBase(f.slot(1))
+	if freed.Commit != tip || freed.Worktree != f.slot(1) || freed.Stash == "" {
+		t.Fatalf("freed = %+v, want commit %s, dev-1 and a stash", freed, tip)
+	}
+
+	f.git(f.main, "branch", "me/work", freed.Commit)
+	f.git(f.slot(1), "checkout", "-q", "me/work")
+	f.git(f.slot(1), "stash", "apply", "-q", "--index", freed.Stash)
+	f.assertChanges(f.slot(1))
+}
+
+// lockBranchRef creates the lock file another git process holds while it
+// updates the branch's ref.
+func (f *fixture) lockBranchRef(branch string) {
+	f.t.Helper()
+	common := f.git(f.main, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	f.write(filepath.Join(common, "refs", "heads"), branch+".lock", "")
+}
+
+// git stores a stash entry and cleans the worktree before it updates HEAD,
+// so a locked branch ref makes the push fail with the entry already stored.
+func TestStashThatGitStoresThenFailsPutsChangesBack(t *testing.T) {
+	f := changedFixture(t, 1)
+	before := f.stashList()
+	f.lockBranchRef("me/work")
+
+	freed, err := f.repo.Detach(context.Background(), "me/work", StashChanges)
+	if err == nil {
+		t.Fatal("detached despite the failed stash")
+	}
+	if freed != (Freed{}) {
+		t.Fatalf("freed = %+v after a failure that put everything back", freed)
+	}
+	f.assertChanges(f.slot(1))
+	if after := f.stashList(); after != before {
+		t.Fatalf("stash list =\n%s\nwant it as it was:\n%s", after, before)
+	}
+}
+
+func TestFailedRemovePutsTheBranchBack(t *testing.T) {
+	f := changedFixture(t, 1)
+	before := f.stashList()
+	// Another git process takes the branch's ref the moment dev-1 detaches
+	// at the base ref, so deleting the branch fails after the worktree is
+	// free.
+	base := f.git(f.main, "rev-parse", "origin/main")
+	common := f.git(f.main, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	hook := filepath.Join(common, "hooks", "reference-transaction")
+	f.write(filepath.Dir(hook), filepath.Base(hook), `#!/bin/sh
+[ "$1" = committed ] || exit 0
+while read -r old new ref; do
+	if [ "$ref" = HEAD ] && [ "$new" = `+base+` ]; then
+		: > '`+filepath.Join(common, "refs", "heads", "me", "work.lock")+`'
+	fi
+done
+`)
+	if err := os.Chmod(hook, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	freed, err := f.repo.Remove(context.Background(), "me/work", StashChanges)
+	if err == nil || !strings.Contains(err.Error(), "remove me/work") {
+		t.Fatalf("err = %v, want deleting the branch to fail", err)
+	}
+	if freed != (Freed{}) {
+		t.Fatalf("freed = %+v after a failure that put everything back", freed)
+	}
+	f.assertChanges(f.slot(1))
+	if after := f.stashList(); after != before {
+		t.Fatalf("stash list =\n%s\nwant it as it was:\n%s", after, before)
+	}
+}
+
+func TestRemoveRefusesChangesUnlessAsked(t *testing.T) {
+	f := changedFixture(t, 1)
+	if _, err := f.repo.Remove(context.Background(), "me/work", RefuseChanges); !errors.Is(err, ErrDirty) {
+		t.Fatalf("err = %v, want ErrDirty", err)
+	}
+	if f.snap().Branches["me/work"] == nil {
+		t.Fatal("removed the branch anyway")
+	}
+	f.assertChanges(f.slot(1))
+}
+
+func TestDropStashEntryStoresBackAnEntryDroppedInItsPlace(t *testing.T) {
+	f := newFixture(t, 2)
+	ctx := context.Background()
+	f.write(f.slot(1), "ours.txt", "x")
+	f.git(f.slot(1), "stash", "push", "-q", "--include-untracked", "--message", "ours")
+	ours := f.git(f.main, "rev-parse", "refs/stash")
+	f.write(f.slot(2), "theirs.txt", "x")
+	f.git(f.slot(2), "stash", "push", "-q", "--include-untracked", "--message", "theirs")
+	theirs := f.git(f.main, "rev-parse", "refs/stash")
+
+	// Ours was on top when its position was read; theirs landed since.
+	if err := dropStashEntry(ctx, f.main, ours, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.git(f.main, "stash", "list", "--format=%H %gs"); got != theirs+" On (no branch): theirs" {
+		t.Fatalf("stash list = %q, want only theirs", got)
+	}
+}
+
+// Actions run at once from the interface. The pool takes turns where they
+// share state: two checkouts must not choose the same free worktree, and
+// stashes from several worktrees must each find their own entry.
+func TestPoolChangesRunningAtOnceTakeTurns(t *testing.T) {
+	f := newFixture(t, 4)
+	ctx := context.Background()
+	for _, branch := range []string{"me/a", "me/b"} {
+		f.branch(branch)
+	}
+	f.git(f.slot(3), "checkout", "-q", "-b", "me/c", "origin/main")
+	f.git(f.slot(4), "checkout", "-q", "-b", "me/d", "origin/main")
+	f.write(f.slot(3), "c.txt", "c")
+	f.write(f.slot(4), "d.txt", "d")
+
+	var wg sync.WaitGroup
+	paths := make([]string, 2)
+	stashes := make([]string, 2)
+	errs := make([]error, 4)
+	for i, branch := range []string{"me/a", "me/b"} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, err := f.repo.Checkout(ctx, branch)
+			paths[i], errs[i] = res.Path, err
+		}()
+	}
+	for i, branch := range []string{"me/c", "me/d"} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			freed, err := f.repo.Detach(ctx, branch, StashChanges)
+			stashes[i], errs[2+i] = freed.Stash, err
+		}()
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if paths[0] == paths[1] {
+		t.Fatalf("both checkouts chose %s", paths[0])
+	}
+	for i, file := range []string{"c.txt", "d.txt"} {
+		if got := f.git(f.main, "show", "--name-only", "--format=", stashes[i]+"^3"); got != file {
+			t.Fatalf("stash %s holds %q, want %s", stashes[i], got, file)
+		}
+	}
+}
+
+func TestStakeNamesWhatIsAtStake(t *testing.T) {
+	f := changedFixture(t, 2)
+	ctx := context.Background()
+	f.git(f.main, "branch", "me/merged", "origin/main")
+	snap := f.snap()
+	statuses := map[string]Status{f.slot(1): StatusOf(ctx, f.slot(1))}
+	sessions := map[string][]Session{f.slot(1): {{Runtime: "claude", Activity: ActivityBusy}}}
+
+	work, err := f.repo.Stake(ctx, snap, "me/work", statuses, sessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if work.Worktree != f.slot(1) || work.OnlyOnBranch != 1 || work.Status.Files != 3 || len(work.Sessions) != 1 {
+		t.Fatalf("stake = %+v, want dev-1, 1 commit only here, 3 changes, 1 session", work)
+	}
+	merged, err := f.repo.Stake(ctx, snap, "me/merged", statuses, sessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if merged.Worktree != "" || merged.OnlyOnBranch != 0 || !merged.RemoveAtOnce() {
+		t.Fatalf("stake = %+v, want nothing at stake", merged)
+	}
+
+	// A commit another local branch also reaches is not only on this one.
+	f.git(f.main, "branch", "me/copy", "me/work")
+	if again, _ := f.repo.Stake(ctx, f.snap(), "me/work", statuses, sessions); again.OnlyOnBranch != 0 {
+		t.Fatalf("only on branch = %d with me/copy holding the commit too", again.OnlyOnBranch)
+	}
+}
+
+func TestStakeDecidesWhenToAsk(t *testing.T) {
+	cases := []struct {
+		name                string
+		stake               Stake
+		freeAtOnce, removes bool
+	}{
+		{"nothing at stake", Stake{}, true, true},
+		{"commits only on the branch", Stake{OnlyOnBranch: 2}, true, false},
+		{"uncommitted changes", Stake{Status: Status{Dirty: true, Files: 1}}, false, false},
+		{"a session", Stake{Sessions: []Session{{Activity: ActivityIdle}}}, false, false},
+		{"unreadable status", Stake{Status: Status{Err: "index locked"}}, false, false},
+	}
+	for _, c := range cases {
+		if got := c.stake.FreeAtOnce(); got != c.freeAtOnce {
+			t.Errorf("%s: free at once = %v, want %v", c.name, got, c.freeAtOnce)
+		}
+		if got := c.stake.RemoveAtOnce(); got != c.removes {
+			t.Errorf("%s: remove at once = %v, want %v", c.name, got, c.removes)
+		}
+	}
+}

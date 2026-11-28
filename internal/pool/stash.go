@@ -1,0 +1,184 @@
+package pool
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/talmage89/dv/internal/gitx"
+)
+
+// stashChanges saves the uncommitted changes in worktree, untracked files
+// included, as a stash entry with a dv message, and returns the entry's
+// commit. Every worktree shares one stash list and other processes push to it
+// too, so the entry is found by a token unique to this call, never by its
+// position. It returns "" when there was nothing to save.
+//
+// git can store the entry and clean the worktree, then fail on a later step,
+// so a failed push is not taken to mean nothing happened: an entry it stored
+// is put back into the worktree. On error the commit is returned only when
+// the changes stay in the stash.
+func stashChanges(ctx context.Context, worktree, message string) (string, error) {
+	token, err := stashToken()
+	if err != nil {
+		return "", err
+	}
+	message = fmt.Sprintf("dv %s [%s]", message, token)
+	out, pushErr := gitx.Run(ctx, worktree, "stash", "push", "--include-untracked", "--message", message)
+	if pushErr == nil && strings.Contains(out, "No local changes to save") {
+		return "", nil
+	}
+
+	commit, found, err := stashWithToken(ctx, worktree, token)
+	switch {
+	case err != nil && pushErr != nil:
+		return "", fmt.Errorf("%s; and the stash list could not be read to see whether %q was stored: %w", gitx.Message(pushErr), message, err)
+	case err != nil:
+		return "", fmt.Errorf("stashed them as %q, but could not read the stash list: %w", message, err)
+	case pushErr != nil && found:
+		failure := errors.New(gitx.Message(pushErr))
+		if err := restoreStash(ctx, worktree, commit); err != nil {
+			return commit, fmt.Errorf("%w; %w", failure, err)
+		}
+		return "", failure
+	case pushErr != nil:
+		return "", errors.New(gitx.Message(pushErr))
+	case !found:
+		return "", fmt.Errorf("stashed them as %q, but the entry left the stash list before dv noted its commit; `git fsck --unreachable` finds it", message)
+	}
+	return commit, nil
+}
+
+// stashWithToken finds the stash entry whose message ends with token.
+func stashWithToken(ctx context.Context, dir, token string) (commit string, found bool, err error) {
+	entries, err := stashEntries(ctx, dir)
+	if err != nil {
+		return "", false, err
+	}
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.subject, "["+token+"]") {
+			return entry.commit, true, nil
+		}
+	}
+	return "", false, nil
+}
+
+// stashToken is a short random token that tells one stash entry dv made
+// apart from every other.
+func stashToken() (string, error) {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+// stashEntry is one entry of the stash list, which is ordered newest first.
+type stashEntry struct {
+	commit  string
+	subject string // "On <branch>: <message>"
+}
+
+func stashEntries(ctx context.Context, dir string) ([]stashEntry, error) {
+	out, err := gitx.Run(ctx, dir, "stash", "list", "--format=%H%x00%gs")
+	if err != nil {
+		return nil, errors.New(gitx.Message(err))
+	}
+	var entries []stashEntry
+	for _, line := range strings.Split(out, "\n") {
+		if commit, subject, ok := strings.Cut(line, "\x00"); ok {
+			entries = append(entries, stashEntry{commit: commit, subject: subject})
+		}
+	}
+	return entries, nil
+}
+
+// restoreStash puts the changes stashed at commit back into worktree, staged
+// changes and untracked files included, and drops the entry from the stash
+// list. Its error says where the changes are.
+func restoreStash(ctx context.Context, worktree, commit string) error {
+	if _, err := gitx.Run(ctx, worktree, "stash", "apply", "--index", commit); err != nil {
+		return fmt.Errorf("its changes could not be put back (%s) and are in the stash as %s", gitx.Message(err), commit)
+	}
+	if err := dropStash(ctx, worktree, commit); err != nil {
+		return fmt.Errorf("its changes are back, but stash entry %s stays: %w", commit, err)
+	}
+	return nil
+}
+
+// dropStash removes the entry whose commit is commit from the stash list.
+func dropStash(ctx context.Context, dir, commit string) error {
+	position, found, err := stashPosition(ctx, dir, commit)
+	if err != nil || !found {
+		return err
+	}
+	return dropStashEntry(ctx, dir, commit, position)
+}
+
+// dropStashEntry drops the entry for commit, expected at position. git drops
+// entries by position, and the list shifts when another process pushes or
+// drops in between, so an entry dropped in its place is stored back and the
+// entry is looked for again.
+func dropStashEntry(ctx context.Context, dir, commit string, position int) error {
+	const attempts = 3
+	for range attempts {
+		out, err := gitx.Run(ctx, dir, "stash", "drop", "stash@{"+strconv.Itoa(position)+"}")
+		if err != nil {
+			return errors.New(gitx.Message(err))
+		}
+		dropped := droppedCommit(out)
+		switch dropped {
+		case commit:
+			return nil
+		case "":
+			return fmt.Errorf("could not tell which entry git dropped: %s", out)
+		}
+		if err := storeStash(ctx, dir, dropped); err != nil {
+			return fmt.Errorf("dropped entry %s in its place and could not store it back: %w", dropped, err)
+		}
+		var found bool
+		if position, found, err = stashPosition(ctx, dir, commit); err != nil || !found {
+			return err
+		}
+	}
+	return fmt.Errorf("the stash list kept changing under dv")
+}
+
+func stashPosition(ctx context.Context, dir, commit string) (position int, found bool, err error) {
+	entries, err := stashEntries(ctx, dir)
+	if err != nil {
+		return 0, false, err
+	}
+	for i, entry := range entries {
+		if entry.commit == commit {
+			return i, true, nil
+		}
+	}
+	return 0, false, nil
+}
+
+// droppedCommit reads the commit from git's "Dropped stash@{0} (<commit>)".
+func droppedCommit(out string) string {
+	open, closing := strings.LastIndexByte(out, '('), strings.LastIndexByte(out, ')')
+	if open < 0 || closing < open {
+		return ""
+	}
+	return out[open+1 : closing]
+}
+
+// storeStash puts the stash commit back on top of the stash list under its
+// original message.
+func storeStash(ctx context.Context, dir, commit string) error {
+	subject, err := gitx.Run(ctx, dir, "log", "-1", "--format=%s", commit)
+	if err != nil {
+		return errors.New(gitx.Message(err))
+	}
+	if _, err := gitx.Run(ctx, dir, "stash", "store", "--message", subject, commit); err != nil {
+		return errors.New(gitx.Message(err))
+	}
+	return nil
+}

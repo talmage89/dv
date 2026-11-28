@@ -81,6 +81,8 @@ func (r *Repo) PrepareAdd(ctx context.Context) error {
 
 // AddSlot creates a detached worktree at path, at the base ref.
 func (r *Repo) AddSlot(ctx context.Context, path string) error {
+	poolChange.Lock()
+	defer poolChange.Unlock()
 	target := r.Base
 	if !r.refExists(ctx, target) {
 		target = "HEAD"
@@ -97,6 +99,8 @@ func (r *Repo) AddSlot(ctx context.Context, path string) error {
 // RemoveSlot deletes a free slot. git refuses if the worktree gained changes
 // since it was judged free, so nothing unsaved is ever lost.
 func (r *Repo) RemoveSlot(ctx context.Context, s Slot) error {
+	poolChange.Lock()
+	defer poolChange.Unlock()
 	if s.Missing {
 		_, err := gitx.Run(ctx, r.Main, "worktree", "prune")
 		return err

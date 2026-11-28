@@ -131,22 +131,17 @@ func (r *Repo) othersBranches(ctx context.Context, snap *Snapshot) ([]*Branch, e
 	return others, nil
 }
 
-// Sweep deletes a gone branch, freeing its worktree first, or frees the
-// worktree of a branch that is not the user's. With discard, a gone branch's
-// uncommitted changes are thrown away; without it, they are an error.
-func (r *Repo) Sweep(ctx context.Context, c SweepCandidate, discardChanges bool) error {
+// Sweep removes a gone branch, freeing its worktree first, or detaches the
+// worktree of a branch that is not the user's, keeping the branch. changes
+// says what happens to uncommitted changes in the worktree.
+func (r *Repo) Sweep(ctx context.Context, c SweepCandidate, changes Changes) (Freed, error) {
 	if c.InMain {
-		return fmt.Errorf("%s: %w", c.Branch, ErrInMain)
+		return Freed{}, fmt.Errorf("%s: %w", c.Branch, ErrInMain)
 	}
-	if !c.Gone {
-		return r.Release(ctx, c.Branch)
+	if c.Gone {
+		return r.Remove(ctx, c.Branch, changes)
 	}
-	if c.Worktree != "" && discardChanges {
-		if err := discard(ctx, c.Worktree); err != nil {
-			return fmt.Errorf("discard changes: %s", gitx.Message(err))
-		}
-	}
-	return r.Delete(ctx, c.Branch)
+	return r.Detach(ctx, c.Branch, changes)
 }
 
 // branchAuthors returns the author emails of a branch's commits beyond the

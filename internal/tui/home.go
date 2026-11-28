@@ -312,7 +312,7 @@ func (h *homeScreen) park(a *App) tea.Cmd {
 	}
 	do := func() tea.Cmd {
 		return a.runOp("parking "+name, func(ctx context.Context) opResult {
-			if err := repo.Park(ctx, name); err != nil {
+			if _, err := repo.Park(ctx, name, pool.RefuseChanges); err != nil {
 				return opResult{err: friendly(err)}
 			}
 			res := opResult{toast: "Parked " + name}
@@ -349,7 +349,7 @@ func (h *homeScreen) release(a *App) tea.Cmd {
 	name, repo, wt := r.name, a.repo, r.b.Worktree
 	do := func() tea.Cmd {
 		return a.runOp("detaching "+name, func(ctx context.Context) opResult {
-			if err := repo.Release(ctx, name); err != nil {
+			if _, err := repo.Detach(ctx, name, pool.RefuseChanges); err != nil {
 				return opResult{err: friendly(err)}
 			}
 			return opResult{toast: "Freed the worktree holding " + name + "; the branch is kept", touched: []string{wt}}
@@ -388,17 +388,17 @@ func (h *homeScreen) remove(a *App) tea.Cmd {
 		}
 	}
 	name, repo := r.name, a.repo
-	safety := repo.BranchSafety(a.ctx, name)
+	stake, err := repo.Stake(a.ctx, a.snap, name, a.statuses, a.sessions)
+	if err != nil {
+		a.notify(levelError, err.Error())
+		return nil
+	}
 	var lines []string
-	danger := false
-	switch {
-	case safety.Unpushed > 0:
-		danger = true
-		lines = append(lines, stErr.Render(plural(safety.Unpushed, "commit exists", "commits exist")+" only in this branch and will be lost."))
-	case safety.MergedIntoB:
-		lines = append(lines, "Every commit is already in "+a.repo.Base+".")
-	default:
-		lines = append(lines, "Every commit is on origin.")
+	danger := stake.OnlyOnBranch > 0
+	if danger {
+		lines = append(lines, stErr.Render(plural(stake.OnlyOnBranch, "commit exists", "commits exist")+" only in this branch and will be lost."))
+	} else {
+		lines = append(lines, "Every commit is on another branch or on origin too.")
 	}
 	if r.b.Worktree != "" {
 		lines = append(lines, "Its worktree is freed.")
@@ -409,7 +409,7 @@ func (h *homeScreen) remove(a *App) tea.Cmd {
 	wt := r.b.Worktree
 	a.confirm("delete", append([]string{stBold.Render(name), ""}, lines...), danger, "delete", func() tea.Cmd {
 		return a.runOp("deleting "+name, func(ctx context.Context) opResult {
-			if err := repo.Delete(ctx, name); err != nil {
+			if _, err := repo.Remove(ctx, name, pool.RefuseChanges); err != nil {
 				return opResult{err: friendly(err)}
 			}
 			res := opResult{toast: "Deleted " + name}

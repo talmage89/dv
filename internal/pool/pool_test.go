@@ -256,11 +256,11 @@ func TestParkRefusesDirtyAndFreesSlot(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.write(res.Path, "test.md", "")
-	if err := f.repo.Park(ctx, "me/spike"); !errors.Is(err, ErrDirty) {
+	if _, err := f.repo.Park(ctx, "me/spike", RefuseChanges); !errors.Is(err, ErrDirty) {
 		t.Fatalf("err = %v, want ErrDirty", err)
 	}
 	os.Remove(filepath.Join(res.Path, "test.md"))
-	if err := f.repo.Park(ctx, "me/spike"); err != nil {
+	if _, err := f.repo.Park(ctx, "me/spike", RefuseChanges); err != nil {
 		t.Fatal(err)
 	}
 	s := f.snap()
@@ -283,10 +283,10 @@ func TestParkedMarkDisappearsWithBranch(t *testing.T) {
 	f := newFixture(t, 1)
 	ctx := context.Background()
 	f.branch("me/old")
-	if err := f.repo.Park(ctx, "me/old"); err != nil {
+	if _, err := f.repo.Park(ctx, "me/old", RefuseChanges); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.repo.Delete(ctx, "me/old"); err != nil {
+	if _, err := f.repo.Remove(ctx, "me/old", RefuseChanges); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := exec.Command("git", "-C", f.main, "config", "--get", "branch.me/old.dvparked").CombinedOutput(); err == nil {
@@ -294,14 +294,14 @@ func TestParkedMarkDisappearsWithBranch(t *testing.T) {
 	}
 }
 
-func TestDeleteFreesSlot(t *testing.T) {
+func TestRemoveFreesSlot(t *testing.T) {
 	f := newFixture(t, 1)
 	ctx := context.Background()
 	f.branch("me/done")
 	if _, err := f.repo.Checkout(ctx, "me/done"); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.repo.Delete(ctx, "me/done"); err != nil {
+	if _, err := f.repo.Remove(ctx, "me/done", RefuseChanges); err != nil {
 		t.Fatal(err)
 	}
 	s := f.snap()
@@ -310,9 +310,9 @@ func TestDeleteFreesSlot(t *testing.T) {
 	}
 }
 
-func TestDeleteRefusesMainWorktree(t *testing.T) {
+func TestRemoveRefusesMainWorktree(t *testing.T) {
 	f := newFixture(t, 1)
-	if err := f.repo.Delete(context.Background(), "main"); !errors.Is(err, ErrInMain) {
+	if _, err := f.repo.Remove(context.Background(), "main", DiscardChanges); !errors.Is(err, ErrInMain) {
 		t.Fatalf("err = %v, want ErrInMain", err)
 	}
 }
@@ -347,14 +347,18 @@ func TestSweepGoneBranches(t *testing.T) {
 	if c := byName["me/dirty"]; c.DefaultSelected() || !c.Status.Dirty {
 		t.Fatalf("dirty gone branch should not be selected: %+v", c)
 	}
-	if err := f.repo.Sweep(ctx, byName["me/merged"], false); err != nil {
+	if _, err := f.repo.Sweep(ctx, byName["me/merged"], RefuseChanges); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.repo.Sweep(ctx, byName["me/dirty"], false); !errors.Is(err, ErrDirty) {
+	if _, err := f.repo.Sweep(ctx, byName["me/dirty"], RefuseChanges); !errors.Is(err, ErrDirty) {
 		t.Fatalf("err = %v, want ErrDirty", err)
 	}
-	if err := f.repo.Sweep(ctx, byName["me/dirty"], true); err != nil {
+	freed, err := f.repo.Sweep(ctx, byName["me/dirty"], StashChanges)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if untracked := f.git(f.main, "show", "--name-only", "--format=", freed.Stash+"^3"); untracked != "wip.txt" {
+		t.Fatalf("stash holds %q, want wip.txt", untracked)
 	}
 	if n := len(f.snap().Gone()); n != 0 {
 		t.Fatalf("%d gone branches remain", n)

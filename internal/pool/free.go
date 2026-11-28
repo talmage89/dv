@@ -1,0 +1,280 @@
+package pool
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/talmage89/dv/internal/gitx"
+)
+
+// Changes chooses what freeing a worktree does with its uncommitted changes.
+type Changes int
+
+const (
+	// RefuseChanges frees only a worktree without uncommitted changes, and
+	// returns ErrDirty for one with them. It is the zero value, so nothing is
+	// discarded unless a caller asks.
+	RefuseChanges Changes = iota
+	// DiscardChanges throws the changes away, untracked files included.
+	// Ignored files stay.
+	DiscardChanges
+	// StashChanges saves the changes as a stash entry first, untracked files
+	// included, so `git stash apply` brings them back.
+	StashChanges
+)
+
+// Freed is what freeing a branch's worktree did.
+type Freed struct {
+	// Commit is the branch's tip, which brings a removed branch back:
+	// git branch <name> <commit>.
+	Commit string
+	// Worktree is the worktree freed; empty when the branch held none.
+	Worktree string
+	// Stash is the commit of the stash entry holding the worktree's changes;
+	// empty when none was made.
+	Stash string
+	// Discarded counts the changed and untracked paths thrown away.
+	Discarded int
+	// Warning is what git reported from a step that still did its work, such
+	// as a failing post-checkout hook after the worktree moved.
+	Warning string
+}
+
+func (f *Freed) warn(text string) {
+	if f.Warning != "" {
+		f.Warning += "; "
+	}
+	f.Warning += text
+}
+
+// Detach frees the worktree holding branch and keeps the branch, so it can be
+// checked out again later. The worktree is detached at the base ref rather
+// than removed, so a session running in it keeps a valid directory and finds
+// itself on the base ref. A branch that holds no worktree is left alone.
+//
+// On error the worktree is as it was, or the error says what was left behind
+// and Freed.Stash names any stash entry holding its changes.
+func (r *Repo) Detach(ctx context.Context, branch string, changes Changes) (Freed, error) {
+	poolChange.Lock()
+	defer poolChange.Unlock()
+	snap, err := r.Snapshot(ctx)
+	if err != nil {
+		return Freed{}, err
+	}
+	return r.free(ctx, snap, branch, "detach", changes)
+}
+
+// Park marks branch parked, so it stays listed on the home screen, and frees
+// its worktree as Detach does. A branch that holds no worktree is only
+// marked. If freeing fails, the branch is not left marked.
+func (r *Repo) Park(ctx context.Context, branch string, changes Changes) (Freed, error) {
+	poolChange.Lock()
+	defer poolChange.Unlock()
+	snap, err := r.Snapshot(ctx)
+	if err != nil {
+		return Freed{}, err
+	}
+	b, err := localBranch(snap, branch)
+	if err != nil {
+		return Freed{}, err
+	}
+	if _, err := gitx.Run(ctx, r.Main, "config", "--local", "branch."+branch+"."+parkedKey, "true"); err != nil {
+		return Freed{}, fmt.Errorf("park %s: %s", branch, gitx.Message(err))
+	}
+	freed, err := r.free(ctx, snap, branch, "park", changes)
+	if err != nil && !b.Parked {
+		_ = r.unpark(ctx, branch)
+	}
+	return freed, err
+}
+
+// Unpark removes the parked mark. The branch stays wherever it is.
+func (r *Repo) Unpark(ctx context.Context, branch string) error {
+	poolChange.Lock()
+	defer poolChange.Unlock()
+	return r.unpark(ctx, branch)
+}
+
+func (r *Repo) unpark(ctx context.Context, branch string) error {
+	_, err := gitx.Run(ctx, r.Main, "config", "--local", "--unset", "branch."+branch+"."+parkedKey)
+	if err != nil && gitx.ExitCode(err) == 5 {
+		return nil // was not parked
+	}
+	return err
+}
+
+// Remove deletes branch from the clone (git branch -D), first freeing its
+// worktree as Detach does when it is checked out. Commits only on the branch
+// leave with it; Freed.Commit brings them back. If git cannot delete the
+// branch, it is checked out in its worktree again with any stashed changes
+// put back, though discarded changes stay discarded.
+func (r *Repo) Remove(ctx context.Context, branch string, changes Changes) (Freed, error) {
+	poolChange.Lock()
+	defer poolChange.Unlock()
+	snap, err := r.Snapshot(ctx)
+	if err != nil {
+		return Freed{}, err
+	}
+	freed, err := r.free(ctx, snap, branch, "remove", changes)
+	if err != nil {
+		return freed, err
+	}
+	if _, err := gitx.Run(ctx, r.Main, "branch", "-D", branch); err != nil {
+		return r.unfree(ctx, branch, freed, fmt.Errorf("remove %s: %s", branch, gitx.Message(err)))
+	}
+	return freed, nil
+}
+
+// free detaches the worktree holding branch at the base ref, first dealing
+// with its uncommitted changes as changes says. verb names the action in a
+// stash entry's message.
+func (r *Repo) free(ctx context.Context, snap *Snapshot, branch, verb string, changes Changes) (Freed, error) {
+	b, err := localBranch(snap, branch)
+	if err != nil {
+		return Freed{}, err
+	}
+	freed := Freed{Commit: b.Commit}
+	slot, held := snap.SlotFor(branch)
+	if !held {
+		return freed, nil
+	}
+	if slot.Main {
+		return Freed{}, fmt.Errorf("%s: %w", branch, ErrInMain)
+	}
+	status := StatusOf(ctx, slot.Path)
+	if status.Err != "" {
+		return Freed{}, fmt.Errorf("status of %s: %s", branch, status.Err)
+	}
+	freed.Worktree = slot.Path
+	target := r.detachTarget(ctx)
+
+	switch {
+	case !status.Dirty:
+		return detachKeeping(ctx, freed, branch, target)
+	case changes == DiscardChanges:
+		return detachDiscarding(ctx, freed, branch, target, status.Files)
+	case changes == StashChanges:
+		return detachStashing(ctx, freed, branch, target, verb+" from "+slot.Name)
+	}
+	return Freed{}, fmt.Errorf("%s: %w (%d files)", branch, ErrDirty, status.Files)
+}
+
+// detachKeeping detaches a worktree without forcing, so git refuses rather
+// than overwrite anything that appeared since its status was read.
+func detachKeeping(ctx context.Context, freed Freed, branch, target string) (Freed, error) {
+	moved, err := detachWorktree(ctx, freed.Worktree, branch, target, false)
+	if err != nil && !moved {
+		return Freed{}, fmt.Errorf("detach %s: %s", branch, gitx.Message(err))
+	}
+	if err != nil {
+		freed.warn(gitx.Message(err))
+	}
+	return freed, nil
+}
+
+// detachDiscarding detaches a worktree, throwing its changes away. Tracked
+// changes go with the forced checkout, which git either does or refuses as a
+// whole; untracked files go after it, so a refused checkout loses nothing.
+func detachDiscarding(ctx context.Context, freed Freed, branch, target string, changed int) (Freed, error) {
+	moved, err := detachWorktree(ctx, freed.Worktree, branch, target, true)
+	if err != nil && !moved {
+		return Freed{}, fmt.Errorf("detach %s: %s", branch, gitx.Message(err))
+	}
+	if err != nil {
+		freed.warn(gitx.Message(err))
+	}
+	if _, err := gitx.Run(ctx, freed.Worktree, "clean", "-fd"); err != nil {
+		freed.warn("could not remove untracked files: " + gitx.Message(err))
+	}
+	freed.Discarded = changed
+	return freed, nil
+}
+
+// detachStashing stashes a worktree's changes, then detaches it. If the
+// worktree cannot be detached, the changes go back where they were.
+func detachStashing(ctx context.Context, freed Freed, branch, target, message string) (Freed, error) {
+	stash, err := stashChanges(ctx, freed.Worktree, message)
+	if err != nil {
+		failure := fmt.Errorf("stash the changes in %s: %w", branch, err)
+		if stash == "" {
+			return Freed{}, failure
+		}
+		freed.Stash = stash
+		return freed, failure
+	}
+	freed.Stash = stash
+	moved, err := detachWorktree(ctx, freed.Worktree, branch, target, false)
+	if err != nil && !moved {
+		failure := fmt.Errorf("detach %s: %s", branch, gitx.Message(err))
+		return restoreAfter(ctx, freed, failure)
+	}
+	if err != nil {
+		freed.warn(gitx.Message(err))
+	}
+	return freed, nil
+}
+
+// detachWorktree checks target out detached in worktree. A failing
+// post-checkout hook makes git report an error after the worktree has moved,
+// so moved says whether HEAD left branch despite an error.
+func detachWorktree(ctx context.Context, worktree, branch, target string, force bool) (moved bool, err error) {
+	args := []string{"checkout", "--detach"}
+	if force {
+		args = append(args, "--force")
+	}
+	if _, err := gitx.Run(ctx, worktree, append(args, target)...); err != nil {
+		head, _ := gitx.Run(ctx, worktree, "symbolic-ref", "--quiet", "--short", "HEAD")
+		return head != branch, err
+	}
+	return true, nil
+}
+
+// unfree checks branch out again in the worktree free took it from, and puts
+// back any stash free made, after a later step of an action failed. It
+// returns failure, adding whatever could not be put back.
+func (r *Repo) unfree(ctx context.Context, branch string, freed Freed, failure error) (Freed, error) {
+	if freed.Worktree == "" {
+		return Freed{}, failure
+	}
+	if _, err := gitx.Run(ctx, freed.Worktree, "checkout", branch); err != nil {
+		failure = fmt.Errorf("%w; it could not be checked out again: %s", failure, gitx.Message(err))
+		if freed.Stash != "" {
+			return freed, fmt.Errorf("%w; its changes are in the stash as %s", failure, freed.Stash)
+		}
+		return Freed{}, failure
+	}
+	if freed.Discarded > 0 {
+		failure = fmt.Errorf("%w; it is checked out again, but its discarded changes are gone", failure)
+	}
+	return restoreAfter(ctx, freed, failure)
+}
+
+// restoreAfter puts back the stash freed made, if any, after failure undid
+// the rest of an action. It returns failure, adding where the changes are if
+// they could not be put back.
+func restoreAfter(ctx context.Context, freed Freed, failure error) (Freed, error) {
+	if freed.Stash == "" {
+		return Freed{}, failure
+	}
+	if err := restoreStash(ctx, freed.Worktree, freed.Stash); err != nil {
+		return freed, fmt.Errorf("%w; %w", failure, err)
+	}
+	return Freed{}, failure
+}
+
+// detachTarget is where freed worktrees are detached: the base ref, so the
+// next branch checked out there starts from a recent tree, or HEAD when the
+// base ref does not resolve.
+func (r *Repo) detachTarget(ctx context.Context) string {
+	if r.refExists(ctx, r.Base) {
+		return r.Base
+	}
+	return "HEAD"
+}
+
+func localBranch(snap *Snapshot, name string) (*Branch, error) {
+	if b := snap.Branches[name]; b != nil {
+		return b, nil
+	}
+	return nil, fmt.Errorf("%s: no such local branch", name)
+}
