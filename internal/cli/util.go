@@ -5,6 +5,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
+	"text/tabwriter"
 	"time"
 )
 
@@ -29,6 +31,32 @@ func ago(t time.Time) string {
 		return fmt.Sprintf("%dmo", int(d.Hours()/24/30))
 	default:
 		return fmt.Sprintf("%dy", int(d.Hours()/24/365))
+	}
+}
+
+// tildify shortens a path under the home directory to start with ~.
+func tildify(path string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return path
+	}
+	if path == home || strings.HasPrefix(path, home+string(filepath.Separator)) {
+		return "~" + path[len(home):]
+	}
+	return path
+}
+
+// printTable prints rows as columns separated by gap spaces, without
+// trailing spaces where a row's last columns are empty.
+func printTable(rows [][]string, gap int) {
+	var aligned strings.Builder
+	table := tabwriter.NewWriter(&aligned, 0, 0, gap, ' ', 0)
+	for _, row := range rows {
+		fmt.Fprintln(table, strings.Join(row, "\t"))
+	}
+	table.Flush()
+	for line := range strings.Lines(aligned.String()) {
+		fmt.Println(strings.TrimRight(line, " \n"))
 	}
 }
 

@@ -510,7 +510,9 @@ type Setup struct {
 
 // SetupStep is one step of a set-up, for a front end to show as it runs.
 type SetupStep struct {
-	Label string // what the step does, as progress shows it: "moving /a/api to /a/services/api"
+	// Label is what the step does, as progress shows it, with paths relative
+	// to the plan's base: "moving the clone to services/api".
+	Label string
 	Do    func(ctx context.Context) error
 }
 
@@ -538,17 +540,17 @@ func (s *Setup) Steps() []SetupStep {
 	var steps []SetupStep
 	switch source := s.plan.Source.(type) {
 	case NewClone:
-		steps = append(steps, SetupStep{Label: "cloning " + source.URL + " into " + s.plan.Main, Do: s.cloneRepository})
+		steps = append(steps, SetupStep{Label: "cloning " + source.URL + " into " + s.relative(s.plan.Main), Do: s.cloneRepository})
 	case ExistingClone:
 		if s.plan.Moved() {
 			steps = append(steps,
-				SetupStep{Label: "moving " + source.Path + " to " + s.plan.Main, Do: s.moveClone},
+				SetupStep{Label: "moving the clone to " + s.relative(s.plan.Main), Do: s.moveClone},
 				SetupStep{Label: "repairing the clone's worktrees", Do: s.repairWorktrees})
 		}
 	}
 	steps = append(steps, SetupStep{Label: "registering the context " + s.plan.Name, Do: s.register})
 	if !isDirectory(s.plan.Root) {
-		steps = append(steps, SetupStep{Label: "creating " + s.plan.Root, Do: s.createPool})
+		steps = append(steps, SetupStep{Label: "creating " + s.relative(s.plan.Root), Do: s.createPool})
 	}
 	added := s.plan.NewWorktrees()
 	for _, path := range added {
@@ -566,6 +568,15 @@ func (s *Setup) Steps() []SetupStep {
 		return first(ctx)
 	}
 	return steps
+}
+
+// relative is path as a label shows it: relative to the plan's base.
+func (s *Setup) relative(path string) string {
+	relative, err := filepath.Rel(s.plan.Base, path)
+	if err != nil {
+		return path
+	}
+	return relative
 }
 
 // Run runs every step in order, telling progress about each as it starts,

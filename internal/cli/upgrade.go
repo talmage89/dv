@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -10,37 +11,65 @@ import (
 	"github.com/talmage89/dv/internal/config"
 )
 
-// locate finds where dv works, from $DEV_REPO or the working directory, and
-// carries an older dv's setup into the settings directory on the way: [dev]
-// the first time this version runs, before it looks, so a repository the
-// older dv managed is a context by then, and an older pool wherever dv
-// stands in a clone that has one. It returns the notice saying what that
-// wrote, to take as it is shown, and warns at once about any context it had
-// to leave out.
+// locate finds where dv works, from --ctx, $DEV_REPO or the working
+// directory, and carries an older dv's setup into the settings directory on
+// the way: [dev] the first time this version runs, before it looks, so a
+// repository the older dv managed is a context by then, and an older pool
+// wherever dv stands in a clone that has one. It returns the notice saying
+// what that wrote, to take as it is shown, and warns at once about any
+// context it had to leave out.
 func (s *session) locate() (notice *pendingNotice, location config.Location, basis config.Basis, err error) {
-	notice = &pendingNotice{}
-	if _, _, err := config.Upgrade(s.ctx); err != nil {
-		return notice, nil, 0, fmt.Errorf("carry over an older dv's settings: %w", err)
+	notice, err = s.upgrade()
+	if err != nil {
+		return notice, nil, 0, err
 	}
-	location, basis, unreadable, err := config.Resolve(s.ctx, "")
+	location, basis, unreadable, err := config.Resolve(s.ctx, s.selector)
 	warnUnreadable(unreadable)
 	if err != nil {
+		if basis == config.FromSelector {
+			err = fmt.Errorf("--ctx: %w", err)
+		}
 		return notice, nil, 0, err
 	}
 
 	if clone, inClone := location.(config.InRepository); inClone {
-		found, hasPool, err := config.RegisterOlderPool(s.ctx, clone.Main)
+		registered, err := notice.registerOlderPool(s.ctx, clone.Main)
 		if err != nil {
-			return notice, nil, 0, fmt.Errorf("carry over an older dv's pool: %w", err)
+			return notice, nil, 0, err
 		}
-		if hasPool {
-			notice.pool = found
-		}
-		if registered, ok := found.(config.RepositoryAsContext); ok {
+		if registered != nil {
 			location = config.InContext{Context: registered.Context}
 		}
 	}
 	return notice, location, basis, nil
+}
+
+// upgrade carries [dev] into the settings directory the first time this
+// version runs, for a command that needs no context, and returns the notice
+// saying what that wrote, to take as it is shown.
+func (s *session) upgrade() (*pendingNotice, error) {
+	notice := &pendingNotice{}
+	if _, _, err := config.Upgrade(s.ctx); err != nil {
+		return notice, fmt.Errorf("carry over an older dv's settings: %w", err)
+	}
+	return notice, nil
+}
+
+// registerOlderPool registers the clone whose main worktree is main as a
+// context when an older dv pooled its worktrees, and adds that to the
+// notice. It returns the context, or nil when the clone has no older pool.
+func (n *pendingNotice) registerOlderPool(ctx context.Context, main string) (*config.RepositoryAsContext, error) {
+	found, hasPool, err := config.RegisterOlderPool(ctx, main)
+	if err != nil {
+		return nil, fmt.Errorf("carry over an older dv's pool: %w", err)
+	}
+	if hasPool {
+		n.pool = found
+	}
+	if registered, ok := found.(config.RepositoryAsContext); ok {
+		return &registered, nil
+	}
+	return nil, nil
 }
 
 // pendingNotice is the notice saying what carrying an older dv's setup
@@ -88,14 +117,8 @@ func printNotice(notice []string) {
 // found where dv stands is one line of its own, or part of the first when
 // [dev] was carried in the same run. pool is nil when dv found none.
 func upgradeNotice(upgraded config.Upgraded, fromGitConfig bool, pool config.UpgradedRepository) []string {
-	home, _ := os.UserHomeDir()
 	settingsDir, _ := config.Dir()
-	shorten := func(path string) string {
-		if home != "" && (path == home || strings.HasPrefix(path, home+string(filepath.Separator))) {
-			return "~" + path[len(home):]
-		}
-		return path
-	}
+	shorten := tildify
 
 	if !fromGitConfig {
 		switch found := pool.(type) {
@@ -193,14 +216,14 @@ func olderPoolRefused(refused config.RepositoryRefused, shorten func(string) str
 // repoRetired explains what replaced the stored repository, for `dv repo`
 // and `dv config repo`.
 const repoRetired = "dv finds the context from where you stand: the git repository you are in or the pool directory you are under, whichever is deeper. " +
-	"Run dv inside a clone to set it up as a context, or set " + config.SelectorEnvVar + " to a context's name or path to pick one for a shell"
+	"Run dv init inside a clone to set it up as a context. --ctx picks a context by its name or a path inside it, and " + config.SelectorEnvVar + " does the same for a shell"
 
 // envLine shows or replaces a context's env suffix as one line, the way the
 // envLine setting did before the suffix became a file.
 func envLine(location config.Location, args []string) int {
 	in, ok := location.(config.InContext)
 	if !ok {
-		return fail(fmt.Errorf("envLine is a context's env suffix: run dv config inside a context, or set %s to one", config.SelectorEnvVar))
+		return fail(errors.New("envLine is a context's env suffix: run dv config inside a context, or pass --ctx"))
 	}
 	path := in.Context.EnvSuffixPath()
 	suffix, _, err := in.Context.EnvSuffix()

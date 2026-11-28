@@ -360,7 +360,7 @@ func TestConfigRepoExplainsContexts(t *testing.T) {
 	for _, args := range [][]string{{"config", "repo"}, {"config", "repo", "/somewhere"}, {"repo"}} {
 		var code int
 		out := captureStderr(t, func() { code = Main(context.Background(), args, "test") })
-		if code != 2 || !strings.Contains(out, "dv finds the context from where you stand") || !strings.Contains(out, "Run dv inside a clone") {
+		if code != 2 || !strings.Contains(out, "dv finds the context from where you stand") || !strings.Contains(out, "Run dv init inside a clone") {
 			t.Errorf("dv %s: exit %d, stderr %q", strings.Join(args, " "), code, out)
 		}
 	}
