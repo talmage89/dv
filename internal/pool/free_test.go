@@ -115,6 +115,62 @@ func TestDetachDiscardingFreesTheWorktreeAtBase(t *testing.T) {
 	}
 }
 
+// Discarding goes by the branch's own ignore rules, not the base's: a file
+// only the branch ignores, such as a local database its feature introduces,
+// stays, and a file only the base ignores was a change on the branch, so it
+// goes. A file the base tracks holds the base's content afterwards.
+func TestDetachDiscardingJudgesUntrackedFilesByTheBranch(t *testing.T) {
+	f := newFixture(t, 1)
+	f.write(f.main, "notes.txt", "the base's notes\n")
+	f.git(f.main, "add", "notes.txt")
+	f.git(f.main, "commit", "-qm", "add notes")
+	f.git(f.main, "push", "-q", "origin", "main")
+	f.git(f.slot(1), "fetch", "-q", "origin")
+	f.git(f.slot(1), "checkout", "-q", "-b", "me/work", "origin/main")
+	f.write(f.slot(1), ".gitignore", ".claude/*.local.md\n.claude/rules/\nlocal.db\ndata/*.db\n")
+	f.git(f.slot(1), "rm", "-q", "notes.txt")
+	f.git(f.slot(1), "commit", "-qam", "ignore local databases, track .env, drop the notes")
+
+	f.write(f.slot(1), "local.db", "only the branch ignores this\n")
+	f.write(f.slot(1), "data/cache.db", "only the branch ignores this too\n")
+	f.write(f.slot(1), "data/new.txt", "untracked\n")
+	f.write(f.slot(1), "scratch/deep/new.txt", "untracked\n")
+	f.write(f.slot(1), ".env", "only the base ignores this\n")
+	f.write(f.slot(1), "notes.txt", "untracked on the branch, tracked on the base\n")
+	f.write(f.slot(1), "README.md", "edited\n")
+	if status := f.git(f.slot(1), "status", "--porcelain", "--untracked-files=all"); status != "M README.md\n?? .env\n?? data/new.txt\n?? notes.txt\n?? scratch/deep/new.txt" {
+		t.Fatalf("the branch sees other changes than the test means:\n%s", status)
+	}
+
+	freed, err := f.repo.Detach(context.Background(), "me/work", DiscardChanges)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if freed.Warning != "" {
+		t.Fatalf("warning = %q", freed.Warning)
+	}
+	if head, base := f.git(f.slot(1), "rev-parse", "HEAD"), f.git(f.main, "rev-parse", "origin/main"); head != base {
+		t.Fatalf("dev-1 is at %s, want origin/main at %s", head, base)
+	}
+	// The base does not ignore what the branch did, so it sees those files.
+	if status := f.git(f.slot(1), "status", "--porcelain"); status != "?? data/\n?? local.db" {
+		t.Fatalf("status of dev-1 =\n%s\nwant only the files the branch ignores", status)
+	}
+	for _, kept := range []string{"local.db", "data/cache.db"} {
+		if _, err := os.Stat(filepath.Join(f.slot(1), kept)); err != nil {
+			t.Errorf("discarding deleted %s, which the branch ignores: %v", kept, err)
+		}
+	}
+	for _, gone := range []string{".env", "data/new.txt", "scratch"} {
+		if _, err := os.Stat(filepath.Join(f.slot(1), gone)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s was a change on the branch and is still there (%v)", gone, err)
+		}
+	}
+	if notes, _ := os.ReadFile(filepath.Join(f.slot(1), "notes.txt")); string(notes) != "the base's notes\n" {
+		t.Errorf("notes.txt = %q, want the base's", notes)
+	}
+}
+
 func TestDetachStashingKeepsEveryChangeInTheStash(t *testing.T) {
 	f := changedFixture(t, 1)
 	freed, err := f.repo.Detach(context.Background(), "me/work", StashChanges)

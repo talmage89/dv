@@ -2,7 +2,12 @@ package pool
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/talmage89/dv/internal/gitx"
 )
@@ -16,7 +21,8 @@ const (
 	// discarded unless a caller asks.
 	RefuseChanges Changes = iota
 	// DiscardChanges throws the changes away, untracked files included.
-	// Ignored files stay.
+	// Files the branch ignores stay, even where the base ref does not ignore
+	// them.
 	DiscardChanges
 	// StashChanges saves the changes as a stash entry first, untracked files
 	// included, so `git stash apply` brings them back.
@@ -179,7 +185,13 @@ func detachKeeping(ctx context.Context, freed Freed, branch, target string) (Fre
 // detachDiscarding detaches a worktree, throwing its changes away. Tracked
 // changes go with the forced checkout, which git either does or refuses as a
 // whole; untracked files go after it, so a refused checkout loses nothing.
+// Which files are untracked is read before the checkout, while the branch's
+// own ignore rules apply, so a file only the branch ignores stays.
 func detachDiscarding(ctx context.Context, freed Freed, branch, target string, changed int) (Freed, error) {
+	untracked, err := untrackedFiles(ctx, freed.Worktree)
+	if err != nil {
+		return Freed{}, fmt.Errorf("list the untracked files in %s: %s", branch, gitx.Message(err))
+	}
 	moved, err := detachWorktree(ctx, freed.Worktree, branch, target, true)
 	if err != nil && !moved {
 		return Freed{}, fmt.Errorf("detach %s: %s", branch, gitx.Message(err))
@@ -187,11 +199,66 @@ func detachDiscarding(ctx context.Context, freed Freed, branch, target string, c
 	if err != nil {
 		freed.warn(gitx.Message(err))
 	}
-	if _, err := gitx.Run(ctx, freed.Worktree, "clean", "-fd"); err != nil {
-		freed.warn("could not remove untracked files: " + gitx.Message(err))
+	if err := removeUntracked(ctx, freed.Worktree, untracked); err != nil {
+		freed.warn("could not remove untracked files: " + err.Error())
 	}
 	freed.Discarded = changed
 	return freed, nil
+}
+
+// untrackedFiles lists the files in worktree that git status counts as
+// untracked, by the ignore rules of what is checked out there. A nested
+// repository is left out, as git clean leaves it.
+func untrackedFiles(ctx context.Context, worktree string) ([]string, error) {
+	out, err := gitx.Run(ctx, worktree, "ls-files", "-z", "--others", "--exclude-standard")
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, file := range strings.Split(out, "\x00") {
+		nestedRepository := strings.HasSuffix(file, "/")
+		if file != "" && !nestedRepository {
+			files = append(files, file)
+		}
+	}
+	return files, nil
+}
+
+// removeUntracked deletes files from worktree, then the directories that
+// deleting them left empty. A file the checkout made tracked holds what the
+// checkout put there, not the discarded change, so it stays.
+func removeUntracked(ctx context.Context, worktree string, files []string) error {
+	if len(files) == 0 {
+		return nil
+	}
+	out, err := gitx.Run(ctx, worktree, "ls-files", "-z")
+	if err != nil {
+		return errors.New(gitx.Message(err))
+	}
+	tracked := map[string]bool{}
+	for _, file := range strings.Split(out, "\x00") {
+		tracked[file] = true
+	}
+	var failures []error
+	for _, file := range files {
+		if tracked[file] {
+			continue
+		}
+		if err := os.Remove(filepath.Join(worktree, file)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			failures = append(failures, err)
+			continue
+		}
+		removeEmptyParents(worktree, filepath.Dir(file))
+	}
+	return errors.Join(failures...)
+}
+
+// removeEmptyParents removes dir, relative to worktree, and each directory
+// above it in turn while it is empty.
+func removeEmptyParents(worktree, dir string) {
+	for dir != "." && os.Remove(filepath.Join(worktree, dir)) == nil {
+		dir = filepath.Dir(dir)
+	}
 }
 
 // detachStashing stashes a worktree's changes, then detaches it. If the
