@@ -137,16 +137,16 @@ func TestReorderFlags(t *testing.T) {
 
 func captureStderr(t *testing.T, fn func()) string {
 	t.Helper()
-	rd, wr, err := os.Pipe()
+	reader, writer, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
 	old := os.Stderr
-	os.Stderr = wr
+	os.Stderr = writer
 	fn()
 	os.Stderr = old
-	wr.Close()
-	data, _ := io.ReadAll(rd)
+	writer.Close()
+	data, _ := io.ReadAll(reader)
 	return string(data)
 }
 
@@ -168,10 +168,10 @@ func TestOutsideAContextTheCommandLineNamesTheContexts(t *testing.T) {
 
 	// DEV_REPO picks a context from anywhere.
 	t.Setenv("DEV_REPO", "app")
-	f := cdFile(t)
+	cdPath := cdFile(t)
 	silence(t)
-	if code := Main(context.Background(), []string{"main"}, "test"); code != 0 || readCD(t, f) != r.Main {
-		t.Fatalf("with DEV_REPO: exit %d, cd %q", code, readCD(t, f))
+	if code := Main(context.Background(), []string{"main"}, "test"); code != 0 || readCD(t, cdPath) != r.Main {
+		t.Fatalf("with DEV_REPO: exit %d, cd %q", code, readCD(t, cdPath))
 	}
 }
 
@@ -238,9 +238,9 @@ func TestDevRepoWorksFromADeletedWorkingDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("DEV_REPO", "app")
-	f := cdFile(t)
+	cdPath := cdFile(t)
 	silence(t)
-	if code := Main(context.Background(), []string{"main"}, "test"); code != 0 || readCD(t, f) != r.Main {
-		t.Fatalf("dv main: exit %d, cd %q", code, readCD(t, f))
+	if code := Main(context.Background(), []string{"main"}, "test"); code != 0 || readCD(t, cdPath) != r.Main {
+		t.Fatalf("dv main: exit %d, cd %q", code, readCD(t, cdPath))
 	}
 }

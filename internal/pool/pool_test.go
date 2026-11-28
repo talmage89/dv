@@ -423,17 +423,17 @@ func TestSyncEnvPropagatesANewerSuffix(t *testing.T) {
 	hourAgo, halfHourAgo := time.Now().Add(-time.Hour), time.Now().Add(-30*time.Minute)
 	f.write(f.root, ".env", "A=1\n")
 	os.Chtimes(filepath.Join(f.root, ".env"), hourAgo, hourAgo)
-	wts := []string{f.slot(1), f.slot(2)}
-	for _, wt := range wts {
-		f.write(wt, ".env", "A=1\n")
-		os.Chtimes(filepath.Join(wt, ".env"), halfHourAgo, halfHourAgo)
+	worktrees := []string{f.slot(1), f.slot(2)}
+	for _, worktree := range worktrees {
+		f.write(worktree, ".env", "A=1\n")
+		os.Chtimes(filepath.Join(worktree, ".env"), halfHourAgo, halfHourAgo)
 	}
 
 	suffix := f.context.EnvSuffixPath()
 	f.write(filepath.Dir(suffix), filepath.Base(suffix), "PORT_FILE=/tmp/{name}.port\nDEBUG=1\n\n\n")
-	rep := f.repo.SyncEnv(wts, SyncAuto)
-	if len(rep.Issues) != 0 || len(rep.Changes) != 2 {
-		t.Fatalf("sync after the suffix changed = %+v", rep)
+	report := f.repo.SyncEnv(worktrees, SyncAuto)
+	if len(report.Issues) != 0 || len(report.Changes) != 2 {
+		t.Fatalf("sync after the suffix changed = %+v", report)
 	}
 	got, _ := os.ReadFile(filepath.Join(f.slot(2), ".env"))
 	if want := "A=1\nPORT_FILE=/tmp/dev-2.port\nDEBUG=1\n"; string(got) != want {
@@ -442,8 +442,8 @@ func TestSyncEnvPropagatesANewerSuffix(t *testing.T) {
 }
 
 func TestExpectedEnv(t *testing.T) {
-	for _, c := range []struct {
-		src, suffix, want string
+	for _, example := range []struct {
+		source, suffix, want string
 	}{
 		{"A=1\n", "", "A=1\n"},
 		{"A=1\n", "\n\n", "A=1\n"},
@@ -454,8 +454,8 @@ func TestExpectedEnv(t *testing.T) {
 		{"A=1\n", "X={name}\n\nY={name}\n\n", "A=1\nX=dev-3\n\nY=dev-3\n"},
 		{"", "X=1\n", "X=1\n"},
 	} {
-		if got := string(expectedEnv([]byte(c.src), []byte(c.suffix), "dev-3")); got != c.want {
-			t.Errorf("expectedEnv(%q, %q) = %q, want %q", c.src, c.suffix, got, c.want)
+		if got := string(expectedEnv([]byte(example.source), []byte(example.suffix), "dev-3")); got != example.want {
+			t.Errorf("expectedEnv(%q, %q) = %q, want %q", example.source, example.suffix, got, example.want)
 		}
 	}
 }

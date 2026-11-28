@@ -55,8 +55,8 @@ func upgradeNotice(upgraded config.Upgraded) []string {
 		return nil
 	}
 
-	type row struct{ label, text string }
-	var rows []row
+	type noticeRow struct{ label, text string }
+	var rows []noticeRow
 	switch repository := upgraded.Repository.(type) {
 	case config.RepositoryAsContext:
 		text := shorten(repository.Main) + ", pool " + shorten(repository.Root)
@@ -64,12 +64,12 @@ func upgradeNotice(upgraded config.Upgraded) []string {
 			envFile, _ := filepath.Rel(settingsDir, repository.Context.EnvSuffixPath())
 			text += ", env file " + envFile + " (was envLine)"
 		}
-		rows = append(rows, row{"context " + repository.Context.Name(), text})
+		rows = append(rows, noticeRow{"context " + repository.Context.Name(), text})
 	case config.RepositoryRefused:
-		rows = append(rows, row{"no context", fmt.Sprintf("%s cannot become one: %v. Run dv inside it to set it up, then copy its settings from [dev] with dv config.", shorten(repository.Path), repository.Reason)})
+		rows = append(rows, noticeRow{"no context", fmt.Sprintf("%s cannot become one: %v. Run dv inside it to set it up, then copy its settings from [dev] with dv config.", shorten(repository.Path), repository.Reason)})
 	case config.NoRepository:
 		if len(repository.Uncarried) > 0 {
-			rows = append(rows, row{"no context", strings.Join(repository.Uncarried, ", ") + " stay in [dev]: it names no repository. Run dv inside your clone to set it up, then set them with dv config."})
+			rows = append(rows, noticeRow{"no context", strings.Join(repository.Uncarried, ", ") + " stay in [dev]: it names no repository. Run dv inside your clone to set it up, then set them with dv config."})
 		}
 	}
 	if len(upgraded.Shared) > 0 {
@@ -77,16 +77,16 @@ func upgradeNotice(upgraded config.Upgraded) []string {
 		for i, key := range upgraded.Shared {
 			names[i] = string(key)
 		}
-		rows = append(rows, row{"all contexts", strings.Join(names, ", ")})
+		rows = append(rows, noticeRow{"all contexts", strings.Join(names, ", ")})
 	}
 
 	labelWidth := 0
-	for _, r := range rows {
-		labelWidth = max(labelWidth, len(r.label))
+	for _, row := range rows {
+		labelWidth = max(labelWidth, len(row.label))
 	}
 	notice := []string{"dv: copied your settings from [dev] in your global git config into " + shorten(settingsDir) + ":"}
-	for _, r := range rows {
-		notice = append(notice, fmt.Sprintf("  %-*s  %s", labelWidth, r.label, r.text))
+	for _, row := range rows {
+		notice = append(notice, fmt.Sprintf("  %-*s  %s", labelWidth, row.label, row.text))
 	}
 	return append(notice,
 		"dv ignores [dev] from now on. Once no older dv needs it, remove it with:",
@@ -96,7 +96,7 @@ func upgradeNotice(upgraded config.Upgraded) []string {
 // repoRetired explains what replaced the stored repository, for `dv repo`
 // and `dv config repo`.
 const repoRetired = "dv finds the repository from where you stand, in any worktree of a context's repository or anywhere under its pool directory. " +
-	"Run dv inside a clone to set it up as a context, or set DEV_REPO to a context's name or path to pick one for a shell"
+	"Run dv inside a clone to set it up as a context, or set " + config.SelectorEnvVar + " to a context's name or path to pick one for a shell"
 
 // envLine shows or replaces a context's env suffix as one line, the way the
 // envLine setting did before the suffix became a file.
@@ -134,7 +134,7 @@ func envLine(location config.Location, args []string) int {
 			return fail(err)
 		}
 		fmt.Printf("set the env suffix in %s\n", path)
-		if replaced := strings.Count(lines, "\n") + 1; lines != "" && replaced > 1 {
+		if replaced := strings.Count(lines, "\n") + 1; replaced > 1 {
 			fmt.Fprintf(os.Stderr, "note: this replaced a suffix of %d lines; the file holds as many as you need, so edit it to keep several\n", replaced)
 		}
 	}

@@ -765,9 +765,9 @@ func listConfig(cfg *config.Config, inContext bool) {
 		width = max(width, len(spec.Key))
 	}
 	for _, spec := range shown {
-		v := cfg.Get(spec.Key)
-		lines := strings.Split(v.Value, "\n")
-		fmt.Printf("%-*s  %s  (%s)\n", width, spec.Key, lines[0], v.SourceLabel())
+		value := cfg.Get(spec.Key)
+		lines := strings.Split(value.Value, "\n")
+		fmt.Printf("%-*s  %s  (%s)\n", width, spec.Key, lines[0], value.SourceLabel())
 		for _, line := range lines[1:] {
 			fmt.Printf("%-*s  %s\n", width, "", line)
 		}

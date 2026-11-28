@@ -125,7 +125,7 @@ func setOlder(t *testing.T, pairs ...string) {
 }
 
 func TestUpgradeChangesNothingAUserSees(t *testing.T) {
-	for _, c := range []struct {
+	for _, scenario := range []struct {
 		name   string
 		layout testrepo.Layout
 		// setUp writes [dev] and returns where the older dv was run.
@@ -171,23 +171,23 @@ func TestUpgradeChangesNothingAUserSees(t *testing.T) {
 			source: "A=1\n\n",
 		},
 	} {
-		t.Run(c.name, func(t *testing.T) {
+		t.Run(scenario.name, func(t *testing.T) {
 			home := testrepo.Isolate(t)
-			r := testrepo.Build(t, filepath.Join(home, "code"), c.layout, 3)
-			t.Chdir(c.setUp(t, r))
+			r := testrepo.Build(t, filepath.Join(home, "code"), scenario.layout, 3)
+			t.Chdir(scenario.setUp(t, r))
 			older := resolveOlder(t)
-			if c.layout == testrepo.Nested && filepath.Dir(older.main) != older.root {
+			if scenario.layout == testrepo.Nested && filepath.Dir(older.main) != older.root {
 				t.Fatalf("the nested fixture's pool directory %s does not hold its clone %s", older.root, older.main)
 			}
 
 			// The older sync wrote every worktree's .env after the source last
 			// changed; dev-2's was edited by hand after that.
 			hourAgo, halfHourAgo := time.Now().Add(-time.Hour), time.Now().Add(-30*time.Minute)
-			writeAt(t, older.envSource, []byte(c.source), hourAgo.Add(-time.Hour))
+			writeAt(t, older.envSource, []byte(scenario.source), hourAgo.Add(-time.Hour))
 			worktrees := []string{r.Main, r.Slot(1), r.Slot(2), r.Slot(3)}
 			wrote := map[string][]byte{}
 			for _, worktree := range worktrees {
-				wrote[worktree] = olderExpectedEnv([]byte(c.source), older.envLine, filepath.Base(worktree))
+				wrote[worktree] = olderExpectedEnv([]byte(scenario.source), older.envLine, filepath.Base(worktree))
 				writeAt(t, filepath.Join(worktree, ".env"), wrote[worktree], hourAgo)
 			}
 			wrote[r.Slot(2)] = []byte("SECRET=mine\n")
@@ -254,8 +254,9 @@ func TestUpgradeChangesNothingAUserSees(t *testing.T) {
 			if report := repo.SyncEnv(worktrees, SyncAuto); len(report.Changes) != 1 {
 				t.Fatalf("sync of a missing .env = %+v", report)
 			}
-			if have, _ := os.ReadFile(filepath.Join(r.Slot(3), ".env")); !bytes.Equal(have, olderExpectedEnv([]byte(c.source), older.envLine, "dev-3")) {
-				t.Fatalf("dev-3/.env = %q, want %q", have, olderExpectedEnv([]byte(c.source), older.envLine, "dev-3"))
+			want := olderExpectedEnv([]byte(scenario.source), older.envLine, "dev-3")
+			if have, _ := os.ReadFile(filepath.Join(r.Slot(3), ".env")); !bytes.Equal(have, want) {
+				t.Fatalf("dev-3/.env = %q, want %q", have, want)
 			}
 		})
 	}

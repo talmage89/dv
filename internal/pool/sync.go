@@ -151,19 +151,19 @@ func (r *Repo) SyncEnv(worktrees []string, mode SyncMode) SyncReport {
 
 // expectedEnv is the shared source, then the suffix's lines with {name}
 // replaced, ending in exactly one newline. An empty suffix adds nothing.
-func expectedEnv(src, suffix []byte, name string) []byte {
-	var b bytes.Buffer
-	b.Write(src)
+func expectedEnv(source, suffix []byte, name string) []byte {
+	var env bytes.Buffer
+	env.Write(source)
 	lines := bytes.TrimRight(suffix, "\n")
 	if len(lines) == 0 {
-		return b.Bytes()
+		return env.Bytes()
 	}
-	if len(src) > 0 && src[len(src)-1] != '\n' {
-		b.WriteByte('\n')
+	if len(source) > 0 && source[len(source)-1] != '\n' {
+		env.WriteByte('\n')
 	}
-	b.Write(bytes.ReplaceAll(lines, []byte("{name}"), []byte(name)))
-	b.WriteByte('\n')
-	return b.Bytes()
+	env.Write(bytes.ReplaceAll(lines, []byte("{name}"), []byte(name)))
+	env.WriteByte('\n')
+	return env.Bytes()
 }
 
 func writeFileAtomic(path string, data []byte, perm fs.FileMode) error {

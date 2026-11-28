@@ -56,17 +56,20 @@ func TestUpgradeRunsBeforeTheCommandResolves(t *testing.T) {
 	r := testrepo.Build(t, home, testrepo.Beside, 1)
 	setOlder(t, "repo", r.Main)
 	t.Chdir(r.Slot(1))
-	f := cdFile(t)
+	cdPath := cdFile(t)
 	silence(t)
-	if code := Main(context.Background(), []string{"main"}, "test"); code != 0 || readCD(t, f) != r.Main {
-		t.Fatalf("dv main: exit %d, cd %q", code, readCD(t, f))
+	if code := Main(context.Background(), []string{"main"}, "test"); code != 0 || readCD(t, cdPath) != r.Main {
+		t.Fatalf("dv main: exit %d, cd %q", code, readCD(t, cdPath))
 	}
 }
 
 func TestUpgradeNoticeNamesWhatStayedBehind(t *testing.T) {
 	home := testrepo.Isolate(t)
 	settingsDir, _ := config.Dir()
-	for _, c := range []struct {
+	if !strings.HasPrefix(settingsDir, home) {
+		t.Fatalf("the settings directory %s is outside the isolated home", settingsDir)
+	}
+	for _, example := range []struct {
 		upgraded config.Upgraded
 		want     []string
 	}{
@@ -94,12 +97,9 @@ func TestUpgradeNoticeNamesWhatStayedBehind(t *testing.T) {
 			[]string{`dv: found an older pool, but ~/.app cannot become a context: ".app" cannot name a context.`},
 		},
 	} {
-		if got := upgradeNotice(c.upgraded); strings.Join(got, "\n") != strings.Join(c.want, "\n") {
-			t.Errorf("notice for %+v:\n%s\nwant\n%s", c.upgraded, strings.Join(got, "\n"), strings.Join(c.want, "\n"))
+		if got := upgradeNotice(example.upgraded); strings.Join(got, "\n") != strings.Join(example.want, "\n") {
+			t.Errorf("notice for %+v:\n%s\nwant\n%s", example.upgraded, strings.Join(got, "\n"), strings.Join(example.want, "\n"))
 		}
-	}
-	if !strings.HasPrefix(settingsDir, home) {
-		t.Fatalf("the settings directory %s is outside the isolated home", settingsDir)
 	}
 }
 

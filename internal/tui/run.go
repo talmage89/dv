@@ -88,8 +88,8 @@ func newRun(a *App) *runScreen {
 	st.Focused.Text = stBold
 	in.SetStyles(st)
 	in.Focus()
-	h := loadHistory(a.repo.Context.ExecHistoryPath())
-	return &runScreen{composing: true, input: in, history: h, histIdx: len(h)}
+	history := loadHistory(a.repo.Context.ExecHistoryPath())
+	return &runScreen{composing: true, input: in, history: history, histIdx: len(history)}
 }
 
 func (s *runScreen) targets(a *App) []pool.Slot {
@@ -790,9 +790,9 @@ func loadHistory(path string) []string {
 // saveHistory appends command, moving an earlier copy to the end. It writes
 // into the context's existing directory and never creates it, so a context
 // forgotten while the screen was open stays forgotten.
-func saveHistory(path string, hist []string, command string) {
+func saveHistory(path string, history []string, command string) {
 	var out []string
-	for _, h := range hist {
+	for _, h := range history {
 		if h != command {
 			out = append(out, h)
 		}

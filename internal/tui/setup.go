@@ -40,6 +40,7 @@ func RunSetup(ctx context.Context, suggestion string, progOpts ...tea.ProgramOpt
 	in.SetValue(tildify(suggestion, home))
 	in.CursorEnd()
 	in.Focus()
+
 	registered, err := config.Contexts()
 	if err != nil {
 		return config.Context{}, false, err
@@ -48,6 +49,7 @@ func RunSetup(ctx context.Context, suggestion string, progOpts ...tea.ProgramOpt
 	for _, known := range registered {
 		m.known = append(m.known, known.Name())
 	}
+
 	if _, err := tea.NewProgram(m, append([]tea.ProgramOption{tea.WithContext(ctx)}, progOpts...)...).Run(); err != nil {
 		return config.Context{}, false, err
 	}
