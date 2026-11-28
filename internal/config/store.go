@@ -131,12 +131,17 @@ const abandonedAfter = time.Minute
 // replaceFile writes data to path under a temporary name of its own and
 // renames it into place, so a reader sees the old file or the new one, never
 // half of either, and concurrent writers never share a temporary file. When
-// path is a symlink, the file it names is replaced and the link stays. It
-// never creates path's directory.
+// path is a symlink, the file it names is replaced and the link stays. A file
+// that exists keeps its permissions, since it may hold secrets; a new one
+// gets 0644. It never creates path's directory.
 func replaceFile(path string, data []byte) error {
 	target, err := linkTarget(path)
 	if err != nil {
 		return err
+	}
+	permissions := fs.FileMode(0o644)
+	if existing, err := os.Stat(target); err == nil {
+		permissions = existing.Mode().Perm()
 	}
 	removeAbandoned(target)
 	staged, err := os.CreateTemp(filepath.Dir(target), filepath.Base(target)+stagedSuffix+"-*")
@@ -148,7 +153,7 @@ func replaceFile(path string, data []byte) error {
 		err = closeErr
 	}
 	if err == nil {
-		err = os.Chmod(staged.Name(), 0o644)
+		err = os.Chmod(staged.Name(), permissions)
 	}
 	if err == nil {
 		err = os.Rename(staged.Name(), target)

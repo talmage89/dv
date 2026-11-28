@@ -278,6 +278,53 @@ func TestEnvSuffixWritesThroughASymlink(t *testing.T) {
 	}
 }
 
+// An env suffix often holds secrets, so writing it keeps the permissions of
+// the file it replaces, through a link or not.
+func TestEnvSuffixKeepsItsPermissions(t *testing.T) {
+	r := testrepo.New(t, 0)
+	kept := filepath.Join(r.Dir, "dotfiles", "app.env")
+	writeFile(t, kept, "TOKEN=secret\n")
+	if err := os.Chmod(kept, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(kept, r.Context.EnvSuffixPath()); err != nil {
+		t.Fatal(err)
+	}
+	permissions := func(path string) os.FileMode {
+		t.Helper()
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.Mode().Perm()
+	}
+
+	if err := r.Context.SetEnvSuffix("TOKEN=other\n"); err != nil {
+		t.Fatal(err)
+	}
+	if got := permissions(kept); got != 0o600 {
+		t.Fatalf("the linked env suffix became %v", got)
+	}
+	if err := os.Remove(r.Context.EnvSuffixPath()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Context.SetEnvSuffix("TOKEN=new\n"); err != nil {
+		t.Fatal(err)
+	}
+	if got := permissions(r.Context.EnvSuffixPath()); got != 0o644 {
+		t.Fatalf("a new env suffix is %v", got)
+	}
+	if err := os.Chmod(r.Context.EnvSuffixPath(), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Context.SetEnvSuffix("TOKEN=again\n"); err != nil {
+		t.Fatal(err)
+	}
+	if got := permissions(r.Context.EnvSuffixPath()); got != 0o640 {
+		t.Fatalf("the env suffix became %v", got)
+	}
+}
+
 // A writer killed before its rename leaves its staged file behind; the next
 // write clears it, but never one that may still be on its way into place.
 func TestEnvSuffixClearsAbandonedStagedFiles(t *testing.T) {
