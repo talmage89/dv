@@ -3,6 +3,7 @@ package pool
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -413,8 +414,8 @@ func TestPlanScale(t *testing.T) {
 		statuses[sl.Path] = StatusOf(ctx, sl.Path)
 	}
 	up := f.repo.PlanScale(s, 4, statuses, nil)
-	if len(up.Add) != 2 || up.Add[0] != f.slot(2) || up.Add[1] != f.slot(4) {
-		t.Fatalf("add = %v", up.Add)
+	if len(up.Add) != 2 || up.Add[0].Path != f.slot(2) || up.Add[1].Path != f.slot(4) {
+		t.Fatalf("add = %+v", up.Add)
 	}
 	down := f.repo.PlanScale(s, 0, statuses, nil)
 	if len(down.Remove) != 1 || down.Remove[0].Path != f.slot(3) || down.Shortfall != 1 {
@@ -424,17 +425,32 @@ func TestPlanScale(t *testing.T) {
 	if p := f.repo.PlanScale(s, 1, statuses, sessions); len(p.Remove) != 0 {
 		t.Fatalf("removed a slot with a live session: %+v", p.Remove)
 	}
-	for _, p := range up.Add {
-		if err := f.repo.AddSlot(ctx, p); err != nil {
+	predicted := s.With(SlotAdded(up.Add[0]), SlotAdded(up.Add[1]), SlotRemoved(down.Remove[0]))
+	for _, slot := range up.Add {
+		if err := f.repo.AddSlot(ctx, slot.Path); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := f.repo.RemoveSlot(ctx, down.Remove[0]); err != nil {
 		t.Fatal(err)
 	}
-	if n := len(f.snap().Slots); n != 3 {
-		t.Fatalf("slots = %d, want 3", n)
+	if got, want := slotNames(f.snap()), slotNames(predicted); got != want {
+		t.Fatalf("slots = %s; the prediction said %s", got, want)
 	}
+	grown := s.With(SlotAdded(up.Add[0]), SlotAdded(up.Add[1]))
+	if next, ok := grown.NextFreeSlot(statuses, nil); !ok || next.Path != f.slot(2) {
+		t.Fatalf("next free = %v, %v; want dev-2, added free and lower than dev-3", next.Path, ok)
+	}
+}
+
+// slotNames lists a snapshot's pool slots in order, each with the branch it
+// holds, if any.
+func slotNames(snap *Snapshot) string {
+	var names []string
+	for _, slot := range snap.Slots {
+		names = append(names, fmt.Sprintf("%d:%s:%s", slot.Num, slot.Name, slot.Branch))
+	}
+	return strings.Join(names, " ")
 }
 
 func TestSyncEnv(t *testing.T) {

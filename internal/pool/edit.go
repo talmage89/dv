@@ -1,6 +1,7 @@
 package pool
 
 import (
+	"cmp"
 	"slices"
 	"time"
 )
@@ -82,6 +83,22 @@ func Removed(branch string) Edit {
 	return Edit{func(s *Snapshot) {
 		s.freeWorktreeOf(branch)
 		delete(s.Branches, branch)
+	}}
+}
+
+// SlotAdded is creating slot, which starts detached and free, as AddSlot
+// does.
+func SlotAdded(slot Slot) Edit {
+	return Edit{func(s *Snapshot) {
+		s.Slots = append(s.Slots, slot)
+		slices.SortFunc(s.Slots, func(a, b Slot) int { return cmp.Compare(a.Num, b.Num) })
+	}}
+}
+
+// SlotRemoved is deleting slot.
+func SlotRemoved(slot Slot) Edit {
+	return Edit{func(s *Snapshot) {
+		s.Slots = slices.DeleteFunc(s.Slots, func(other Slot) bool { return other.Path == slot.Path })
 	}}
 }
 

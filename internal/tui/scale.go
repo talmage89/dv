@@ -2,7 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -154,8 +153,8 @@ func (s *scaleScreen) start(a *App) tea.Cmd {
 		return nil
 	}
 	s.steps = nil
-	for _, path := range p.Add {
-		s.steps = append(s.steps, scaleStep{label: "create " + filepath.Base(path), add: path})
+	for _, slot := range p.Add {
+		s.steps = append(s.steps, scaleStep{label: "create " + slot.Name, add: slot.Path})
 	}
 	for _, sl := range p.Remove {
 		s.steps = append(s.steps, scaleStep{label: "remove " + sl.Name, remove: sl})
@@ -289,8 +288,8 @@ func (s *scaleScreen) view(a *App, w, h int) string {
 	switch {
 	case len(p.Add) > 0:
 		names := make([]string, len(p.Add))
-		for i, path := range p.Add {
-			names[i] = filepath.Base(path)
+		for i, slot := range p.Add {
+			names[i] = slot.Name
 		}
 		body = append(body, note("Creates "+strings.Join(names, ", ")+" at "+a.repo.Base+", then syncs .env and .claude into them.", inner, plain)...)
 	case len(p.Remove) > 0 || p.Shortfall > 0:

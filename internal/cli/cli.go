@@ -587,14 +587,14 @@ func (s *session) scale(r *pool.Repo, args []string) int {
 	}
 	code := 0
 	var added []string
-	for _, p := range plan.Add {
-		if err := r.AddSlot(s.ctx, p); err != nil {
+	for _, slot := range plan.Add {
+		if err := r.AddSlot(s.ctx, slot.Path); err != nil {
 			fmt.Fprintln(os.Stderr, "dv:", err)
 			code = 1
 			continue
 		}
-		added = append(added, p)
-		fmt.Println("created", p)
+		added = append(added, slot.Path)
+		fmt.Println("created", slot.Path)
 	}
 	for _, sl := range plan.Remove {
 		if err := r.RemoveSlot(s.ctx, sl); err != nil {

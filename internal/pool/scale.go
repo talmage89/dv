@@ -18,10 +18,10 @@ const MaxSlots = 64
 type ScalePlan struct {
 	Current   int
 	Target    int
-	Add       []string // slot paths to create
-	Remove    []Slot   // free slots to delete, highest-numbered first
-	Removable int      // how many slots could be removed at most
-	Shortfall int      // requested removals that cannot happen (slots in use)
+	Add       []Slot // slots to create, detached at the base ref
+	Remove    []Slot // free slots to delete, highest-numbered first
+	Removable int    // how many slots could be removed at most
+	Shortfall int    // requested removals that cannot happen (slots in use)
 }
 
 // PlanScale computes the plan for resizing the pool to target slots. Only
@@ -55,10 +55,11 @@ func (r *Repo) PlanScale(snap *Snapshot, target int, statuses map[string]Status,
 			if used[n] {
 				continue
 			}
-			if _, err := os.Stat(r.SlotPath(n)); err == nil {
+			path := r.SlotPath(n)
+			if _, err := os.Stat(path); err == nil {
 				continue // a stray directory already has this name
 			}
-			p.Add = append(p.Add, r.SlotPath(n))
+			p.Add = append(p.Add, Slot{Path: path, Name: baseName(path), Num: n})
 		}
 	case target < p.Current:
 		want := p.Current - target
