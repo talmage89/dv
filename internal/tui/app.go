@@ -170,9 +170,9 @@ func (a *App) pruneCache() {
 	for _, s := range a.snap.All() {
 		valid[s.Path] = true
 	}
-	for p := range a.statuses {
+	for p := range a.observed.statuses {
 		if !valid[p] {
-			delete(a.statuses, p)
+			delete(a.observed.statuses, p)
 		}
 	}
 	for p := range a.sessions {
@@ -334,8 +334,8 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.force && len(msg.report.Issues) == 0 {
 			a.notify(levelInfo, fmt.Sprintf("Synced (%s)", plural(len(msg.report.Changes), "change", "changes")))
 		}
-	case opDoneMsg:
-		return a, a.opDone(msg)
+	case stepDoneMsg:
+		return a, a.stepDone(msg)
 	case tea.KeyPressMsg:
 		if a.modal != nil {
 			return a, a.modal.update(a, msg)
@@ -531,8 +531,10 @@ func (a *App) observeSnapshot(snap *pool.Snapshot, seq int) {
 	}
 	a.observed.snap, a.observed.seq = snap, seq
 	for _, act := range a.actions {
-		if act.finished && seq >= act.snapshotAfter {
-			act.edits = nil
+		for i := range act.steps {
+			if s := &act.steps[i]; s.finished && seq >= s.snapshotAfter {
+				s.edits = nil
+			}
 		}
 	}
 	a.settle()
@@ -548,8 +550,10 @@ func (a *App) replaceSnapshot(snap *pool.Snapshot) {
 func (a *App) observeStatus(path string, st pool.Status, pass int) {
 	a.observed.statuses[path] = st
 	for _, act := range a.actions {
-		if act.finished && pass >= act.statusesAfter {
-			delete(act.statuses, path)
+		for i := range act.steps {
+			if s := &act.steps[i]; s.finished && pass >= s.statusesAfter {
+				delete(s.statuses, path)
+			}
 		}
 	}
 	a.settle()
@@ -683,113 +687,199 @@ func (a *App) syncPaths(paths []string, mode pool.SyncMode) tea.Cmd {
 
 // --- actions -------------------------------------------------------------------
 
-// action is a change that lands at once: the screen shows its prediction the
-// moment it starts, git does the work in the background, and a failure takes
-// the prediction back and says why. Actions on different rows run together.
+// action is something the user asked for: one or more steps that git works
+// through in the background, one after another. Every step's prediction shows
+// the moment the action starts, and a step that fails takes its own
+// prediction back and says why. Actions on different rows run together.
 type action struct {
-	// row is the branch whose row the verb marks; empty for an action on the
+	// label names the work on the activity line, such as
+	// "parking alex/feature" or "sweeping".
+	label string
+	steps []step
+	// done runs once the work has ended, with the results of the steps that
+	// ran, in order.
+	done func(a *App, results []opResult) tea.Cmd
+}
+
+// step is one change an action makes to the pool.
+type step struct {
+	// row is the branch whose row the verb marks; empty for a change to the
 	// pool as a whole.
 	row string
-	// verb marks the row while git works, such as "parking".
+	// verb marks the row until the step's work finishes, such as "parking".
 	verb string
-	// label names the work on the message line, such as "parking alex/feature".
-	label string
-	// edits show the pool as the action will leave it.
+	// edits show the pool as the step will leave it.
 	edits []pool.Edit
-	// statuses show worktrees as the action will leave them.
+	// statuses show worktrees as the step will leave them.
 	statuses map[string]pool.Status
+	// independent lets the steps after this one run when it fails, as each
+	// branch of a sweep stands alone. Any other failed step ends the action.
+	independent bool
 	// work does the git work in the background. It must not touch the App.
 	work func(ctx context.Context) opResult
+	// after runs once the step's work has finished.
+	after func(a *App, res opResult) tea.Cmd
 }
 
-// runningAction follows an action from its start until git's reads show its
-// result. Each part of the prediction stays until a read requested after the
-// work finished replaces it, so the old state never flashes back.
-type runningAction struct {
-	action
-	id       int
-	finished bool
-	// snapshotAfter and statusesAfter number the first snapshot read and
-	// status pass requested after the work finished.
-	snapshotAfter, statusesAfter int
-}
-
-// opResult is what an action's work reports back.
+// opResult is what a step's work reports back.
 type opResult struct {
 	toast   string
 	err     error
 	cd      string   // open this directory (quits the TUI)
 	touched []string // worktrees whose status should be recomputed
-	after   func(a *App) tea.Cmd
 }
 
-type opDoneMsg struct {
-	id  int
-	res opResult
+// runningAction follows an action from its start until git's reads show what
+// each of its steps did.
+type runningAction struct {
+	id      int
+	label   string
+	steps   []runningStep
+	done    func(a *App, results []opResult) tea.Cmd
+	results []opResult // of the steps that ran, in order
+	ended   bool       // every step ran, or one that the rest depend on failed
 }
 
-// runOp starts act. Its prediction shows at once and its work starts in the
+// runningStep follows one step. Its prediction stays until a read requested
+// after its work finished replaces it, so the old state never flashes back;
+// a failure drops it at once.
+type runningStep struct {
+	step
+	finished bool
+	// snapshotAfter and statusesAfter number the first snapshot read and
+	// status pass requested after the step finished.
+	snapshotAfter, statusesAfter int
+}
+
+type stepDoneMsg struct {
+	action, step int
+	res          opResult
+	last         bool    // the action's work has ended
+	next         tea.Cmd // waits for the next step, unless last
+}
+
+// runOp starts act. Its predictions show at once, and its work starts in the
 // background straight away, so it finishes even if dv quits first: Run waits
-// for it. An action on a row whose work is still running is refused. The
-// pool takes turns where actions running together share state.
+// for every step. An action with a step on a row that another action has yet
+// to finish with is refused, and so is one without steps; runOp returns nil
+// for either. The pool takes turns where actions share state.
 func (a *App) runOp(act action) tea.Cmd {
-	if act.row != "" {
-		for _, other := range a.actions {
-			if other.row == act.row && !other.finished {
-				a.notify(levelWarn, "Still "+other.label+"…")
-				return nil
-			}
+	if len(act.steps) == 0 {
+		return nil
+	}
+	for _, s := range act.steps {
+		if s.row == "" {
+			continue
+		}
+		if other, _, busy := a.workOn(s.row); busy {
+			a.notify(levelWarn, "Still "+other.label+"…")
+			return nil
 		}
 	}
 	a.actionsStarted++
-	started := &runningAction{action: act, id: a.actionsStarted}
+	started := &runningAction{id: a.actionsStarted, label: act.label, done: act.done}
+	for _, s := range act.steps {
+		s.statuses = maps.Clone(s.statuses)
+		started.steps = append(started.steps, runningStep{step: s})
+	}
 	a.actions = append(a.actions, started)
 	a.reshow()
 
-	done := make(chan opResult, 1)
-	ctx, work, running := a.ctx, act.work, &a.running
+	finished := make(chan stepDoneMsg, len(act.steps))
+	ctx, id, running := a.ctx, started.id, &a.running
 	running.Add(1)
 	go func() {
 		defer running.Done()
-		done <- work(ctx)
+		for i, s := range act.steps {
+			res := s.work(ctx)
+			last := i == len(act.steps)-1 || (res.err != nil && !s.independent)
+			finished <- stepDoneMsg{action: id, step: i, res: res, last: last}
+			if last {
+				return
+			}
+		}
 	}()
-	id := started.id
-	return func() tea.Msg { return opDoneMsg{id: id, res: <-done} }
+	return awaitStep(finished)
 }
 
-func (a *App) opDone(msg opDoneMsg) tea.Cmd {
-	res := msg.res
-	act := a.runningAction(msg.id)
-	if act == nil {
-		return nil
-	}
-	cmds := []tea.Cmd{a.loadSessions()}
-	if res.err != nil {
-		a.dropAction(act)
-		a.notify(levelError, res.err.Error())
-		cmds = append(cmds, a.reloadSnapshot())
-	} else {
-		cmds = append(cmds, a.reloadSnapshot())
-		act.finished = true
-		act.snapshotAfter = a.snapshotReads
-		if recheck := append(slices.Collect(maps.Keys(act.statuses)), res.touched...); len(recheck) > 0 {
-			cmds = append(cmds, a.refreshStatuses(recheck))
+// awaitStep waits for the next step whose work finishes.
+func awaitStep(finished <-chan stepDoneMsg) tea.Cmd {
+	return func() tea.Msg {
+		msg := <-finished
+		if !msg.last {
+			msg.next = awaitStep(finished)
 		}
-		act.statusesAfter = a.statusPasses
-		a.settle()
+		return msg
+	}
+}
+
+func (a *App) stepDone(msg stepDoneMsg) tea.Cmd {
+	act := a.runningAction(msg.action)
+	if act == nil {
+		return msg.next
+	}
+	ran, res := &act.steps[msg.step], msg.res
+	ran.finished = true
+	act.results = append(act.results, res)
+	cmds := []tea.Cmd{a.loadSessions(), a.reloadSnapshot()}
+	// A failure rechecks what it touched too, so the next attempt does not
+	// decide from the status that let this one start.
+	recheck := append(slices.Collect(maps.Keys(ran.statuses)), res.touched...)
+	if res.err != nil {
+		ran.edits, ran.statuses = nil, nil
+		a.notify(levelError, res.err.Error())
+	} else {
+		ran.snapshotAfter = a.snapshotReads
 		if res.toast != "" {
 			a.notify(levelInfo, res.toast)
 		}
 	}
-	if res.after != nil {
-		cmds = append(cmds, res.after(a))
+	if len(recheck) > 0 {
+		cmds = append(cmds, a.refreshStatuses(recheck))
+	}
+	ran.statusesAfter = a.statusPasses
+	if msg.last {
+		act.end()
+	}
+	a.settle()
+
+	if ran.after != nil {
+		cmds = append(cmds, ran.after(a, res))
+	}
+	if msg.last && act.done != nil {
+		cmds = append(cmds, act.done(a, act.results))
 	}
 	if res.err == nil && res.cd != "" {
 		a.exitNote = res.toast
-		return a.open(res.cd)
+		cmds = append(cmds, a.open(res.cd))
 	}
-	cmds = append(cmds, a.forward(msg))
-	return tea.Batch(cmds...)
+	return tea.Batch(append(cmds, msg.next)...)
+}
+
+// end marks the action's work ended, taking back the predictions of steps
+// that will not run.
+func (act *runningAction) end() {
+	act.ended = true
+	for i := range act.steps {
+		if s := &act.steps[i]; !s.finished {
+			s.finished = true
+			s.edits, s.statuses = nil, nil
+		}
+	}
+}
+
+// settled reports whether the action's work has ended and git's reads have
+// replaced every prediction it made.
+func (act *runningAction) settled() bool {
+	if !act.ended {
+		return false
+	}
+	for _, s := range act.steps {
+		if len(s.edits) > 0 || len(s.statuses) > 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func (a *App) runningAction(id int) *runningAction {
@@ -801,64 +891,76 @@ func (a *App) runningAction(id int) *runningAction {
 	return nil
 }
 
-// dropAction takes an action's prediction back off the screen.
-func (a *App) dropAction(act *runningAction) {
-	a.actions = slices.DeleteFunc(a.actions, func(other *runningAction) bool { return other == act })
-	a.reshow()
+// workOn returns the action and step whose work on row has yet to finish.
+func (a *App) workOn(row string) (*runningAction, *runningStep, bool) {
+	for _, act := range a.actions {
+		for i := range act.steps {
+			if s := &act.steps[i]; s.row == row && !s.finished {
+				return act, s, true
+			}
+		}
+	}
+	return nil, nil, false
 }
 
-// settle drops finished actions whose every prediction git's reads have
+// settle drops ended actions whose every prediction git's reads have
 // replaced, then shows what is left.
 func (a *App) settle() {
-	a.actions = slices.DeleteFunc(a.actions, func(act *runningAction) bool {
-		return act.finished && len(act.edits) == 0 && len(act.statuses) == 0
-	})
+	a.actions = slices.DeleteFunc(a.actions, (*runningAction).settled)
 	a.reshow()
 }
 
 // reshow derives what screens show from what git last reported and the
 // predictions of the actions still running. With none, they are the same.
 func (a *App) reshow() {
-	if len(a.actions) == 0 {
-		a.snap, a.statuses = a.observed.snap, a.observed.statuses
-		return
-	}
 	var edits []pool.Edit
-	statuses := maps.Clone(a.observed.statuses)
+	var predicted []map[string]pool.Status
 	for _, act := range a.actions {
-		edits = append(edits, act.edits...)
-		maps.Copy(statuses, act.statuses)
+		for _, s := range act.steps {
+			edits = append(edits, s.edits...)
+			if len(s.statuses) > 0 {
+				predicted = append(predicted, s.statuses)
+			}
+		}
 	}
-	a.snap, a.statuses = a.observed.snap.With(edits...), statuses
+	a.snap, a.statuses = a.observed.snap, a.observed.statuses
+	if len(edits) > 0 {
+		a.snap = a.observed.snap.With(edits...)
+	}
+	if len(predicted) > 0 {
+		a.statuses = maps.Clone(a.observed.statuses)
+		for _, statuses := range predicted {
+			maps.Copy(a.statuses, statuses)
+		}
+	}
 }
 
-// working counts the actions whose git work is still running.
+// working counts the actions whose work has yet to end.
 func (a *App) working() int {
 	n := 0
 	for _, act := range a.actions {
-		if !act.finished {
+		if !act.ended {
 			n++
 		}
 	}
 	return n
 }
 
-// workingLabel names the one action whose work is running.
+// workingLabel names the one action whose work has yet to end.
 func (a *App) workingLabel() string {
 	for _, act := range a.actions {
-		if !act.finished {
+		if !act.ended {
 			return act.label
 		}
 	}
 	return ""
 }
 
-// rowVerb is the verb marking row while an action's work on it runs.
+// rowVerb is the verb marking row while a step's work on it has yet to
+// finish.
 func (a *App) rowVerb(row string) (string, bool) {
-	for _, act := range a.actions {
-		if act.row == row && !act.finished {
-			return act.verb, true
-		}
+	if _, s, busy := a.workOn(row); busy {
+		return s.verb, true
 	}
 	return "", false
 }

@@ -277,7 +277,7 @@ func TestEnterChecksOutIdleBranch(t *testing.T) {
 	if a.working() != 1 || cmd == nil {
 		t.Fatal("expected a checkout action to start")
 	}
-	done, ok := find[opDoneMsg](cmd)
+	done, ok := find[stepDoneMsg](cmd)
 	if !ok {
 		t.Fatal("checkout never finished")
 	}

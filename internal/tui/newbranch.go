@@ -44,11 +44,6 @@ func (s *newBranchScreen) update(a *App, msg tea.Msg) tea.Cmd {
 		text, _, _ := strings.Cut(strings.TrimSpace(msg.Content), "\n")
 		msg.Content = strings.TrimSpace(text)
 		return s.forward(msg)
-	case opDoneMsg:
-		if msg.res.err != nil {
-			s.err = msg.res.err.Error()
-		}
-		return nil
 	case tea.KeyPressMsg:
 		switch k := msg.String(); {
 		case keys.Is(k, keymap.TextCancel):
@@ -91,21 +86,31 @@ func (s *newBranchScreen) submit(a *App) tea.Cmd {
 	repo := a.repo
 	if a.snap.Branches[name] != nil {
 		// Already exists: open it rather than fail.
-		return a.runOp(action{row: name, verb: "checking out", label: "checking out " + name, work: func(ctx context.Context) opResult {
+		checkout := step{row: name, verb: "checking out", after: s.showFailure, work: func(ctx context.Context) opResult {
 			res, err := repo.Checkout(ctx, name)
 			if err != nil {
 				return opResult{err: friendly(err)}
 			}
 			return opResult{cd: res.Path, touched: []string{res.Path}, toast: "Opened " + name}
-		}})
+		}}
+		return a.runOp(action{label: "checking out " + name, steps: []step{checkout}})
 	}
-	return a.runOp(action{row: name, verb: "creating", label: "creating " + name, work: func(ctx context.Context) opResult {
+	create := step{row: name, verb: "creating", after: s.showFailure, work: func(ctx context.Context) opResult {
 		path, err := repo.NewBranch(ctx, name, base)
 		if err != nil {
 			return opResult{err: friendly(err)}
 		}
 		return opResult{cd: path, touched: []string{path}, toast: "Created " + name}
-	}})
+	}}
+	return a.runOp(action{label: "creating " + name, steps: []step{create}})
+}
+
+// showFailure keeps the screen's own action's failure in view.
+func (s *newBranchScreen) showFailure(_ *App, res opResult) tea.Cmd {
+	if res.err != nil {
+		s.err = res.err.Error()
+	}
+	return nil
 }
 
 // problem validates the name as typed.

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,7 +44,7 @@ func TestActionLandsAtOnceAndOutlastsStaleSnapshots(t *testing.T) {
 		t.Fatal("a stale snapshot flashed me/a back while git worked")
 	}
 
-	done, ok := find[opDoneMsg](cmd)
+	done, ok := find[stepDoneMsg](cmd)
 	if !ok {
 		t.Fatal("park never finished")
 	}
@@ -79,7 +80,7 @@ func TestFailedActionPutsTheScreenBackAndSaysWhy(t *testing.T) {
 	if !parked(a.snap, "me/a") {
 		t.Fatal("park did not land at once")
 	}
-	done, ok := find[opDoneMsg](cmd)
+	done, ok := find[stepDoneMsg](cmd)
 	if !ok {
 		t.Fatal("park never finished")
 	}
@@ -131,8 +132,8 @@ func TestActionsOnDifferentRowsRunTogether(t *testing.T) {
 		t.Fatalf("a second action on a row still at work should be refused; toast = %+v", a.toast)
 	}
 
-	doneB, okB := find[opDoneMsg](detachB)
-	doneA, okA := find[opDoneMsg](parkA)
+	doneB, okB := find[stepDoneMsg](detachB)
+	doneA, okA := find[stepDoneMsg](parkA)
 	if !okA || !okB {
 		t.Fatal("an action never finished")
 	}
@@ -170,9 +171,14 @@ func TestActionWorkFinishesWithoutItsCommand(t *testing.T) {
 	r.Checkout(1, "me/a")
 	a := newTestApp(t)
 	press(a, keys.Key(keymap.HomePark)) // dv quits before running the command
+	var ran []string
+	a.runOp(action{label: "tidying", steps: []step{tidy("me/x", true, &ran, nil), tidy("me/y", true, &ran, nil)}})
 	a.running.Wait()
 	if out, err := exec.Command("git", "-C", r.Slot(1), "symbolic-ref", "-q", "HEAD").CombinedOutput(); err == nil {
 		t.Fatalf("dev-1 still holds %s; the park's work did not run to the end", out)
+	}
+	if len(ran) != 2 {
+		t.Fatalf("ran %d of 2 steps before dv let go", len(ran))
 	}
 }
 
@@ -186,8 +192,7 @@ func TestPredictedStatusesWaitForAStatusReadAfterTheWork(t *testing.T) {
 		t.Fatalf("status before the action = %+v, want dirty", earlier.st)
 	}
 
-	cmd := a.runOp(action{
-		label:    "cleaning dev-1",
+	cmd := a.runOp(action{label: "cleaning dev-1", steps: []step{{
 		statuses: map[string]pool.Status{r.Slot(1): {CheckedAt: time.Now()}},
 		work: func(context.Context) opResult {
 			if err := os.Remove(scratch); err != nil {
@@ -195,7 +200,7 @@ func TestPredictedStatusesWaitForAStatusReadAfterTheWork(t *testing.T) {
 			}
 			return opResult{}
 		},
-	})
+	}}})
 	if a.statuses[r.Slot(1)].Dirty {
 		t.Fatal("the predicted status does not show")
 	}
@@ -204,7 +209,7 @@ func TestPredictedStatusesWaitForAStatusReadAfterTheWork(t *testing.T) {
 		t.Fatal("a status read before the action replaced its prediction")
 	}
 
-	done, ok := find[opDoneMsg](cmd)
+	done, ok := find[stepDoneMsg](cmd)
 	if !ok {
 		t.Fatal("the action never finished")
 	}
@@ -221,4 +226,165 @@ func TestPredictedStatusesWaitForAStatusReadAfterTheWork(t *testing.T) {
 	if len(a.actions) != 0 || a.statuses[r.Slot(1)].Dirty {
 		t.Fatalf("actions = %d, status = %+v; want git's clean status to take over", len(a.actions), a.statuses[r.Slot(1)])
 	}
+}
+
+// finishAction hands a each step report cmd leads to, up to the action's
+// last, and returns what the last one asked for.
+func finishAction(t *testing.T, a *App, cmd tea.Cmd) tea.Cmd {
+	t.Helper()
+	for {
+		msg, ok := find[stepDoneMsg](cmd)
+		if !ok {
+			t.Fatal("a step never finished")
+		}
+		_, cmd = a.Update(msg)
+		if msg.last {
+			return cmd
+		}
+	}
+}
+
+// tidy is a step on branch's row whose prediction parks it and whose work
+// notes that it ran, then fails with err.
+func tidy(branch string, independent bool, ran *[]string, err error) step {
+	return step{row: branch, verb: "tidying", independent: independent, edits: []pool.Edit{pool.Parked(branch)},
+		work: func(context.Context) opResult {
+			*ran = append(*ran, branch)
+			return opResult{err: err}
+		}}
+}
+
+func TestStepsRunInTurnAndOneThatStandsAloneFailsAlone(t *testing.T) {
+	r := testrepo.New(t, 3)
+	for i, branch := range []string{"me/a", "me/b", "me/c"} {
+		r.Checkout(i+1, branch)
+	}
+	a := newTestApp(t)
+	var ran []string
+	var results []opResult
+	cmd := a.runOp(action{label: "tidying", steps: []step{
+		tidy("me/a", true, &ran, nil),
+		tidy("me/b", true, &ran, errors.New("me/b refused")),
+		tidy("me/c", true, &ran, nil),
+	}, done: func(_ *App, got []opResult) tea.Cmd {
+		results = got
+		return nil
+	}})
+	for _, branch := range []string{"me/a", "me/b", "me/c"} {
+		if verb, _ := a.rowVerb(branch); !parked(a.snap, branch) || verb != "tidying" {
+			t.Fatalf("%s is not shown landed and marked at once", branch)
+		}
+	}
+	if a.workingLabel() != "tidying" {
+		t.Fatalf("activity = %q, want the action's label", a.workingLabel())
+	}
+	if a.runOp(action{label: "parking me/c", steps: []step{{row: "me/c", work: func(context.Context) opResult { return opResult{} }}}}) != nil {
+		t.Fatal("an action started on a row a queued step holds")
+	}
+
+	_, cmd = a.Update(mustFind[stepDoneMsg](t, cmd))
+	_, cmd = a.Update(mustFind[stepDoneMsg](t, cmd))
+	if parked(a.snap, "me/b") || !strings.Contains(a.toast.text, "me/b refused") {
+		t.Fatal("the failed step's prediction should go at once, with the reason")
+	}
+	if verb, _ := a.rowVerb("me/c"); !parked(a.snap, "me/c") || verb != "tidying" {
+		t.Fatal("the step after a failure that stands alone should still be coming")
+	}
+	finishAction(t, a, cmd)
+	if strings.Join(ran, " ") != "me/a me/b me/c" {
+		t.Fatalf("ran %v, want each step in turn", ran)
+	}
+	if len(results) != 3 || results[1].err == nil || results[0].err != nil || results[2].err != nil {
+		t.Fatalf("done got %+v, want three results with the second failed", results)
+	}
+}
+
+func TestAFailedStepEndsTheActionWhenTheRestDependOnIt(t *testing.T) {
+	r := testrepo.New(t, 2)
+	r.Checkout(1, "me/a")
+	r.Checkout(2, "me/b")
+	a := newTestApp(t)
+	var ran []string
+	var results []opResult
+	cmd := a.runOp(action{label: "setting up", steps: []step{
+		tidy("me/a", false, &ran, errors.New("me/a refused")),
+		tidy("me/b", false, &ran, nil),
+	}, done: func(_ *App, got []opResult) tea.Cmd {
+		results = got
+		return nil
+	}})
+	finished := mustFind[stepDoneMsg](t, cmd)
+	if !finished.last {
+		t.Fatal("the failure did not end the action")
+	}
+	a.Update(finished)
+	a.running.Wait()
+	if verb, marked := a.rowVerb("me/b"); parked(a.snap, "me/b") || marked {
+		t.Fatalf("me/b still shows as coming (%q)", verb)
+	}
+	if strings.Join(ran, " ") != "me/a" || len(results) != 1 || len(a.actions) != 0 {
+		t.Fatalf("ran %v, results %+v, %d actions left; want me/a alone", ran, results, len(a.actions))
+	}
+}
+
+// A failure says why and reads the worktree's status again, so pressing the
+// key again asks from what git now reports, not the status that let the
+// failed attempt start.
+func TestAFailureRechecksTheWorktreeItTouched(t *testing.T) {
+	r := testrepo.New(t, 1)
+	r.Checkout(1, "me/a")
+	a := newTestApp(t)
+	r.Write(r.Slot(1), "late.txt", "written after dv read its status")
+
+	_, after := a.Update(mustFind[stepDoneMsg](t, press(a, keys.Key(keymap.HomePark))))
+	recheck, ok := find[statusMsg](after)
+	if !ok || recheck.path != r.Slot(1) {
+		t.Fatal("the failed park did not read dev-1's status again")
+	}
+	a.Update(recheck)
+	if !a.statuses[r.Slot(1)].Dirty {
+		t.Fatal("dev-1 still shows clean")
+	}
+	press(a, keys.Key(keymap.HomePark))
+	if len(a.actions) != 0 {
+		t.Fatal("a second park started from the stale status")
+	}
+}
+
+// Actions run together, so their reports go to the code that started each,
+// not to whichever screen is on top.
+func TestAStepReportsToWhatStartedIt(t *testing.T) {
+	r := testrepo.New(t, 2)
+	r.Checkout(1, "me/a")
+	r.Checkout(2, "me/b")
+	a := newTestApp(t)
+	press(a, keys.Key(keymap.HomeNew))
+	newBranch, ok := a.top().(*newBranchScreen)
+	if !ok {
+		t.Fatalf("top screen is %T", a.top())
+	}
+
+	other := a.runOp(action{label: "tidying me/a", steps: []step{{row: "me/a", work: func(context.Context) opResult {
+		return opResult{err: errors.New("another action failed")}
+	}}}})
+	a.Update(mustFind[stepDoneMsg](t, other))
+	if newBranch.err != "" {
+		t.Fatalf("the new-branch screen shows another action's failure: %q", newBranch.err)
+	}
+
+	typeText(a, "me/new")
+	a.Update(mustFind[stepDoneMsg](t, press(a, "enter")))
+	if !strings.Contains(newBranch.err, "no free worktree") {
+		t.Fatalf("err = %q, want its own failure", newBranch.err)
+	}
+}
+
+func mustFind[T tea.Msg](t *testing.T, cmd tea.Cmd) T {
+	t.Helper()
+	msg, ok := find[T](cmd)
+	if !ok {
+		var zero T
+		t.Fatalf("no %T came", zero)
+	}
+	return msg
 }

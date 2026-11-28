@@ -270,7 +270,7 @@ func (h *homeScreen) activate(a *App) tea.Cmd {
 	if r.kind == rowRemote {
 		verb = "fetching"
 	}
-	checkout := action{row: name, verb: verb, label: verb + " " + name, work: func(ctx context.Context) opResult {
+	checkout := step{row: name, verb: verb, work: func(ctx context.Context) opResult {
 		res, err := repo.Checkout(ctx, name)
 		if err != nil {
 			return opResult{err: friendly(err)}
@@ -280,7 +280,7 @@ func (h *homeScreen) activate(a *App) tea.Cmd {
 	if slot, ok := a.snap.NextFreeSlot(a.statuses, a.sessions); ok {
 		checkout.edits = []pool.Edit{pool.CheckedOut(name, slot.Path)}
 	}
-	return a.runOp(checkout)
+	return a.runOp(action{label: verb + " " + name, steps: []step{checkout}})
 }
 
 func (h *homeScreen) park(a *App) tea.Cmd {
@@ -288,33 +288,37 @@ func (h *homeScreen) park(a *App) tea.Cmd {
 	if !ok || r.kind == rowRemote {
 		return nil
 	}
-	name, repo := r.name, a.repo
+	name, repo, wt := r.name, a.repo, r.b.Worktree
 	if r.kind == rowParked {
-		return a.runOp(action{row: name, verb: "unparking", label: "unparking " + name, edits: []pool.Edit{pool.Unparked(name)}, work: func(ctx context.Context) opResult {
+		unpark := step{row: name, verb: "unparking", edits: []pool.Edit{pool.Unparked(name)}, work: func(ctx context.Context) opResult {
 			if err := repo.Unpark(ctx, name); err != nil {
 				return opResult{err: err}
 			}
 			return opResult{toast: "Unparked " + name + " (search to find it)"}
-		}})
+		}}
+		return a.runOp(action{label: "unparking " + name, steps: []step{unpark}})
 	}
 	do := func() tea.Cmd {
-		return a.runOp(action{row: name, verb: "parking", label: "parking " + name, edits: []pool.Edit{pool.Parked(name)}, work: func(ctx context.Context) opResult {
+		park := step{row: name, verb: "parking", edits: []pool.Edit{pool.Parked(name)}, work: func(ctx context.Context) opResult {
+			var res opResult
+			if wt != "" {
+				res.touched = []string{wt}
+			}
 			if _, err := repo.Park(ctx, name, pool.RefuseChanges); err != nil {
-				return opResult{err: friendly(err)}
+				res.err = friendly(err)
+				return res
 			}
-			res := opResult{toast: "Parked " + name}
-			if r.b.Worktree != "" {
-				res.touched = []string{r.b.Worktree}
-			}
+			res.toast = "Parked " + name
 			return res
-		}})
+		}}
+		return a.runOp(action{label: "parking " + name, steps: []step{park}})
 	}
 	if r.kind == rowCheckedOut {
 		if err := h.checkReleasable(a, r); err != nil {
 			a.notify(levelWarn, err.Error())
 			return nil
 		}
-		if len(a.sessions[r.b.Worktree]) > 0 {
+		if len(a.sessions[wt]) > 0 {
 			a.confirm("park", []string{stBold.Render(name), "",
 				"A Claude session is running in this worktree. Parking detaches it, so the session will find itself on " + a.repo.Base + " instead of " + name + ".",
 			}, false, "park anyway", do)
@@ -335,12 +339,16 @@ func (h *homeScreen) release(a *App) tea.Cmd {
 	}
 	name, repo, wt := r.name, a.repo, r.b.Worktree
 	do := func() tea.Cmd {
-		return a.runOp(action{row: name, verb: "detaching", label: "detaching " + name, edits: []pool.Edit{pool.Detached(name)}, work: func(ctx context.Context) opResult {
+		detach := step{row: name, verb: "detaching", edits: []pool.Edit{pool.Detached(name)}, work: func(ctx context.Context) opResult {
+			res := opResult{touched: []string{wt}}
 			if _, err := repo.Detach(ctx, name, pool.RefuseChanges); err != nil {
-				return opResult{err: friendly(err)}
+				res.err = friendly(err)
+				return res
 			}
-			return opResult{toast: "Freed the worktree holding " + name + "; the branch is kept", touched: []string{wt}}
-		}})
+			res.toast = "Freed the worktree holding " + name + "; the branch is kept"
+			return res
+		}}
+		return a.runOp(action{label: "detaching " + name, steps: []step{detach}})
 	}
 	if len(a.sessions[wt]) > 0 {
 		a.confirm("detach", []string{stBold.Render(name), "",
@@ -395,16 +403,19 @@ func (h *homeScreen) remove(a *App) tea.Cmd {
 	}
 	wt := r.b.Worktree
 	a.confirm("remove", append([]string{stBold.Render(name), ""}, lines...), danger, "remove", func() tea.Cmd {
-		return a.runOp(action{row: name, verb: "deleting", label: "deleting " + name, edits: []pool.Edit{pool.Removed(name)}, work: func(ctx context.Context) opResult {
-			if _, err := repo.Remove(ctx, name, pool.RefuseChanges); err != nil {
-				return opResult{err: friendly(err)}
-			}
-			res := opResult{toast: "Deleted " + name}
+		remove := step{row: name, verb: "deleting", edits: []pool.Edit{pool.Removed(name)}, work: func(ctx context.Context) opResult {
+			var res opResult
 			if wt != "" {
 				res.touched = []string{wt}
 			}
+			if _, err := repo.Remove(ctx, name, pool.RefuseChanges); err != nil {
+				res.err = friendly(err)
+				return res
+			}
+			res.toast = "Deleted " + name
 			return res
-		}})
+		}}
+		return a.runOp(action{label: "deleting " + name, steps: []step{remove}})
 	})
 	return nil
 }
@@ -509,8 +520,8 @@ func sessionsLine(sessions []pool.Session) string {
 		byRuntime[s.Runtime] = append(byRuntime[s.Runtime], sessionWords(s))
 	}
 	groups := make([]string, 0, len(runtimes))
-	for _, runtime := range runtimes {
-		groups = append(groups, stMuted.Render(runtime+": ")+strings.Join(byRuntime[runtime], stMuted.Render(", ")))
+	for _, name := range runtimes {
+		groups = append(groups, stMuted.Render(name+": ")+strings.Join(byRuntime[name], stMuted.Render(", ")))
 	}
 	return strings.Join(groups, stMuted.Render(" · "))
 }
