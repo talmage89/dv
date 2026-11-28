@@ -82,6 +82,33 @@ func TestLocateSubmoduleInsideAWorktree(t *testing.T) {
 	locateIn(t, filepath.Join(r.Main, "vendor", "library"), "project")
 }
 
+// git lists a submodule's main worktree as its git directory inside the
+// superproject's .git, so the clone dv offers to set up, and would register,
+// must come from the submodule's working tree instead.
+func TestLocateUnregisteredSubmoduleOffersItsWorkingTree(t *testing.T) {
+	home := testrepo.Isolate(t)
+	library := testrepo.Build(t, filepath.Join(home, "library"), testrepo.Beside, 0)
+	r := testrepo.Build(t, filepath.Join(home, "project"), testrepo.Beside, 0)
+	r.Git(r.Main, "submodule", "add", "-q", library.Main, "vendor/library")
+	submodule := filepath.Join(r.Main, "vendor", "library")
+	for _, dir := range []string{submodule, mkdir(t, filepath.Join(submodule, "docs"))} {
+		location, err := config.Locate(context.Background(), dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if location != (config.InRepository{Main: submodule}) {
+			t.Fatalf("Locate(%s) = %#v, want the submodule's working tree %s", dir, location, submodule)
+		}
+	}
+	registered, err := config.Register(context.Background(), config.Beside(submodule))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if registration, _ := registered.Registration(context.Background()); registration.Main != submodule {
+		t.Fatalf("registered main %s, want %s", registration.Main, submodule)
+	}
+}
+
 func TestLocateUnregisteredRepository(t *testing.T) {
 	home := testrepo.Isolate(t)
 	registered := testrepo.Build(t, filepath.Join(home, "registered"), testrepo.Beside, 0)

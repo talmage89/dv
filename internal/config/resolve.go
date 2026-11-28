@@ -357,5 +357,17 @@ func mainWorktree(ctx context.Context, path string) (string, error) {
 	if len(worktrees) == 0 || worktrees[0].Bare {
 		return "", fmt.Errorf("%s: bare repositories are not supported", path)
 	}
-	return worktrees[0].Path, nil
+	main := worktrees[0].Path
+	// git lists a submodule's main worktree as the submodule's git directory,
+	// which has no .git of its own; the working tree is where that
+	// directory's core.worktree points.
+	listedGitDirectory := exists(main) && !exists(filepath.Join(main, ".git"))
+	if !listedGitDirectory {
+		return main, nil
+	}
+	workingTree, err := gitx.Run(ctx, main, "rev-parse", "--path-format=absolute", "--show-toplevel")
+	if err != nil {
+		return "", fmt.Errorf("%s has no working tree dv can find: %s", path, gitx.Message(err))
+	}
+	return workingTree, nil
 }
