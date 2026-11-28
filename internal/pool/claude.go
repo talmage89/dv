@@ -123,7 +123,7 @@ func claudeCwds(ctx context.Context) []string {
 }
 
 // runtimeOutput runs a command that asks after Claude Code's sessions and
-// returns what it printed. As git is, a command whose context ends is sent
+// returns what it printed. Like git, a command whose context ends is sent
 // SIGTERM and killed if it is still running after runtimeGrace, and a child
 // it leaves holding its output, which would hold up the answer for as long as
 // the child lives, is waited for no longer than that.

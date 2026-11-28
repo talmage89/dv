@@ -60,7 +60,7 @@ func endOnceCreated(t *testing.T, started string, end context.CancelFunc) {
 	}()
 }
 
-// A cancelled checkout is signalled while its hook runs. git must get the
+// A cancelled checkout is signaled while its hook runs. git must get the
 // chance to remove its lock, or every later change of HEAD in the worktree
 // fails until someone deletes it, and the hook, still running and holding
 // git's output open, must not hold up the return.

@@ -111,7 +111,7 @@ func RunInput(ctx context.Context, dir string, stdin []byte, args ...string) ([]
 	return stdout.Bytes(), nil
 }
 
-// cancelGrace is how long git has to exit once signalled, and how long dv
+// cancelGrace is how long git has to exit once signaled, and how long dv
 // waits for the output of a child that outlives git, such as ssh still
 // connecting when a fetch is cancelled or a hook's background job.
 const cancelGrace = 2 * time.Second
