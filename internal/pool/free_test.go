@@ -246,6 +246,80 @@ func TestFailedDetachPutsStashedChangesBack(t *testing.T) {
 	}
 }
 
+// holdRefUpdates installs a hook that holds every update of ref in f's
+// worktrees once the transaction reaches state, first creating started, so a
+// test can end git's context while git is still at work.
+func (f *fixture) holdRefUpdates(ref, state, started string) {
+	f.t.Helper()
+	common := f.git(f.main, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	f.write(filepath.Join(common, "hooks"), "reference-transaction", `#!/bin/sh
+[ "$1" = `+state+` ] || exit 0
+grep -q ' `+ref+`$' || exit 0
+touch '`+started+`'
+sleep 2
+`)
+	if err := os.Chmod(filepath.Join(common, "hooks", "reference-transaction"), 0o755); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// cancelOnceCreated returns a context that ends once started exists.
+func cancelOnceCreated(t *testing.T, started string) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go func() {
+		defer cancel()
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if _, err := os.Stat(started); err == nil {
+				return
+			}
+		}
+	}()
+	return ctx
+}
+
+// A signal ends dv's context while git checks out the base ref. The detach
+// must say it failed, since dev-1 still holds the branch, and name the stash
+// entry holding the changes.
+func TestCancelledDetachSaysTheWorktreeKeptTheBranch(t *testing.T) {
+	f := changedFixture(t, 1)
+	started := filepath.Join(f.dir, "checkout-started")
+	f.holdRefUpdates("HEAD", "prepared", started)
+
+	freed, err := f.repo.Detach(cancelOnceCreated(t, started), "me/work", StashChanges)
+	if err == nil {
+		t.Fatalf("the detach reported success (warning %q)", freed.Warning)
+	}
+	if head := f.git(f.slot(1), "symbolic-ref", "--short", "HEAD"); head != "me/work" {
+		t.Fatalf("dev-1 is on %q; the test means the checkout to stop before HEAD moved", head)
+	}
+	if freed.Stash == "" || !strings.Contains(err.Error(), freed.Stash) {
+		t.Fatalf("err = %v, freed = %+v; want both to name the stash entry", err, freed)
+	}
+	if untracked := f.git(f.main, "show", "--name-only", "--format=", freed.Stash+"^3"); untracked != "untracked.txt" {
+		t.Fatalf("the stash entry holds untracked files %q", untracked)
+	}
+}
+
+// A signal ends dv's context once git has stored the stash entry but before
+// git stash returns. The entry's commit is the only way to it, so the
+// failure must name it.
+func TestCancelledStashNamesTheEntryGitStored(t *testing.T) {
+	f := changedFixture(t, 1)
+	started := filepath.Join(f.dir, "stash-stored")
+	f.holdRefUpdates("refs/stash", "committed", started)
+
+	freed, err := f.repo.Detach(cancelOnceCreated(t, started), "me/work", StashChanges)
+	if err == nil {
+		t.Fatalf("the detach reported success (warning %q)", freed.Warning)
+	}
+	stored := f.git(f.main, "rev-parse", "refs/stash")
+	if freed.Stash != stored || !strings.Contains(err.Error(), stored) {
+		t.Fatalf("err = %v, freed = %+v; want both to name %s", err, freed, stored)
+	}
+}
+
 func TestFailedDetachDiscardsNothing(t *testing.T) {
 	f := changedFixture(t, 1)
 	f.breakBase()

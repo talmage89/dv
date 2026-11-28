@@ -35,7 +35,9 @@ func stashChanges(ctx context.Context, worktree, message string) (string, error)
 		return "", nil
 	}
 
-	commit, found, listErr := stashWithToken(ctx, worktree, token)
+	// The entry is looked for even once ctx is done: a push that ctx cut short
+	// may have stored it, and its commit is then the only way to it.
+	commit, found, listErr := stashWithToken(context.WithoutCancel(ctx), worktree, token)
 	switch {
 	case listErr != nil && !pushed:
 		return "", fmt.Errorf("%s; and dv could not read the stash list to see whether git stored %q: %w", gitx.Message(pushErr), message, listErr)

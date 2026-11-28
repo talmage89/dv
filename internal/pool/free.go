@@ -174,7 +174,7 @@ func (r *Repo) free(ctx context.Context, snap *Snapshot, branch, verb string, ch
 func detachKeeping(ctx context.Context, freed Freed, branch, target string) (Freed, error) {
 	moved, err := detachWorktree(ctx, freed.Worktree, branch, target, false)
 	if err != nil && !moved {
-		return Freed{}, fmt.Errorf("detach %s: %s", branch, gitx.Message(err))
+		return Freed{}, detachFailure(ctx, freed, branch, target, err)
 	}
 	if err != nil {
 		freed.warn(gitx.Message(err))
@@ -194,7 +194,7 @@ func detachDiscarding(ctx context.Context, freed Freed, branch, target string, c
 	}
 	moved, err := detachWorktree(ctx, freed.Worktree, branch, target, true)
 	if err != nil && !moved {
-		return Freed{}, fmt.Errorf("detach %s: %s", branch, gitx.Message(err))
+		return Freed{}, detachFailure(ctx, freed, branch, target, err)
 	}
 	if err != nil {
 		freed.warn(gitx.Message(err))
@@ -276,7 +276,7 @@ func detachStashing(ctx context.Context, freed Freed, branch, target, message st
 	freed.Stash = stash
 	moved, err := detachWorktree(ctx, freed.Worktree, branch, target, false)
 	if err != nil && !moved {
-		failure := fmt.Errorf("detach %s: %s", branch, gitx.Message(err))
+		failure := detachFailure(ctx, freed, branch, target, err)
 		return restoreAfter(ctx, freed, failure)
 	}
 	if err != nil {
@@ -294,11 +294,35 @@ func detachWorktree(ctx context.Context, worktree, branch, target string, force 
 		args = append(args, "--force")
 	}
 	if _, err := gitx.Run(ctx, worktree, append(args, target)...); err != nil {
-		head, _ := gitx.Run(ctx, worktree, "symbolic-ref", "--quiet", "--short", "HEAD")
-		return head != branch, err
+		return headLeft(ctx, worktree, branch), err
 	}
 	return true, nil
 }
+
+// detachFailure says why the checkout detaching branch failed, leaving HEAD
+// on branch. A checkout that ctx cut short can have left the worktree's files
+// partly at target, so the failure says so and how to put them back.
+func detachFailure(ctx context.Context, freed Freed, branch, target string, err error) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("detach %s was cancelled partway: %s still holds it, though its files may be partly at %s (git checkout --force %s puts them back)",
+			branch, baseName(freed.Worktree), target, branch)
+	}
+	return fmt.Errorf("detach %s: %s", branch, gitx.Message(err))
+}
+
+// headLeft reports whether worktree's HEAD no longer holds branch: it is
+// detached or on another branch. HEAD is read even once ctx is done, since a
+// checkout that ctx cut short is the case that must not pass for one that
+// moved. A HEAD that cannot be read has not been seen to leave.
+func headLeft(ctx context.Context, worktree, branch string) bool {
+	head, err := gitx.Run(context.WithoutCancel(ctx), worktree, "symbolic-ref", "--quiet", "--short", "HEAD")
+	detached := gitx.ExitCode(err) == symbolicRefNotSymbolic
+	return detached || (err == nil && head != branch)
+}
+
+// symbolicRefNotSymbolic is git symbolic-ref --quiet's exit status for a HEAD
+// that names no branch.
+const symbolicRefNotSymbolic = 1
 
 // unfree checks branch out again in the worktree free took it from, and puts
 // back any stash free made, after a later step of an action failed. It
@@ -322,10 +346,14 @@ func (r *Repo) unfree(ctx context.Context, branch string, freed Freed, failure e
 
 // restoreAfter puts back the stash freed made, if any, after failure undid
 // the rest of an action. It returns failure, adding where the changes are if
-// they could not be put back.
+// they could not be put back. Once ctx is done it runs no more git, so the
+// changes stay in the stash.
 func restoreAfter(ctx context.Context, freed Freed, failure error) (Freed, error) {
 	if freed.Stash == "" {
 		return Freed{}, failure
+	}
+	if ctx.Err() != nil {
+		return freed, fmt.Errorf("%w; its changes are in the stash as %s", failure, freed.Stash)
 	}
 	if err := restoreStash(ctx, freed.Worktree, freed.Stash); err != nil {
 		return freed, fmt.Errorf("%w; %w", failure, err)
