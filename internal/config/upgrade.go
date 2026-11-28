@@ -86,10 +86,10 @@ func (NoRepository) upgradedRepository()        {}
 //
 // An older setup is [dev] in the global git config, or, before this version
 // has opened a context, a clone whose worktrees follow the older layout where
-// dv stands. Upgrade registers the older dv's repository
-// as a context named after its clone, the one dev.repo names or else that
-// clone, and writes its root, prefix and every other repository setting
-// explicitly, so no worktree or pool directory moves. envLine becomes the
+// dv stands. Upgrade registers the older dv's repository as a context named
+// after its clone, the one dev.repo names or else that clone, and writes its
+// root, prefix and every other repository setting explicitly, so no worktree
+// or pool directory moves. envLine becomes the
 // context's env suffix file and the older exec history becomes its own; user,
 // emails, palette and runJobs go to the shared file. A setting the older dv
 // derived by a rule this version keeps, envSource from the root and base from
@@ -122,6 +122,10 @@ func Upgrade(ctx context.Context, selector string) (Upgraded, bool, error) {
 	// stays forgotten.
 	neverOpened := !exists(recent)
 	if !fromGitConfig && !neverOpened {
+		// Nothing older can be carried from now on, so an empty shared file
+		// marks the upgrade done and later runs skip reading the global git
+		// config. Failing to write it only costs them that read.
+		_ = createEmpty(shared.Path)
 		return Upgraded{}, false, nil
 	}
 	repository, found := older.repository(ctx, standingDir(selector))
@@ -485,6 +489,18 @@ func olderUnderstood(key Key, value string) bool {
 	default:
 		return true
 	}
+}
+
+// createEmpty creates an empty file at path unless one is there already.
+func createEmpty(path string) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if errors.Is(err, fs.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return file.Close()
 }
 
 func exists(path string) bool {

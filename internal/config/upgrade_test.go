@@ -320,6 +320,11 @@ func TestUpgradeWithoutDevStopsOnceAContextIsOpened(t *testing.T) {
 	if upgraded, done := upgrade(t); done {
 		t.Fatalf("upgraded after a context was opened and forgotten: %+v", upgraded)
 	}
+	// Nothing can be carried any more, so the upgrade is marked done.
+	shared, _ := config.SharedFile()
+	if got := readFile(t, shared.Path); got != "" {
+		t.Fatalf("shared file = %q, want it empty", got)
+	}
 }
 
 // A run killed after it took the settings lock leaves the settings directory
