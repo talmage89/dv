@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -88,4 +90,56 @@ func upgradeNotice(upgraded config.Upgraded) []string {
 	return append(notice,
 		"dv ignores [dev] from now on. Once no older dv needs it, remove it with:",
 		"  git config --global --remove-section dev")
+}
+
+// repoRetired explains what replaced the stored repository, for `dv repo`
+// and `dv config repo`.
+const repoRetired = "dv finds the repository from where you stand, in any worktree of a context's repository or anywhere under its pool directory. " +
+	"Run dv inside a clone to set it up as a context, or set DEV_REPO to a context's name or path to pick one for a shell"
+
+// envLine shows or replaces a context's env suffix as one line, the way the
+// envLine setting did before the suffix became a file.
+func envLine(location config.Location, args []string) int {
+	in, ok := location.(config.InContext)
+	if !ok {
+		return fail(fmt.Errorf("envLine is a context's env suffix: run dv config inside a context, or set %s to one", config.SelectorEnvVar))
+	}
+	path := in.Context.EnvSuffixPath()
+	suffix, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fail(err)
+	}
+	lines := strings.TrimRight(string(suffix), "\n")
+
+	switch {
+	case len(args) > 1:
+		fmt.Fprintln(os.Stderr, "usage: dv config envLine [<line> | --unset] (quote a line that has spaces)")
+		return 2
+	case len(args) == 0 && lines == "":
+		fmt.Fprintf(os.Stderr, "The env suffix is empty. Set it with dv config envLine <line>, or write %s.\n", path)
+	case len(args) == 0:
+		fmt.Println(lines)
+	case args[0] == "--unset":
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fail(err)
+		}
+		fmt.Printf("removed the env suffix %s\n", path)
+	default:
+		line := strings.TrimSpace(args[0])
+		if line == "" {
+			return fail(errors.New("envLine needs a value; remove the env suffix with --unset"))
+		}
+		staged := path + ".new"
+		if err := os.WriteFile(staged, []byte(line+"\n"), 0o644); err != nil {
+			return fail(err)
+		}
+		if err := os.Rename(staged, path); err != nil {
+			return fail(err)
+		}
+		fmt.Printf("set the env suffix in %s\n", path)
+		if replaced := strings.Count(lines, "\n") + 1; lines != "" && replaced > 1 {
+			fmt.Fprintf(os.Stderr, "note: this replaced a suffix of %d lines; the file holds as many as you need, so edit it to keep several\n", replaced)
+		}
+	}
+	return 0
 }

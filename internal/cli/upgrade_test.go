@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -110,5 +111,67 @@ func TestUpgradeNoticeForAnOlderPoolWithoutDev(t *testing.T) {
 	want := "dv: found an older pool, so ~/code/app is now the context app, with its pool at ~/code/app-worktrees and its settings in ~/config/dv.\n"
 	if code != 0 || notice != want {
 		t.Fatalf("exit %d, stderr %q, want %q", code, notice, want)
+	}
+}
+
+func TestConfigRepoExplainsContexts(t *testing.T) {
+	testrepo.New(t, 1)
+	for _, args := range [][]string{{"config", "repo"}, {"config", "repo", "/somewhere"}, {"repo"}} {
+		var code int
+		out := captureStderr(t, func() { code = Main(context.Background(), args, "test") })
+		if code != 2 || !strings.Contains(out, "dv finds the repository from where you stand") || !strings.Contains(out, "Run dv inside a clone") {
+			t.Errorf("dv %s: exit %d, stderr %q", strings.Join(args, " "), code, out)
+		}
+	}
+}
+
+func TestConfigEnvLineWritesTheEnvSuffix(t *testing.T) {
+	r := testrepo.New(t, 1)
+	ctx := context.Background()
+	suffix := r.Context.EnvSuffixPath()
+	run := func(args ...string) (code int, stdout, stderr string) {
+		stderr = captureStderr(t, func() {
+			stdout = captureStdout(t, func() { code = Main(ctx, append([]string{"config", "envLine"}, args...), "test") })
+		})
+		return code, stdout, stderr
+	}
+
+	if code, stdout, stderr := run(); code != 0 || stdout != "" || !strings.Contains(stderr, "The env suffix is empty") {
+		t.Fatalf("with no suffix: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if code, stdout, _ := run(" DATABASE_URL=postgres://localhost/app-{name} "); code != 0 || stdout != "set the env suffix in "+suffix+"\n" {
+		t.Fatalf("set: exit %d, stdout %q", code, stdout)
+	}
+	if data, _ := os.ReadFile(suffix); string(data) != "DATABASE_URL=postgres://localhost/app-{name}\n" {
+		t.Fatalf("env suffix = %q", data)
+	}
+	if code, stdout, _ := run(); code != 0 || stdout != "DATABASE_URL=postgres://localhost/app-{name}\n" {
+		t.Fatalf("show: exit %d, stdout %q", code, stdout)
+	}
+
+	// Replacing a suffix of several lines says so.
+	if err := os.WriteFile(suffix, []byte("A={name}\nB=1\nC=2\n\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := run("D=1"); code != 0 || !strings.Contains(stderr, "replaced a suffix of 3 lines") {
+		t.Fatalf("replace: exit %d, stderr %q", code, stderr)
+	}
+
+	if code, _, _ := run("--unset"); code != 0 {
+		t.Fatalf("unset: exit %d", code)
+	}
+	if _, err := os.Stat(suffix); !os.IsNotExist(err) {
+		t.Fatalf("the suffix remains: %v", err)
+	}
+	if code, _, _ := run("a", "b"); code != 2 {
+		t.Fatalf("two values: exit %d", code)
+	}
+	if code, _, _ := run(""); code != 1 {
+		t.Fatalf("an empty value: exit %d", code)
+	}
+
+	t.Chdir(r.Dir)
+	if code, _, stderr := run("X=1"); code != 1 || !strings.Contains(stderr, "inside a context") {
+		t.Fatalf("outside a context: exit %d, stderr %q", code, stderr)
 	}
 }

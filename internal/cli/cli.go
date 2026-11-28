@@ -35,7 +35,7 @@ var removed = map[string]string{
 	"init":     "use `dv scale <n>`",
 	"add":      "use `dv scale <n>`",
 	"user":     "use `dv config user [<name>|--unset]`",
-	"repo":     "dv manages the context you run it in; set DEV_REPO to a context's name or path to pick another",
+	"repo":     repoRetired,
 	"branches": "run `dv` for the interface, or `dv ls` for a plain list",
 	"migrate":  "the old alias setup is long gone",
 	"tutorial": "run `dv` and press ? for keys",
@@ -703,6 +703,13 @@ func (s *session) config(args []string) int {
 		return 0
 	}
 
+	switch args[0] {
+	case "repo":
+		fmt.Fprintf(os.Stderr, "dv: repo is no longer a setting: %s.\n", repoRetired)
+		return 2
+	case "envLine":
+		return envLine(location, args[1:])
+	}
 	key := config.Key(args[0])
 	spec, ok := config.SpecFor(key)
 	if !ok {
