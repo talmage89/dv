@@ -429,6 +429,9 @@ func TestRemoveFileGoesThroughNoSymbolicLink(t *testing.T) {
 			t.Errorf("removeFile(%s) reported success", through)
 		}
 	}
+	if err := removeFile(worktree, "real/dir/link/victim.txt"); err == nil || err.Error() != "real/dir/link/victim.txt is beyond the symbolic link real/dir/link" {
+		t.Errorf("removeFile through a link says %v; want it to name the link", err)
+	}
 	if err := removeFile(worktree, "empty"); err == nil {
 		t.Error("removeFile deleted a directory")
 	}

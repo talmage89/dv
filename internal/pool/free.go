@@ -377,7 +377,7 @@ func removeFile(worktree, file string) error {
 			return err
 		}
 		if info.Mode()&fs.ModeSymlink != 0 {
-			return fmt.Errorf("kept %s: %s is a symbolic link", file, dir)
+			return fmt.Errorf("%s is beyond the symbolic link %s", file, dir)
 		}
 	}
 	full := filepath.Join(worktree, file)
