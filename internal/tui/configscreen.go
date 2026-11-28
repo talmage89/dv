@@ -126,9 +126,15 @@ func (s *configScreen) update(a *App, msg tea.Msg) tea.Cmd {
 	return nil
 }
 
+// save writes the row's setting to the file its shown value came from, so
+// editing a context's override changes the override; a value no file holds
+// goes to the file the setting's scope names.
 func (s *configScreen) save(a *App, value string) tea.Cmd {
 	spec := s.spec()
-	file, err := a.repo.Context.FileFor(spec.Key)
+	file, stored, err := s.storedIn(a, a.cfg.Get(spec.Key).Source)
+	if err == nil && !stored {
+		file, err = a.repo.Context.FileFor(spec.Key)
+	}
 	if err != nil {
 		s.err = err.Error()
 		return nil
