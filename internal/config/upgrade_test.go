@@ -128,7 +128,7 @@ func TestUpgradeCarriesTheStoredRepository(t *testing.T) {
 	if app.Name() != "app" || repository.Main != r.Main || repository.Root != r.Root || !repository.EnvSuffix {
 		t.Fatalf("repository = %+v", repository)
 	}
-	if !slices.Equal(upgraded.Shared, []config.Key{config.KeyUser, config.KeyEmails, config.KeyPalette, config.KeyParallelism}) {
+	if !slices.Equal(upgraded.Shared, []config.Key{config.KeyUser, config.KeyEmails, config.KeyPalette, config.KeyRunJobs}) {
 		t.Fatalf("shared = %v", upgraded.Shared)
 	}
 

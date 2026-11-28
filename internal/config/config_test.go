@@ -193,7 +193,7 @@ func TestSetValidates(t *testing.T) {
 		value string
 	}{
 		{app.File(), KeySyncEnv, "maybe"},
-		{shared, KeyParallelism, "0"},
+		{shared, KeyRunJobs, "0"},
 		{shared, KeyPalette, "plaid"},
 		{shared, KeyPreviewLayout, "sideways"},
 		{shared, KeyPreviewSections, "status, weather"},

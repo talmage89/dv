@@ -176,7 +176,7 @@ func (s *runScreen) start(a *App, command string, only []int) tea.Cmd {
 
 // schedule starts queued jobs up to the configured parallelism.
 func (s *runScreen) schedule(a *App) {
-	limit := a.cfg.Int(config.KeyParallelism)
+	limit := a.cfg.Int(config.KeyRunJobs)
 	running := 0
 	for _, j := range s.jobs {
 		if j.state == jobRunning {
@@ -537,7 +537,7 @@ func (s *runScreen) composeView(a *App, w, h int) string {
 		field("command", true, s.input.View()),
 		field("in", false, opt(s.scope == scopeAll, fmt.Sprintf("every worktree (%d)", all))+stMuted.Render("   ")+
 			opt(s.scope == scopeBranches, fmt.Sprintf("main and checked-out branches (%d)", branches))),
-		field("parallel", false, stMuted.Render(fmt.Sprintf("%d at a time", a.cfg.Int(config.KeyParallelism)))),
+		field("parallel", false, stMuted.Render(fmt.Sprintf("%d at a time", a.cfg.Int(config.KeyRunJobs)))),
 		"",
 	}
 	body = append(body, note("Runs with bash -c in each worktree, with $DV_BRANCH and $DV_WORKTREE set.", inner, stMuted)...)

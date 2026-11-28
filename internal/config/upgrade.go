@@ -29,7 +29,7 @@ var (
 	// olderRepositorySettings applied to the repository the older dv managed.
 	olderRepositorySettings = []string{"root", "prefix", "base", "syncEnv", "envSource", olderEnvLine, "syncClaude"}
 	// olderSharedSettings applied to every repository alike.
-	olderSharedSettings = []Key{KeyUser, KeyEmails, KeyPalette, KeyParallelism}
+	olderSharedSettings = []Key{KeyUser, KeyEmails, KeyPalette, KeyRunJobs}
 	// olderPalettes are the palettes the older dv drew; it drew tide for any
 	// other value.
 	olderPalettes = []string{"tide", "ember", "orchid", "mono"}
@@ -483,7 +483,7 @@ func olderUnderstood(key Key, value string) bool {
 	switch key {
 	case KeyPalette:
 		return slices.Contains(olderPalettes, value)
-	case KeyParallelism:
+	case KeyRunJobs:
 		jobs, err := strconv.Atoi(value)
 		return err == nil && jobs >= 1
 	default:
