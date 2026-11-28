@@ -439,14 +439,14 @@ func (h *homeScreen) copy(a *App) tea.Cmd {
 // --- view ----------------------------------------------------------------------
 
 // Every row shares one grid: selection marker, age, the uncommitted-changes
-// marker, the Claude column when Claude Code is in use, then the name.
+// marker, the sessions column when an agent runtime is in use, then the name.
 // Section headings, the detail lines, and empty states start at the name
 // column, so the screen reads as one aligned column of text.
 const ageW = 4
 
 func nameCol(a *App) int {
 	col := 2 + ageW + 1 + 1 + 1
-	if w := claudeWidth(a); w > 0 {
+	if w := sessionsWidth(a); w > 0 {
 		col += w + 1
 	}
 	return col
@@ -454,72 +454,94 @@ func nameCol(a *App) int {
 
 func nameIndent(a *App) string { return strings.Repeat(" ", nameCol(a)) }
 
-// claudeWidth is the width of the Claude column, 0 when it is hidden. It fits
-// every activity word, so only a long multi-session summary moves the names.
-func claudeWidth(a *App) int {
-	if !a.claude && len(a.sessions) == 0 {
+// sessionsWidth is the width of the sessions column, 0 when it is hidden. It
+// fits every activity word, so only a long multi-session summary moves the
+// names.
+func sessionsWidth(a *App) int {
+	if !a.agents && len(a.sessions) == 0 {
 		return 0
 	}
-	w := len("waiting")
+	w := len(pool.ActivityWaiting)
 	for _, sessions := range a.sessions {
-		activity, others := claudeSummary(sessions)
-		w = max(w, width(activity+others))
+		lead, others := sessionSummary(sessions)
+		w = max(w, width(string(lead.Activity)+others))
 	}
 	return w
 }
 
 // activityRank orders session activities by how much they want attention.
-var activityRank = map[string]int{"waiting": 0, "busy": 1, "failed": 2, "running": 3, "idle": 4, "done": 5, "stopped": 6}
+var activityRank = map[pool.Activity]int{
+	pool.ActivityWaiting: 0,
+	pool.ActivityBusy:    1,
+	pool.ActivityFailed:  2,
+	pool.ActivityRunning: 3,
+	pool.ActivityIdle:    4,
+	pool.ActivityDone:    5,
+	pool.ActivityStopped: 6,
+}
 
-// claudeSummary describes a worktree's sessions in a few cells: the activity
-// of the one that most wants attention, then a count of the others.
-func claudeSummary(sessions []pool.Session) (activity, others string) {
+// sessionSummary describes a worktree's sessions in a few cells: the session
+// that most wants attention, then a count of the others.
+func sessionSummary(sessions []pool.Session) (lead pool.Session, others string) {
 	if len(sessions) == 0 {
-		return "", ""
+		return pool.Session{}, ""
 	}
-	activity = sessions[0].Activity()
+	lead = sessions[0]
 	for _, s := range sessions[1:] {
-		if candidate := s.Activity(); activityRank[candidate] < activityRank[activity] {
-			activity = candidate
+		if activityRank[s.Activity] < activityRank[lead.Activity] {
+			lead = s
 		}
 	}
 	if len(sessions) > 1 {
 		others = fmt.Sprintf(" +%d", len(sessions)-1)
 	}
-	return activity, others
+	return lead, others
 }
 
-func activityStyle(activity string) lipgloss.Style {
+func activityStyle(activity pool.Activity) lipgloss.Style {
 	switch activity {
-	case "waiting":
+	case pool.ActivityWaiting:
 		return stWarn
-	case "failed":
+	case pool.ActivityFailed:
 		return stErr
-	case "busy":
+	case pool.ActivityBusy:
 		return plain
 	}
 	return stMuted
 }
 
-// sessionsLine names each session in a worktree with what it is doing.
+// sessionsLine names each session in a worktree with what it is doing,
+// grouped under the runtime running it.
 func sessionsLine(sessions []pool.Session) string {
-	parts := make([]string, 0, len(sessions))
+	var runtimes []string
+	byRuntime := map[string][]string{}
 	for _, s := range sessions {
-		var words []string
-		if s.Name != "" {
-			words = append(words, stMuted.Render(s.Name))
+		if _, seen := byRuntime[s.Runtime]; !seen {
+			runtimes = append(runtimes, s.Runtime)
 		}
-		if s.Background {
-			words = append(words, stMuted.Render("(background)"))
-		}
-		activity := s.Activity()
-		text := activityStyle(activity).Render(activity)
-		if s.WaitingFor != "" && activity == "waiting" {
-			text += stMuted.Render(" (" + s.WaitingFor + ")")
-		}
-		parts = append(parts, strings.Join(append(words, text), " "))
+		byRuntime[s.Runtime] = append(byRuntime[s.Runtime], sessionWords(s))
 	}
-	return stMuted.Render("Claude: ") + strings.Join(parts, stMuted.Render(", "))
+	groups := make([]string, 0, len(runtimes))
+	for _, runtime := range runtimes {
+		groups = append(groups, stMuted.Render(runtime+": ")+strings.Join(byRuntime[runtime], stMuted.Render(", ")))
+	}
+	return strings.Join(groups, stMuted.Render(" · "))
+}
+
+// sessionWords names one session and what it is doing.
+func sessionWords(s pool.Session) string {
+	var words []string
+	if s.Name != "" {
+		words = append(words, stMuted.Render(s.Name))
+	}
+	if s.Background {
+		words = append(words, stMuted.Render("(background)"))
+	}
+	text := activityStyle(s.Activity).Render(string(s.Activity))
+	if s.WaitingFor != "" && s.Activity == pool.ActivityWaiting {
+		text += stMuted.Render(" (" + s.WaitingFor + ")")
+	}
+	return strings.Join(append(words, text), " ")
 }
 
 func (h *homeScreen) view(a *App, w, ht int) string {
@@ -607,7 +629,7 @@ func (h *homeScreen) renderRow(a *App, r row, selected bool, w int) string {
 		lead += strings.Repeat(" ", nameCol(a)-width(lead))
 		return lead + truncate(stMuted.Render("fetch ")+styled+stMuted.Render(" from origin"), w-width(lead))
 	}
-	dirty, claude := " ", ""
+	dirty, sessions := " ", ""
 	if r.b.Worktree != "" {
 		st := a.statuses[r.b.Worktree]
 		switch {
@@ -616,13 +638,13 @@ func (h *homeScreen) renderRow(a *App, r row, selected bool, w int) string {
 		case st.Dirty:
 			dirty = stErr.Render("*")
 		}
-		activity, others := claudeSummary(a.sessions[r.b.Worktree])
-		claude = activityStyle(activity).Render(activity) + stMuted.Render(others)
+		lead, others := sessionSummary(a.sessions[r.b.Worktree])
+		sessions = activityStyle(lead.Activity).Render(string(lead.Activity)) + stMuted.Render(others)
 	}
 	age := stMuted.Render(fmt.Sprintf("%*s", ageW, ago(r.b.LastActive)))
 	lead := bar + age + " " + dirty + " "
-	if cw := claudeWidth(a); cw > 0 {
-		lead += pad(claude, cw) + " "
+	if sw := sessionsWidth(a); sw > 0 {
+		lead += pad(sessions, sw) + " "
 	}
 	if r.b.Gone {
 		styled += stWarn.Render("  gone")
@@ -631,7 +653,7 @@ func (h *homeScreen) renderRow(a *App, r row, selected bool, w int) string {
 }
 
 // detail describes the selected branch in quiet lines under the list: its
-// last commit, its state, then its worktree's Claude sessions.
+// last commit, its state, then its worktree's agent sessions.
 func (h *homeScreen) detail(a *App, rows []row, w int) []string {
 	if h.cursor >= len(rows) {
 		return nil

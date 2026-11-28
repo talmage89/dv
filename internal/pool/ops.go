@@ -12,8 +12,8 @@ import (
 
 var (
 	// ErrNoFreeSlot means every pool slot holds a branch, has uncommitted
-	// changes, or has a live Claude session.
-	ErrNoFreeSlot = errors.New("no free worktree: every one holds a branch, has changes, or has a Claude session running")
+	// changes, or has an agent session running in it.
+	ErrNoFreeSlot = errors.New("no free worktree: every one holds a branch, has changes, or has a session running")
 	// ErrBranchNotFound means the branch exists neither locally nor on origin.
 	ErrBranchNotFound = errors.New("branch not found locally or on origin")
 	// ErrBranchExists means a new branch's name is taken.
@@ -25,7 +25,7 @@ var (
 )
 
 // FreeSlot returns the lowest-numbered slot that is detached, clean, present
-// on disk, and has no running Claude session. Cleanliness is checked fresh:
+// on disk, and has no agent session running. Cleanliness is checked fresh:
 // the caller is about to check something out into it.
 func (r *Repo) FreeSlot(ctx context.Context, snap *Snapshot) (Slot, error) {
 	var candidates []string
@@ -128,7 +128,7 @@ func (r *Repo) NewBranch(ctx context.Context, branch, base string) (string, erro
 }
 
 // Fresh fetches the base ref and detaches a free slot at it, for work that
-// has no branch yet. The slot stays free until it has changes or a Claude
+// has no branch yet. The slot stays free until it has changes or an agent
 // session.
 func (r *Repo) Fresh(ctx context.Context) (string, error) {
 	snap, err := r.Snapshot(ctx)

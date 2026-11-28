@@ -16,7 +16,7 @@ type SweepCandidate struct {
 	Branch   string
 	Worktree string    // holding worktree, if checked out
 	Status   Status    // of the holding worktree
-	Sessions []Session // Claude sessions running in the holding worktree
+	Sessions []Session // agent sessions running in the holding worktree
 	Gone     bool      // upstream deleted on origin; sweeping deletes the branch
 	Parked   bool
 	InMain   bool // checked out in the main worktree; never swept
@@ -30,7 +30,7 @@ func (c SweepCandidate) Selectable() bool {
 }
 
 // DefaultSelected is the initial selection: everything safe. Uncommitted
-// changes, parked branches, and running Claude sessions must be opted into.
+// changes, parked branches, and running agent sessions must be opted into.
 func (c SweepCandidate) DefaultSelected() bool {
 	return c.Selectable() && !c.Status.Dirty && !c.Parked && len(c.Sessions) == 0
 }

@@ -63,7 +63,7 @@ type App struct {
 	statuses map[string]pool.Status
 	fresh    map[string]bool // statuses computed during this session
 	sessions map[string][]pool.Session
-	claude   bool // Claude Code is installed, so the home list shows its column
+	agents   bool // an agent runtime is installed, so the home list shows the sessions column
 	issues   []pool.SyncIssue
 
 	w, h    int
@@ -107,7 +107,7 @@ func newApp(ctx context.Context, cfg *config.Config, repo *pool.Repo, opts Optio
 		statuses: cache.Statuses,
 		fresh:    map[string]bool{},
 		sessions: cache.Sessions,
-		claude:   pool.ClaudeInstalled(),
+		agents:   agentRuntimeInstalled(),
 		spinner:  spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(plain)),
 	}
 	a.pruneCache()
@@ -116,6 +116,17 @@ func newApp(ctx context.Context, cfg *config.Config, repo *pool.Repo, opts Optio
 	}
 	a.stack = []screen{newHome()}
 	return a, nil
+}
+
+// agentRuntimeInstalled reports whether any registered agent runtime is
+// installed on this machine.
+func agentRuntimeInstalled() bool {
+	for _, rt := range pool.Runtimes() {
+		if rt.Installed() {
+			return true
+		}
+	}
+	return false
 }
 
 // pruneCache drops cached entries for worktrees that no longer exist.

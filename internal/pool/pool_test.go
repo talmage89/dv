@@ -383,7 +383,7 @@ func TestPlanScale(t *testing.T) {
 	if len(down.Remove) != 1 || down.Remove[0].Path != f.slot(3) || down.Shortfall != 1 {
 		t.Fatalf("remove = %+v shortfall %d", down.Remove, down.Shortfall)
 	}
-	sessions := map[string][]Session{f.slot(3): {{Status: "idle"}}}
+	sessions := map[string][]Session{f.slot(3): {{Activity: ActivityIdle}}}
 	if p := f.repo.PlanScale(s, 1, statuses, sessions); len(p.Remove) != 0 {
 		t.Fatalf("removed a slot with a live session: %+v", p.Remove)
 	}
@@ -528,14 +528,19 @@ func TestSessionsComeFromClaudeAgents(t *testing.T) {
 		{"pid": 4, "cwd": "`+f.slot(3)+`0", "kind": "interactive", "status": "idle"}
 	]`)
 	got := Sessions(ctx, []string{f.slot(1), f.slot(2), f.slot(3)})
-	if one := got[f.slot(1)]; len(one) != 2 || one[0].Activity() != "busy" || one[1].Activity() != "waiting" || one[1].WaitingFor != "permission" {
+	if one := got[f.slot(1)]; len(one) != 2 || one[0].Activity != ActivityBusy || one[1].Activity != ActivityWaiting || one[1].WaitingFor != "permission" {
 		t.Fatalf("dev-1 sessions = %+v", one)
 	}
-	if two := got[f.slot(2)]; len(two) != 1 || !two[0].Background || two[0].Activity() != "done" {
+	if two := got[f.slot(2)]; len(two) != 1 || !two[0].Background || two[0].Activity != ActivityDone {
 		t.Fatalf("dev-2 sessions = %+v", two)
 	}
 	if three := got[f.slot(3)]; len(three) != 0 {
 		t.Fatalf("a session in dev-30 counted for dev-3: %+v", three)
+	}
+	for _, session := range got[f.slot(1)] {
+		if session.Runtime != "claude" {
+			t.Fatalf("session %q names runtime %q, want claude", session.Name, session.Runtime)
+		}
 	}
 	slot, err := f.repo.FreeSlot(ctx, f.snap())
 	if err != nil || slot.Path != f.slot(3) {
@@ -543,24 +548,109 @@ func TestSessionsComeFromClaudeAgents(t *testing.T) {
 	}
 }
 
-func TestSessionActivity(t *testing.T) {
+// fakeRuntime is an agent runtime whose sessions a test sets.
+type fakeRuntime struct {
+	name     string
+	sessions []Session
+	err      error
+}
+
+func (r fakeRuntime) Name() string                                { return r.name }
+func (r fakeRuntime) Installed() bool                             { return true }
+func (r fakeRuntime) Sessions(context.Context) ([]Session, error) { return r.sessions, r.err }
+
+// registerRuntimes adds runtimes for one test, restoring the registry after.
+func registerRuntimes(t *testing.T, added ...Runtime) {
+	t.Helper()
+	before := Runtimes()
+	t.Cleanup(func() {
+		runtimesMu.Lock()
+		runtimes = before
+		runtimesMu.Unlock()
+	})
+	for _, rt := range added {
+		RegisterRuntime(rt)
+	}
+}
+
+func TestSessionsMergeEveryRuntimeAndNameIt(t *testing.T) {
+	f := newFixture(t, 2)
+	f.write(f.dir, filepath.Base(testrepo.ClaudeAgentsPath(f.dir)), `[
+		{"cwd": "`+f.slot(1)+`", "kind": "interactive", "name": "chat", "status": "busy"}
+	]`)
+	registerRuntimes(t,
+		fakeRuntime{name: "other", sessions: []Session{
+			{Runtime: "spoofed", Dir: filepath.Join(f.slot(1), "pkg"), Name: "helper", Activity: ActivityIdle},
+			{Dir: f.slot(2), Name: "solo", Activity: ActivityWaiting},
+		}},
+		fakeRuntime{name: "broken", err: errors.New("not answering")},
+	)
+	got := Sessions(context.Background(), []string{f.slot(1), f.slot(2)})
+	runtimesIn := func(worktree string) []string {
+		var names []string
+		for _, s := range got[worktree] {
+			names = append(names, s.Runtime+"/"+s.Name)
+		}
+		return names
+	}
+	if one := runtimesIn(f.slot(1)); strings.Join(one, " ") != "claude/chat other/helper" {
+		t.Fatalf("dev-1 sessions = %v, want claude/chat other/helper", one)
+	}
+	if two := runtimesIn(f.slot(2)); strings.Join(two, " ") != "other/solo" {
+		t.Fatalf("dev-2 sessions = %v, want other/solo", two)
+	}
+}
+
+func TestCacheFromBeforeRuntimesStillLoads(t *testing.T) {
+	f := newFixture(t, 1)
+	path := f.repo.cachePath()
+	f.write(filepath.Dir(path), filepath.Base(path), `{
+		"statuses": {"`+f.slot(1)+`": {"Dirty": true, "Files": 2}},
+		"sessions": {"`+f.slot(1)+`": [
+			{"name": "chat", "status": "waiting", "waitingFor": "permission"},
+			{"name": "agent", "background": true, "status": "idle", "state": "done"}
+		]}
+	}`)
+	cache := f.repo.LoadCache()
+	if st := cache.Statuses[f.slot(1)]; !st.Dirty || st.Files != 2 {
+		t.Fatalf("status = %+v", st)
+	}
+	sessions := cache.Sessions[f.slot(1)]
+	if len(sessions) != 2 {
+		t.Fatalf("sessions = %+v", sessions)
+	}
+	chat, agent := sessions[0], sessions[1]
+	if chat.Runtime != "claude" || chat.Activity != ActivityWaiting || chat.WaitingFor != "permission" {
+		t.Fatalf("chat = %+v, want a waiting claude session", chat)
+	}
+	if agent.Runtime != "claude" || agent.Activity != ActivityDone || !agent.Background {
+		t.Fatalf("agent = %+v, want a finished claude background session", agent)
+	}
+
+	f.repo.SaveCache(cache)
+	if again := f.repo.LoadCache().Sessions[f.slot(1)]; len(again) != 2 || again[0] != chat || again[1] != agent {
+		t.Fatalf("round trip = %+v, want %+v", again, sessions)
+	}
+}
+
+func TestClaudeAgentActivity(t *testing.T) {
 	cases := []struct {
-		session Session
-		want    string
+		status, state string
+		want          Activity
 	}{
-		{Session{Status: "busy"}, "busy"},
-		{Session{Status: "waiting"}, "waiting"},
-		{Session{Status: "idle"}, "idle"},
-		{Session{Background: true, State: "working"}, "busy"},
-		{Session{Background: true, State: "blocked"}, "waiting"},
-		{Session{Background: true, Status: "idle", State: "done"}, "done"},
-		{Session{Background: true, State: "failed"}, "failed"},
-		{Session{Background: true, State: "stopped"}, "stopped"},
-		{Session{}, "running"},
+		{"busy", "", ActivityBusy},
+		{"waiting", "", ActivityWaiting},
+		{"idle", "", ActivityIdle},
+		{"", "working", ActivityBusy},
+		{"", "blocked", ActivityWaiting},
+		{"idle", "done", ActivityDone},
+		{"", "failed", ActivityFailed},
+		{"", "stopped", ActivityStopped},
+		{"", "", ActivityRunning},
 	}
 	for _, c := range cases {
-		if got := c.session.Activity(); got != c.want {
-			t.Errorf("%+v: activity %q, want %q", c.session, got, c.want)
+		if got := claudeAgentActivity(c.status, c.state); got != c.want {
+			t.Errorf("status %q, state %q: activity %q, want %q", c.status, c.state, got, c.want)
 		}
 	}
 }

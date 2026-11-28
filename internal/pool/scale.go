@@ -25,7 +25,7 @@ type ScalePlan struct {
 }
 
 // PlanScale computes the plan for resizing the pool to target slots. Only
-// free slots (detached, clean, no Claude session) are ever removed; statuses
+// free slots (detached, clean, no agent session) are ever removed; statuses
 // and sessions come from the caller's latest reads.
 func (r *Repo) PlanScale(snap *Snapshot, target int, statuses map[string]Status, sessions map[string][]Session) ScalePlan {
 	target = min(max(target, 0), MaxSlots)
