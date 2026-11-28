@@ -1,0 +1,80 @@
+package pool
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"slices"
+	"time"
+)
+
+// Action is one entry of a context's action log: what dv did, to which
+// branch, and the commit the branch pointed at, so the action can be undone
+// even after the branch's name is gone. The JSON keys are the log's file
+// format, declared here so renaming a field never breaks a log already
+// written.
+type Action struct {
+	Time     time.Time  `json:"time"`
+	Kind     ActionKind `json:"action"`
+	Branch   string     `json:"branch,omitempty"`
+	Commit   string     `json:"commit,omitempty"`   // full hash the branch pointed at
+	Worktree string     `json:"worktree,omitempty"` // path of the worktree it acted in
+	Stash    string     `json:"stash,omitempty"`    // commit of the stash dv made first
+}
+
+// ActionKind names what an action did. The log keeps it as written, so a kind
+// added later reads back unchanged in an older dv.
+type ActionKind string
+
+const (
+	ActionCheckout ActionKind = "checkout"
+	ActionNew      ActionKind = "new"
+	ActionPark     ActionKind = "park"
+	ActionUnpark   ActionKind = "unpark"
+	ActionDetach   ActionKind = "detach"
+	ActionRemove   ActionKind = "remove"
+)
+
+// RecordAction appends action to the context's action log as one JSON line.
+// The line goes out in a single append, so two dv processes recording at
+// once never interleave their lines. dv writes the log only locally.
+func (r *Repo) RecordAction(action Action) error {
+	line, err := json.Marshal(action)
+	if err != nil {
+		return err
+	}
+	path := r.Context.ActionLogPath()
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+	if err != nil {
+		return fmt.Errorf("record %s in %s: %w", action.Kind, path, err)
+	}
+	if _, err := file.Write(append(line, '\n')); err != nil {
+		file.Close()
+		return fmt.Errorf("record %s in %s: %w", action.Kind, path, err)
+	}
+	return file.Close()
+}
+
+// Actions returns the context's action log, newest first. A line that does
+// not parse, such as one cut short when its writer died, is skipped.
+func (r *Repo) Actions() ([]Action, error) {
+	data, err := os.ReadFile(r.Context.ActionLogPath())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var actions []Action
+	for _, line := range bytes.Split(data, []byte{'\n'}) {
+		var action Action
+		if len(line) > 0 && json.Unmarshal(line, &action) == nil {
+			actions = append(actions, action)
+		}
+	}
+	slices.Reverse(actions)
+	return actions, nil
+}

@@ -3,6 +3,7 @@ package pool
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -623,4 +624,82 @@ func names(bs []*Branch) []string {
 		out[i] = b.Name
 	}
 	return out
+}
+
+func TestActionLogReadsNewestFirst(t *testing.T) {
+	f := newFixture(t, 1)
+	if actions, err := f.repo.Actions(); err != nil || len(actions) != 0 {
+		t.Fatalf("before any action: %v, %v", actions, err)
+	}
+	at := time.Date(2026, 11, 25, 9, 58, 0, 0, time.UTC)
+	recorded := []Action{
+		{Time: at, Kind: ActionCheckout, Branch: "me/one", Commit: "2c7e9b0b3f9a1c0e27d4f6a8c1b3e5d7f9a0c2e4", Worktree: f.slot(1)},
+		{Time: at.Add(time.Minute), Kind: ActionDetach, Branch: "me/one", Commit: "2c7e9b0b3f9a1c0e27d4f6a8c1b3e5d7f9a0c2e4", Worktree: f.slot(1), Stash: "d81b3f0d81b3f0d81b3f0d81b3f0d81b3f0d81b3"},
+		{Time: at.Add(2 * time.Minute), Kind: ActionRemove, Branch: "me/one", Commit: "2c7e9b0b3f9a1c0e27d4f6a8c1b3e5d7f9a0c2e4"},
+	}
+	for _, action := range recorded {
+		if err := f.repo.RecordAction(action); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A line cut short by a crash is skipped rather than hiding the rest.
+	file, err := os.OpenFile(f.context.ActionLogPath(), os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file.WriteString(`{"time":"2026-11-25T10:00:00Z","act`)
+	file.Close()
+
+	actions, err := f.repo.Actions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(actions) != 3 || actions[0].Kind != ActionRemove || actions[2].Kind != ActionCheckout {
+		t.Fatalf("actions = %+v", actions)
+	}
+	detach := actions[1]
+	if !detach.Time.Equal(recorded[1].Time) {
+		t.Fatalf("detach time read back as %v", detach.Time)
+	}
+	detach.Time = recorded[1].Time
+	if detach != recorded[1] {
+		t.Fatalf("detach read back as %+v", detach)
+	}
+
+	data, _ := os.ReadFile(f.context.ActionLogPath())
+	first, _, _ := strings.Cut(string(data), "\n")
+	want := `{"time":"2026-11-25T09:58:00Z","action":"checkout","branch":"me/one","commit":"2c7e9b0b3f9a1c0e27d4f6a8c1b3e5d7f9a0c2e4","worktree":"` + f.slot(1) + `"}`
+	if first != want {
+		t.Fatalf("stored line\n%s\nwant\n%s", first, want)
+	}
+}
+
+func TestActionLogKeepsConcurrentLinesWhole(t *testing.T) {
+	f := newFixture(t, 1)
+	const writers, each = 8, 25
+	done := make(chan error, writers)
+	for writer := range writers {
+		go func() {
+			for i := range each {
+				action := Action{Time: time.Now(), Kind: ActionCheckout, Branch: fmt.Sprintf("writer-%d/branch-%d-%s", writer, i, strings.Repeat("x", 200))}
+				if err := f.repo.RecordAction(action); err != nil {
+					done <- err
+					return
+				}
+			}
+			done <- nil
+		}()
+	}
+	for range writers {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	actions, err := f.repo.Actions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(actions) != writers*each {
+		t.Fatalf("read %d whole actions, want %d", len(actions), writers*each)
+	}
 }
