@@ -229,6 +229,21 @@ func TestResolvePrecedence(t *testing.T) {
 	}
 }
 
+// A working directory deleted under dv, even inside a context's pool, is in
+// no context, on macOS too, where the process still reports the path it had.
+func TestResolveFromADeletedWorkingDirectory(t *testing.T) {
+	r := testrepo.New(t, 1)
+	gone := mkdir(t, filepath.Join(r.Root, "gone"))
+	t.Chdir(gone)
+	if err := os.Remove(gone); err != nil {
+		t.Fatal(err)
+	}
+	location, basis, err := config.Resolve(context.Background(), "")
+	if err != nil || location != (config.Elsewhere{}) || basis != config.FromWorkingDirectory {
+		t.Fatalf("Resolve = %#v, %v, %v; want Elsewhere from the working directory", location, basis, err)
+	}
+}
+
 func TestRegisterStoresTheMainWorktree(t *testing.T) {
 	home := testrepo.Isolate(t)
 	r := testrepo.Build(t, home, testrepo.Beside, 1)

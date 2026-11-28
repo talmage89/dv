@@ -56,6 +56,11 @@ func Resolve(ctx context.Context, selector string) (Location, Basis, error) {
 	switch basis {
 	case FromWorkingDirectory:
 		dir, err := os.Getwd()
+		if err == nil {
+			// Where Linux fails on a deleted working directory, macOS returns
+			// the path it had.
+			_, err = os.Stat(dir)
+		}
 		if err != nil {
 			// A deleted working directory is in no context, which the caller
 			// explains better than this error.

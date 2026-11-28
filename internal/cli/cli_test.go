@@ -227,6 +227,35 @@ func TestConfigNotesAContextsOverrideUnderTheEnvironment(t *testing.T) {
 	}
 }
 
+// A deleted working directory is outside every context, so the command line
+// refuses as it does anywhere outside one and dv config still shows the
+// settings for all contexts.
+func TestADeletedWorkingDirectoryIsOutsideEveryContext(t *testing.T) {
+	r := testrepo.New(t, 1)
+	gone := filepath.Join(r.Root, "gone")
+	if err := os.Mkdir(gone, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(gone)
+	if err := os.Remove(gone); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	var code int
+	out := captureStderr(t, func() { code = Main(ctx, []string{"ls"}, "test") })
+	if want := "dv: not in a context. Run dv inside one, or set DEV_REPO to one of: app\n"; code != 1 || out != want {
+		t.Fatalf("dv ls: exit %d, stderr %q, want %q", code, out, want)
+	}
+	var stdout string
+	captureStderr(t, func() {
+		stdout = captureStdout(t, func() { code = Main(ctx, []string{"config", "palette"}, "test") })
+	})
+	if code != 0 || stdout != "tide  (default)\n" {
+		t.Fatalf("dv config palette: exit %d, stdout %q", code, stdout)
+	}
+}
+
 func TestDevRepoWorksFromADeletedWorkingDirectory(t *testing.T) {
 	r := testrepo.New(t, 1)
 	gone := filepath.Join(r.Dir, "gone")
