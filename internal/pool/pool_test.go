@@ -606,6 +606,30 @@ func TestSessionsMergeEveryRuntimeAndNameIt(t *testing.T) {
 	}
 }
 
+// A pool kept inside the main worktree puts every slot under main's
+// directory. A session in a slot is the slot's, not main's.
+func TestSessionsBelongToTheDeepestWorktree(t *testing.T) {
+	dir := isolateGit(t)
+	main := filepath.Join(dir, "app")
+	slot := filepath.Join(main, ".worktrees", "dev-1")
+	reported := []Session{
+		{Dir: filepath.Join(slot, "web"), Name: "in-slot", Activity: ActivityBusy},
+		{Dir: main, Name: "in-main", Activity: ActivityIdle},
+	}
+	registerRuntimes(t, fakeRuntime{name: "other", sessions: reported})
+
+	got := Sessions(context.Background(), []string{main, slot})
+	if len(got[slot]) != 1 || got[slot][0].Name != "in-slot" {
+		t.Fatalf("slot sessions = %+v, want in-slot", got[slot])
+	}
+	if len(got[main]) != 1 || got[main][0].Name != "in-main" {
+		t.Fatalf("main sessions = %+v, want in-main alone", got[main])
+	}
+	if reported[0].Runtime != "" {
+		t.Fatal("naming the sessions changed the slice the runtime returned")
+	}
+}
+
 func TestCacheFromBeforeRuntimesStillLoads(t *testing.T) {
 	f := newFixture(t, 1)
 	path := f.repo.cachePath()

@@ -63,9 +63,9 @@ func Runtimes() []Runtime {
 }
 
 // Sessions maps worktree path to the agent sessions running in it or in a
-// directory beneath it. Every registered runtime is asked at once, and each
-// session carries the name of the runtime that reported it. A runtime that
-// fails to answer contributes no sessions.
+// directory beneath it that no other worktree holds. Every registered runtime
+// is asked at once, and each session carries the name of the runtime that
+// reported it. A runtime that fails to answer contributes no sessions.
 func Sessions(ctx context.Context, worktrees []string) map[string][]Session {
 	registered := Runtimes()
 	reported := make([][]Session, len(registered))
@@ -78,10 +78,12 @@ func Sessions(ctx context.Context, worktrees []string) map[string][]Session {
 			if err != nil {
 				return
 			}
-			for j := range sessions {
-				sessions[j].Runtime = rt.Name()
+			named := make([]Session, len(sessions))
+			for j, session := range sessions {
+				session.Runtime = rt.Name()
+				named[j] = session
 			}
-			reported[i] = sessions
+			reported[i] = named
 		}()
 	}
 	wg.Wait()
@@ -97,12 +99,15 @@ func Sessions(ctx context.Context, worktrees []string) map[string][]Session {
 	return byWorktree
 }
 
-// worktreeHolding returns the worktree that dir is, or is inside.
+// worktreeHolding returns the worktree that dir is, or is inside. A pool can
+// sit inside the main worktree, so the deepest worktree holding dir wins.
 func worktreeHolding(dir string, worktrees []string) (string, bool) {
+	holding := ""
 	for _, worktree := range worktrees {
-		if dir == worktree || strings.HasPrefix(dir, worktree+string(filepath.Separator)) {
-			return worktree, true
+		inside := dir == worktree || strings.HasPrefix(dir, worktree+string(filepath.Separator))
+		if inside && len(worktree) > len(holding) {
+			holding = worktree
 		}
 	}
-	return "", false
+	return holding, holding != ""
 }
