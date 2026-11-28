@@ -363,20 +363,49 @@ func TestOlderPoolsTakeTheRepositorySettingsDevKept(t *testing.T) {
 	}
 }
 
-// The repository settings [dev] held for the repository it named were that
-// repository's alone, so another clone's older pool keeps the defaults.
-func TestAnotherOlderPoolKeepsTheDefaultsWhenDevNamedARepository(t *testing.T) {
+// The older dv applied [dev]'s repository settings to any clone DEV_REPO
+// picked, as it did to the one dev.repo named, so another clone's older pool,
+// laid out with [dev]'s prefix, is found and takes every one of them.
+func TestAClonePickedThroughDevRepoTakesDevsSettings(t *testing.T) {
 	home := testrepo.Isolate(t)
-	app := testrepo.BuildClone(t, home, "app", 1).Main
-	docs := testrepo.BuildClone(t, home, "docs", 1).Main
-	setOlder(t, "repo", app, "syncEnv", "true", "envLine", "DB=app_{name}")
-	if repository := asContext(t, mustUpgrade(t)); repository.Main != app || !repository.EnvSuffix {
+	app := testrepo.BuildClone(t, home, "app", 0)
+	docs := testrepo.BuildClone(t, home, "docs", 0)
+	docs.Git(docs.Main, "worktree", "add", "-q", "--detach", filepath.Join(docs.Root, "wt-1"), "origin/main")
+	setOlder(t, "repo", app.Main, "prefix", "wt-", "syncEnv", "true", "envLine", "DB=app_{name}", "syncClaude", "false")
+	if repository := asContext(t, mustUpgrade(t)); repository.Main != app.Main {
 		t.Fatalf("repository = %+v", repository)
 	}
 
-	repository := registeredAs(t, registerOlderPool(t, docs))
-	if settings := settingsIn(t, repository.Context.File().Path); !slices.Contains(settings, "dv.syncenv=false") || repository.EnvSuffix {
-		t.Fatalf("docs: settings %v, env suffix %v", settings, repository.EnvSuffix)
+	repository := registeredAs(t, registerOlderPool(t, docs.Main))
+	want := []string{"dv.main=" + docs.Main, "dv.root=" + docs.Root, "dv.prefix=wt-", "dv.syncenv=true", "dv.syncclaude=false"}
+	if got := settingsIn(t, repository.Context.File().Path); !slices.Equal(got, want) {
+		t.Fatalf("docs: settings %v, want %v", got, want)
+	}
+	if got := readFile(t, repository.Context.EnvSuffixPath()); got != "DB=app_{name}\n" {
+		t.Fatalf("docs: env suffix = %q", got)
+	}
+	if _, changed, _ := repository.Context.EnvSuffix(); !changed.Equal(time.Unix(0, 0)) {
+		t.Fatalf("docs: the env suffix is dated %v, not before every .env", changed)
+	}
+}
+
+// [dev]'s root held the pool of a clone the older dv managed with it; a clone
+// whose worktrees sit beside it had its pool there, so it keeps the beside
+// root rather than one another pool is in.
+func TestAnOlderPoolKeepsDevsRootOnlyWhenItIsThere(t *testing.T) {
+	home := testrepo.Isolate(t)
+	pools := filepath.Join(home, "pools")
+	app := testrepo.BuildClone(t, home, "app", 0)
+	app.Git(app.Main, "worktree", "add", "-q", "--detach", filepath.Join(pools, "dev-1"), "origin/main")
+	docs := testrepo.BuildClone(t, home, "docs", 1)
+	setOlder(t, "root", pools, "envLine", "PORT={name}")
+	mustUpgrade(t)
+
+	if repository := registeredAs(t, registerOlderPool(t, app.Main)); repository.Root != pools {
+		t.Fatalf("app: repository = %+v, want its pool at %s", repository, pools)
+	}
+	if repository := registeredAs(t, registerOlderPool(t, docs.Main)); repository.Root != docs.Root || !repository.EnvSuffix {
+		t.Fatalf("docs: repository = %+v, want its pool at %s", repository, docs.Root)
 	}
 }
 

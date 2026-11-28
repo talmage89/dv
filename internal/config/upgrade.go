@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,10 +17,11 @@ import (
 )
 
 // An older dv kept its settings under [dev] in the global git config and
-// managed one repository at a time: the one dev.repo named, else the clone
-// it ran in, with its pool at the root and prefix [dev] held or their
-// defaults, which are today's beside layout. These are the settings it read.
-// Every one but repo and envLine keeps its name in the settings directory.
+// managed one repository at a time: the one DEV_REPO picked, else the one
+// dev.repo named, else the clone it ran in, with its pool at the root and
+// prefix [dev] held or their defaults, which are today's beside layout. These
+// are the settings it read. Every one but repo and envLine keeps its name in
+// the settings directory.
 const (
 	olderRepo    = "repo"
 	olderEnvLine = "envLine"
@@ -43,8 +45,8 @@ type Upgraded struct {
 	// in the order Specs lists them.
 	Shared []Key
 	// RepositorySettings names the repository settings [dev] held, by their
-	// names there. They went with the repository dev.repo named; when it named
-	// none, each older pool dv finds takes them.
+	// names there. They went with the repository dev.repo named, and each
+	// older pool dv finds takes them too.
 	RepositorySettings []string
 }
 
@@ -147,20 +149,24 @@ func Upgrade(ctx context.Context) (Upgraded, bool, error) {
 // RegisterOlderPool registers the clone whose main worktree is main as a
 // beside context when an older dv pooled its worktrees: when at least one of
 // them is <root>/<prefix>N, with the root and prefix the older dv used for
-// it. It carries the repository settings Upgrade kept from [dev] when they
-// were for this clone, as Upgrade carries them, and the older exec history. A
-// repository whose context was forgotten is never registered this way again.
-// It reports false when the clone has no older pool or was forgotten. Run
-// Upgrade first, so the settings it keeps are there.
+// it. It carries the repository settings Upgrade kept from [dev], as the
+// older dv applied them to this clone and as Upgrade carries them, and the
+// older exec history. A repository whose context was forgotten is never
+// registered this way again. It reports false when the clone has no older
+// pool or was forgotten. Run Upgrade first, so the settings it keeps are
+// there.
 func RegisterOlderPool(ctx context.Context, main string) (UpgradedRepository, bool, error) {
 	kept, err := readOlderPools(ctx)
 	if err != nil {
 		return nil, false, err
 	}
-	older := kept.forClone(ctx, main)
 	forgotten, err := isForgotten(ctx, main)
-	if err != nil || forgotten || !older.pooled(ctx, main) {
+	if err != nil || forgotten {
 		return nil, false, err
+	}
+	applied, pooled := kept.appliedTo(ctx, main)
+	if !pooled {
+		return nil, false, nil
 	}
 
 	unlock, err := lockSettings()
@@ -168,7 +174,7 @@ func RegisterOlderPool(ctx context.Context, main string) (UpgradedRepository, bo
 		return nil, false, err
 	}
 	defer unlock()
-	carried, err := older.carryOrRefuse(ctx, main)
+	carried, err := applied.carryOrRefuse(ctx, main)
 	if err != nil {
 		return nil, false, err
 	}
@@ -249,10 +255,16 @@ func (o olderSettings) registration(main string) Registration {
 	if root, ok := o.value("root"); ok {
 		registration.Root = root
 	}
-	if prefix, ok := o.value("prefix"); ok {
-		registration.Prefix = prefix
-	}
+	registration.Prefix = o.prefix()
 	return registration
+}
+
+// prefix is the pooled worktrees' prefix the older dv used.
+func (o olderSettings) prefix() string {
+	if prefix, ok := o.value("prefix"); ok {
+		return prefix
+	}
+	return defaultPrefix
 }
 
 // repositorySettings names the repository settings among o, by their older
@@ -271,10 +283,9 @@ func (o olderSettings) repositorySettings() []string {
 // from [dev] for older pools, under [dev] and by their older names.
 func olderPoolsPath() (string, error) { return settingsPath("older-pools") }
 
-// keepForPools copies the repository settings among o, with the repository
-// dev.repo named, into the older-pools file, where RegisterOlderPool finds
-// them for each older pool, since dv reads [dev] only once. The caller holds
-// the settings lock.
+// keepForPools copies the repository settings among o into the older-pools
+// file, where RegisterOlderPool finds them for each older pool, since dv
+// reads [dev] only once. The caller holds the settings lock.
 func (o olderSettings) keepForPools(ctx context.Context) error {
 	path, err := olderPoolsPath()
 	if err != nil {
@@ -285,7 +296,7 @@ func (o olderSettings) keepForPools(ctx context.Context) error {
 		return err
 	}
 	kept := false
-	for _, name := range append([]string{olderRepo}, olderRepositorySettings...) {
+	for _, name := range olderRepositorySettings {
 		value, ok := o.value(name)
 		if !ok {
 			continue
@@ -321,37 +332,35 @@ func readOlderPools(ctx context.Context) (olderSettings, error) {
 	return kept, nil
 }
 
-// forClone returns the settings the older dv applied to the clone at main:
-// all of them when dev.repo named no repository or named this one, since it
-// applied them to the repository it managed, and none for any other clone.
-func (o olderSettings) forClone(ctx context.Context, main string) olderSettings {
-	stored, named := o.value(olderRepo)
-	if !named {
-		return o
-	}
-	storedMain, err := mainWorktree(ctx, expandHome(stored))
+// appliedTo returns the settings the older dv applied to the clone at main,
+// and false when it kept none of the clone's worktrees where it put them. It
+// applied every repository setting [dev] held to whichever clone it managed,
+// the one dev.repo named or any other DEV_REPO picked, but the clone keeps
+// [dev]'s root only when its worktrees are there; otherwise its pool sat
+// beside it. The older dv took the pool directory from DEV_ROOT first, as
+// this version still does, so a pool there counts too, with the beside root.
+func (o olderSettings) appliedTo(ctx context.Context, main string) (olderSettings, bool) {
+	out, err := gitx.Run(ctx, main, "worktree", "list", "--porcelain")
 	if err != nil {
-		return olderSettings{}
+		return nil, false
 	}
-	storedRepository, storedErr := commonDirInfo(ctx, storedMain)
-	repository, err := commonDirInfo(ctx, main)
-	if storedErr == nil && err == nil && os.SameFile(storedRepository, repository) {
-		return o
+	worktrees := gitx.ParseWorktrees(out)
+	prefix := o.prefix()
+	if root, ok := o.value("root"); ok && pooledIn(worktrees, root, prefix) {
+		return o, true
 	}
-	return olderSettings{}
-}
 
-// pooled reports whether the clone at main keeps worktrees where the older
-// dv put them, with the root and prefix o gives or the beside layout's.
-func (o olderSettings) pooled(ctx context.Context, main string) bool {
-	pool := o.registration(main)
-	// The older dv took the pool directory from DEV_ROOT first, as this
-	// version still does, so the pool it used may be there.
+	besideMain := besideRoot(main)
 	rootSpec, _ := SpecFor(KeyRoot)
-	if overridden := os.Getenv(rootSpec.EnvVar); overridden != "" {
-		pool.Root = overridden
+	overridden := os.Getenv(rootSpec.EnvVar)
+	pooledBeside := pooledIn(worktrees, besideMain, prefix)
+	pooledWhereOverridden := overridden != "" && pooledIn(worktrees, overridden, prefix)
+	if !pooledBeside && !pooledWhereOverridden {
+		return nil, false
 	}
-	return pool.LaidOut(ctx)
+	beside := maps.Clone(o)
+	beside["root"] = besideMain
+	return beside, true
 }
 
 // carryOrRefuse carries the repository holding path as carry does, and

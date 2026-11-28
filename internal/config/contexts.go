@@ -309,14 +309,20 @@ func (r Registration) LaidOut(ctx context.Context) bool {
 	if err != nil {
 		return false
 	}
-	root, err := os.Stat(expandHome(r.Root))
+	return pooledIn(gitx.ParseWorktrees(out), r.Root, r.Prefix)
+}
+
+// pooledIn reports whether at least one of worktrees sits directly in root,
+// named prefix and a number as a pool names them.
+func pooledIn(worktrees []gitx.Worktree, root, prefix string) bool {
+	rootInfo, err := os.Stat(expandHome(root))
 	if err != nil {
 		return false
 	}
-	for _, worktree := range gitx.ParseWorktrees(out) {
+	for _, worktree := range worktrees {
 		parent, err := os.Stat(filepath.Dir(worktree.Path))
-		inRoot := err == nil && os.SameFile(parent, root)
-		if inRoot && pooledName(filepath.Base(worktree.Path), r.Prefix) {
+		inRoot := err == nil && os.SameFile(parent, rootInfo)
+		if inRoot && pooledName(filepath.Base(worktree.Path), prefix) {
 			return true
 		}
 	}

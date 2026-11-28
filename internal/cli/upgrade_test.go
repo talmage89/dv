@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -178,6 +179,53 @@ func TestFollowingTheUpgradeNoticeNeverOverwritesAHandEditedEnv(t *testing.T) {
 		if data, _ := os.ReadFile(filepath.Join(worktree, ".env")); string(data) != before[worktree] {
 			t.Fatalf("%s/.env = %q, want %q", filepath.Base(worktree), data, before[worktree])
 		}
+	}
+}
+
+// The older dv managed any clone DEV_REPO picked with [dev]'s settings, even
+// with dev.repo naming another, and wrote that clone's .env files from them.
+// Once dv registers the clone's older pool, sync finds every .env as it
+// should be: it neither rewrites nor flags any of them.
+func TestAClonePickedThroughDevRepoKeepsEveryEnv(t *testing.T) {
+	home := testrepo.Isolate(t)
+	app := testrepo.BuildClone(t, filepath.Join(home, "code"), "app", 0)
+	docs := testrepo.BuildClone(t, filepath.Join(home, "code"), "docs", 2)
+	setOlder(t, "repo", app.Main, "syncEnv", "true", "envLine", "DB=docs_{name}")
+	worktrees := []string{docs.Main, docs.Slot(1), docs.Slot(2)}
+	writeDated(t, filepath.Join(docs.Root, ".env"), "TOKEN=2\n", time.Now().Add(-2*time.Hour))
+	for _, worktree := range worktrees {
+		writeDated(t, filepath.Join(worktree, ".env"), "TOKEN=2\nDB=docs_"+filepath.Base(worktree)+"\n", time.Now().Add(-time.Hour))
+	}
+	envFiles := func() map[string]string {
+		files := map[string]string{}
+		for _, worktree := range worktrees {
+			path := filepath.Join(worktree, ".env")
+			data, _ := os.ReadFile(path)
+			info, _ := os.Stat(path)
+			files[path] = info.ModTime().String() + "\n" + string(data)
+		}
+		return files
+	}
+	before := envFiles()
+	ctx := context.Background()
+
+	t.Chdir(docs.Slot(1))
+	var code int
+	captureStderr(t, func() {
+		captureStdout(t, func() { code = Main(ctx, []string{"ls"}, "test") })
+	})
+	if code != 0 {
+		t.Fatalf("the first run in docs: exit %d", code)
+	}
+	var changes string
+	warnings := captureStderr(t, func() {
+		changes = captureStdout(t, func() { code = Main(ctx, []string{"sync", "env"}, "test") })
+	})
+	if code != 0 || changes != "Everything is in sync.\n" || warnings != "" {
+		t.Fatalf("dv sync env: exit %d, stdout %q, stderr %q; want nothing to do", code, changes, warnings)
+	}
+	if after := envFiles(); !maps.Equal(before, after) {
+		t.Fatalf("the .env files changed:\nbefore %v\nafter  %v", before, after)
 	}
 }
 
