@@ -179,7 +179,8 @@ type Registration struct {
 // Beside is today's layout as a registration for the clone whose main
 // worktree is main: the clone stays where it is and names the context (see
 // ContextName), and its pool sits beside it at <clone>-worktrees. It is also
-// where an older dv kept every pool it did not get a root for.
+// where an older dv kept the pool of a clone holding its own git directory,
+// when it got no root for it.
 func Beside(main string) Registration {
 	return Registration{Name: ContextName(main), Main: main, Root: besideRoot(main), Prefix: defaultPrefix}
 }

@@ -389,6 +389,36 @@ func TestAClonePickedThroughDevRepoTakesDevsSettings(t *testing.T) {
 	}
 }
 
+// The older dv took a clone's main worktree as git lists it, so for a clone
+// made with --separate-git-dir it derived the pool beside the git directory.
+// Upgrade and older pools keep that pool, with the clone itself as main.
+func TestTheOlderPoolOfACloneWithASeparateGitDirectory(t *testing.T) {
+	home := testrepo.Isolate(t)
+	gitDirectory := filepath.Join(home, "git", "app")
+	app := testrepo.BuildSeparateGitDir(t, filepath.Join(home, "code"), "app", gitDirectory, 0)
+	olderPool := gitDirectory + "-worktrees"
+	app.Git(app.Main, "worktree", "add", "-q", "--detach", filepath.Join(olderPool, "dev-1"), "origin/main")
+	setOlder(t, "envLine", "PORT={name}")
+	mustUpgrade(t)
+
+	repository := registeredAs(t, registerOlderPool(t, app.Main))
+	if repository.Main != app.Main || repository.Root != olderPool || !repository.EnvSuffix {
+		t.Fatalf("repository = %+v, want main %s and pool %s", repository, app.Main, olderPool)
+	}
+	if err := repository.Context.Forget(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	// The same clone named by dev.repo, on a fresh upgrade.
+	if err := os.RemoveAll(settingsDir(t)); err != nil {
+		t.Fatal(err)
+	}
+	setOlder(t, "repo", app.Main)
+	if repository := asContext(t, mustUpgrade(t)); repository.Main != app.Main || repository.Root != olderPool {
+		t.Fatalf("dev.repo's repository = %+v, want main %s and pool %s", repository, app.Main, olderPool)
+	}
+}
+
 // [dev]'s root held the pool of a clone the older dv managed with it; a clone
 // whose worktrees sit beside it had its pool there, so it keeps the beside
 // root rather than one another pool is in.

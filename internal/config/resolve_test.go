@@ -109,6 +109,40 @@ func TestLocateUnregisteredSubmoduleOffersItsWorkingTree(t *testing.T) {
 	}
 }
 
+// git lists a clone made with --separate-git-dir by its git directory, which
+// has no working tree. dv finds the clone itself from inside it; from a
+// linked worktree, where git gives no way to find it, the git directory
+// stands in, and Locate still succeeds.
+func TestLocateACloneWithASeparateGitDirectory(t *testing.T) {
+	home := testrepo.Isolate(t)
+	gitDirectory := filepath.Join(home, "git", "app")
+	r := testrepo.BuildSeparateGitDir(t, filepath.Join(home, "code"), "app", gitDirectory, 1)
+	for dir, want := range map[string]string{
+		r.Main:                                  r.Main,
+		mkdir(t, filepath.Join(r.Main, "docs")): r.Main,
+		r.Slot(1):                               gitDirectory,
+	} {
+		location, _, err := config.Locate(context.Background(), dir)
+		if err != nil {
+			t.Fatalf("Locate(%s): %v", dir, err)
+		}
+		if location != (config.InRepository{Main: want}) {
+			t.Fatalf("Locate(%s) = %#v, want the clone at %s", dir, location, want)
+		}
+	}
+
+	registered, err := config.Register(context.Background(), config.Beside(r.Main))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if registration, _ := registered.Registration(context.Background()); registration.Main != r.Main {
+		t.Fatalf("registered main %s, want %s", registration.Main, r.Main)
+	}
+	for _, dir := range []string{r.Main, r.Slot(1)} {
+		locateIn(t, dir, "app")
+	}
+}
+
 func TestLocateUnregisteredRepository(t *testing.T) {
 	home := testrepo.Isolate(t)
 	registered := testrepo.Build(t, filepath.Join(home, "registered"), testrepo.Beside, 0)

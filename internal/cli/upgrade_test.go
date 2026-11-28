@@ -259,6 +259,44 @@ func TestEveryOlderPoolBecomesAContextWhereDvRuns(t *testing.T) {
 	}
 }
 
+// Inside a clone made with --separate-git-dir, and inside its linked
+// worktrees, every command runs as it does in any clone, and the older pool
+// beside its git directory becomes its context.
+func TestEveryCommandWorksInACloneWithASeparateGitDirectory(t *testing.T) {
+	home := testrepo.Isolate(t)
+	gitDirectory := filepath.Join(home, "git", "app")
+	app := testrepo.BuildSeparateGitDir(t, filepath.Join(home, "code"), "app", gitDirectory, 0)
+	linked := filepath.Join(home, "elsewhere", "hotfix")
+	app.Git(app.Main, "worktree", "add", "-q", "--detach", linked, "origin/main")
+	ctx := context.Background()
+	run := func(dir string, args ...string) (int, string) {
+		t.Helper()
+		t.Chdir(dir)
+		var code int
+		stderr := captureStderr(t, func() {
+			captureStdout(t, func() { code = Main(ctx, args, "test") })
+		})
+		return code, stderr
+	}
+
+	for _, dir := range []string{app.Main, linked} {
+		if code, stderr := run(dir, "config", "palette"); code != 0 || stderr != "" {
+			t.Fatalf("dv config palette in %s: exit %d, stderr %q", dir, code, stderr)
+		}
+	}
+	if code, stderr := run(app.Main, "ls"); code != 1 || !strings.Contains(stderr, "not in a context: "+app.Main+" is a clone dv does not manage yet") {
+		t.Fatalf("dv ls in the clone: exit %d, stderr %q", code, stderr)
+	}
+
+	app.Git(app.Main, "worktree", "add", "-q", "--detach", filepath.Join(gitDirectory+"-worktrees", "dev-1"), "origin/main")
+	if code, stderr := run(app.Main, "ls"); code != 0 || !strings.Contains(stderr, "is now the context app") {
+		t.Fatalf("dv ls in the clone with an older pool: exit %d, stderr %q", code, stderr)
+	}
+	if code, stderr := run(linked, "ls"); code != 0 || stderr != "" {
+		t.Fatalf("dv ls in the linked worktree: exit %d, stderr %q", code, stderr)
+	}
+}
+
 func TestConfigRepoExplainsContexts(t *testing.T) {
 	testrepo.New(t, 1)
 	for _, args := range [][]string{{"config", "repo"}, {"config", "repo", "/somewhere"}, {"repo"}} {

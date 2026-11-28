@@ -249,14 +249,29 @@ func (o olderSettings) flag(key Key, fallback bool) string {
 }
 
 // registration is the context the older dv's repository becomes: named after
-// its clone, with the pool it used.
-func (o olderSettings) registration(main string) Registration {
+// its clone, with the pool it used: [dev]'s root, else the one beside the
+// clone as git lists it (see olderBesideRoot).
+func (o olderSettings) registration(ctx context.Context, main string) Registration {
 	registration := Beside(main)
 	if root, ok := o.value("root"); ok {
 		registration.Root = root
+	} else if out, err := gitx.Run(ctx, main, "worktree", "list", "--porcelain"); err == nil {
+		registration.Root = olderBesideRoot(gitx.ParseWorktrees(out), main)
 	}
 	registration.Prefix = o.prefix()
 	return registration
+}
+
+// olderBesideRoot is the pool directory the older dv derived for the clone at
+// main, whose worktrees git lists, when [dev] held no root: beside the main
+// worktree as git lists it. That is the clone itself, unless the clone keeps
+// its git directory elsewhere, as a submodule or a clone made with
+// --separate-git-dir does; then it is that git directory.
+func olderBesideRoot(worktrees []gitx.Worktree, main string) string {
+	if len(worktrees) == 0 {
+		return besideRoot(main)
+	}
+	return besideRoot(worktrees[0].Path)
 }
 
 // prefix is the pooled worktrees' prefix the older dv used.
@@ -337,8 +352,9 @@ func readOlderPools(ctx context.Context) (olderSettings, error) {
 // applied every repository setting [dev] held to whichever clone it managed,
 // the one dev.repo named or any other DEV_REPO picked, but the clone keeps
 // [dev]'s root only when its worktrees are there; otherwise its pool sat
-// beside it. The older dv took the pool directory from DEV_ROOT first, as
-// this version still does, so a pool there counts too, with the beside root.
+// beside it (see olderBesideRoot). The older dv took the pool directory from
+// DEV_ROOT first, as this version still does, so a pool there counts too,
+// with the beside root.
 func (o olderSettings) appliedTo(ctx context.Context, main string) (olderSettings, bool) {
 	out, err := gitx.Run(ctx, main, "worktree", "list", "--porcelain")
 	if err != nil {
@@ -350,16 +366,16 @@ func (o olderSettings) appliedTo(ctx context.Context, main string) (olderSetting
 		return o, true
 	}
 
-	besideMain := besideRoot(main)
+	besideClone := olderBesideRoot(worktrees, main)
 	rootSpec, _ := SpecFor(KeyRoot)
 	overridden := os.Getenv(rootSpec.EnvVar)
-	pooledBeside := pooledIn(worktrees, besideMain, prefix)
+	pooledBeside := pooledIn(worktrees, besideClone, prefix)
 	pooledWhereOverridden := overridden != "" && pooledIn(worktrees, overridden, prefix)
 	if !pooledBeside && !pooledWhereOverridden {
 		return nil, false
 	}
 	beside := maps.Clone(o)
-	beside["root"] = besideMain
+	beside["root"] = besideClone
 	return beside, true
 }
 
@@ -407,7 +423,7 @@ func (o olderSettings) carry(ctx context.Context, path string) (RepositoryAsCont
 		return asContext(ctx, existing)
 	}
 
-	registration, err := o.registration(main).normalized(ctx)
+	registration, err := o.registration(ctx, main).normalized(ctx)
 	if err != nil {
 		return RepositoryAsContext{}, refusal{err}
 	}
