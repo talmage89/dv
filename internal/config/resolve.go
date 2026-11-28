@@ -65,7 +65,9 @@ func Resolve(ctx context.Context, selector string) (Location, Basis, error) {
 	}
 	dir, err := os.Getwd()
 	if err != nil {
-		return Elsewhere{}, FromWorkingDirectory, nil
+		// A deleted working directory is in no context, which the caller
+		// explains better than this error.
+		return Elsewhere{}, FromWorkingDirectory, nil //nolint:nilerr
 	}
 	location, err := Locate(ctx, dir)
 	return location, FromWorkingDirectory, err

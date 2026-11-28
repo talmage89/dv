@@ -77,7 +77,7 @@ func Contexts() ([]Context, error) {
 	}
 	var registered []Context
 	for _, entry := range entries {
-		if entry.IsDir() && validName(entry.Name()) == nil {
+		if entry.IsDir() && validName(entry.Name()) {
 			registered = append(registered, Context{name: entry.Name(), dir: filepath.Join(dir, entry.Name())})
 		}
 	}
@@ -94,7 +94,7 @@ func Contexts() ([]Context, error) {
 // Lookup returns the context registered under name, and false when there is
 // none.
 func Lookup(name string) (Context, bool, error) {
-	if validName(name) != nil {
+	if !validName(name) {
 		return Context{}, false, nil
 	}
 	dir, err := contextsDir()
@@ -133,8 +133,8 @@ func Beside(main string) Registration {
 // another context uses, since dv could not tell those contexts apart. The new
 // context appears all at once: no reader sees it half written.
 func Register(ctx context.Context, registration Registration) (Context, error) {
-	if err := validName(registration.Name); err != nil {
-		return Context{}, err
+	if !validName(registration.Name) {
+		return Context{}, fmt.Errorf("%q cannot name a context: use a directory name that does not start with a dot", registration.Name)
 	}
 	first := []struct {
 		key   Key
@@ -262,16 +262,12 @@ func (c Context) identity(ctx context.Context) (contextIdentity, error) {
 	return contextIdentity{main: settings.String(KeyMain), root: settings.String(KeyRoot)}, nil
 }
 
-// validName reports why name cannot be a context's name. A name is one
-// directory name that --ctx cannot mistake for a path, and the recent file
-// can store on one line.
-func validName(name string) error {
-	invalid := name == "" || name == "." || name == ".." ||
-		strings.HasPrefix(name, ".") ||
-		strings.ContainsRune(name, filepath.Separator) ||
-		strings.ContainsFunc(name, unicode.IsControl)
-	if invalid {
-		return fmt.Errorf("%q cannot name a context: use a directory name that does not start with a dot", name)
-	}
-	return nil
+// validName reports whether name can be a context's name: one directory name
+// that --ctx cannot mistake for a path, and the recent file can store on one
+// line.
+func validName(name string) bool {
+	return name != "" && name != "." && name != ".." &&
+		!strings.HasPrefix(name, ".") &&
+		!strings.ContainsRune(name, filepath.Separator) &&
+		!strings.ContainsFunc(name, unicode.IsControl)
 }

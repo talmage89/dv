@@ -327,12 +327,12 @@ func TestRecentListsMostRecentlyOpenedFirst(t *testing.T) {
 
 func TestValidName(t *testing.T) {
 	for _, name := range []string{"app", "my-project", "docs.site", "My Project"} {
-		if err := validName(name); err != nil {
-			t.Errorf("%q: %v", name, err)
+		if !validName(name) {
+			t.Errorf("%q should name a context", name)
 		}
 	}
 	for _, name := range []string{"", ".", "..", ".hidden", "a/b", "tab\there"} {
-		if validName(name) == nil {
+		if validName(name) {
 			t.Errorf("%q should not name a context", name)
 		}
 	}
