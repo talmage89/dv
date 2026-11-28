@@ -31,6 +31,7 @@ const section = "dv"
 //	recent                        when each context was last opened
 //	forgotten                     the repositories of contexts forgotten
 //	older-pools                   [dev]'s repository settings, for older pools
+//	upgrade-notice                what copying [dev] carried, until a run reports it
 func Dir() (string, error) {
 	if xdg := os.Getenv("XDG_CONFIG_HOME"); filepath.IsAbs(xdg) {
 		return filepath.Join(xdg, "dv"), nil

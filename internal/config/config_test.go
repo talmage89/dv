@@ -356,15 +356,16 @@ func TestUpgradeKeepsASharedFileWrittenMeanwhile(t *testing.T) {
 	if err := os.WriteFile(shared.Path, []byte("[dv]\n\tuser = sam\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	written, err := olderSettings{"user": "alex"}.writeShared(context.Background(), shared)
-	if err != nil || written != nil {
-		t.Fatalf("writeShared = %v, %v", written, err)
+	staged, written, err := olderSettings{"user": "alex"}.stageShared(context.Background(), shared)
+	defer os.Remove(staged)
+	if err != nil || !slices.Equal(written, []Key{KeyUser}) {
+		t.Fatalf("stageShared = %v, %v", written, err)
+	}
+	if linked, err := linkShared(staged, shared); err != nil || linked {
+		t.Fatalf("linkShared = %v, %v; want the shared file kept", linked, err)
 	}
 	if data, _ := os.ReadFile(shared.Path); string(data) != "[dv]\n\tuser = sam\n" {
 		t.Fatalf("shared file = %q", data)
-	}
-	if _, err := os.Stat(shared.Path + ".new"); !os.IsNotExist(err) {
-		t.Fatalf("the staged file remains: %v", err)
 	}
 }
 

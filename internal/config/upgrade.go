@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -96,9 +97,10 @@ func (NoRepository) upgradedRepository()        {}
 // again.
 //
 // Writing the shared file is the last step, under the settings lock, so a run
-// killed midway is completed by the next, and racing runs upgrade once. [dev]
-// stays as it was, so an older dv keeps working, and dv ignores it from then
-// on.
+// killed midway is completed by the next, and racing runs upgrade once. What
+// it carried waits for TakeUnreportedUpgrade, so it is reported once even
+// when this run dies first. [dev] stays as it was, so an older dv keeps
+// working, and dv ignores it from then on.
 func Upgrade(ctx context.Context) (Upgraded, bool, error) {
 	shared, err := SharedFile()
 	if err != nil {
@@ -139,7 +141,67 @@ func Upgrade(ctx context.Context) (Upgraded, bool, error) {
 			return Upgraded{}, false, err
 		}
 	}
-	upgraded.Shared, err = older.writeShared(ctx, shared)
+	staged, written, err := older.stageShared(ctx, shared)
+	if err != nil {
+		return Upgraded{}, false, err
+	}
+	defer os.Remove(staged)
+	upgraded.Shared = written
+	// The upgrade is kept to report before the shared file marks it done, so
+	// a run killed before reporting it leaves it to the next.
+	if err := keepUnreported(upgraded); err != nil {
+		return Upgraded{}, false, err
+	}
+	linked, err := linkShared(staged, shared)
+	if err != nil {
+		return Upgraded{}, false, err
+	}
+	if !linked {
+		upgraded.Shared = nil
+		if err := keepUnreported(upgraded); err != nil {
+			return Upgraded{}, false, err
+		}
+	}
+	return upgraded, true, nil
+}
+
+// TakeUnreportedUpgrade returns what Upgrade carried from [dev] until a run
+// reports it, and takes it, so exactly one run reports it: Upgrade keeps it
+// from the moment the upgrade is done, and a run that dies before reporting
+// it leaves it to the next. It reports false when there is nothing to report.
+func TakeUnreportedUpgrade() (Upgraded, bool, error) {
+	path, err := unreportedPath()
+	if err != nil {
+		return Upgraded{}, false, err
+	}
+	if !exists(path) {
+		return Upgraded{}, false, nil
+	}
+
+	// Runs that find it at once take it in turn under the settings lock, so
+	// only the first still finds it. Removing it is no such test: several
+	// removals of one file can all succeed.
+	unlock, err := lockSettings()
+	if err != nil {
+		return Upgraded{}, false, err
+	}
+	defer unlock()
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Upgraded{}, false, nil
+	}
+	if err != nil {
+		return Upgraded{}, false, err
+	}
+	if err := os.Remove(path); err != nil {
+		return Upgraded{}, false, err
+	}
+
+	var unreported unreportedUpgrade
+	if err := json.Unmarshal(data, &unreported); err != nil {
+		return Upgraded{}, false, fmt.Errorf("read %s: %w", path, err)
+	}
+	upgraded, err := unreported.upgraded()
 	if err != nil {
 		return Upgraded{}, false, err
 	}
@@ -548,20 +610,16 @@ func asContext(ctx context.Context, upgraded Context) (RepositoryAsContext, erro
 	}, nil
 }
 
-// writeShared writes the older dv's settings for all contexts to the shared
-// file, which marks the upgrade done, so it is written last, under a
-// temporary name linked into place. Settings the older dv would have
-// ignored, and those at their defaults, are left out. The caller holds the
-// settings lock, but a dv with nothing to upgrade, such as `dv config` run
-// outside any older pool, writes the shared file without taking it, so a
-// shared file that appears meanwhile is kept as it is and nothing is
-// reported written.
-func (o olderSettings) writeShared(ctx context.Context, shared File) ([]Key, error) {
+// stageShared writes the older dv's settings for all contexts to the shared
+// file under a temporary name, which it returns with the settings written,
+// for linkShared to put in place. Settings the older dv would have ignored,
+// and those at their defaults, are left out. The caller removes the
+// temporary file.
+func (o olderSettings) stageShared(ctx context.Context, shared File) (string, []Key, error) {
 	staged := shared.Path + stagedSuffix
 	if err := os.WriteFile(staged, nil, 0o644); err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	defer os.Remove(staged)
 	var written []Key
 	for _, key := range olderSharedSettings {
 		value, ok := o.value(string(key))
@@ -573,21 +631,105 @@ func (o olderSettings) writeShared(ctx context.Context, shared File) ([]Key, err
 			continue
 		}
 		if err := writeValues(ctx, staged, key, checked.lines); err != nil {
-			return nil, err
+			return staged, nil, err
 		}
 		written = append(written, key)
 	}
+	return staged, written, nil
+}
+
+// linkShared puts the staged shared file in place, which marks the upgrade
+// done, so it is the last step. The caller holds the settings lock, but a dv
+// with nothing to upgrade, such as `dv config` run outside any older pool,
+// writes the shared file without taking it, so a shared file that appears
+// meanwhile is kept as it is, and linkShared reports false.
+func linkShared(staged string, shared File) (bool, error) {
 	err := os.Link(staged, shared.Path)
 	switch {
 	case errors.Is(err, fs.ErrExist):
-		return nil, nil
+		return false, nil
 	case err != nil:
 		// A filesystem without hard links can only rename.
 		if err := os.Rename(staged, shared.Path); err != nil {
-			return nil, err
+			return false, err
 		}
 	}
-	return written, nil
+	return true, nil
+}
+
+// unreportedPath is the file holding what Upgrade carried until a run
+// reports it.
+func unreportedPath() (string, error) { return settingsPath("upgrade-notice") }
+
+// unreportedUpgrade is what Upgrade carried as the upgrade-notice file holds
+// it, in JSON with keys of its own, so renaming a field never breaks a file
+// already written. The repository is the context it became or why it could
+// not, or neither when [dev] named none.
+type unreportedUpgrade struct {
+	Context            *unreportedContext `json:"context,omitempty"`
+	Refused            *unreportedRefusal `json:"refused,omitempty"`
+	Shared             []Key              `json:"shared,omitempty"`
+	RepositorySettings []string           `json:"repositorySettings,omitempty"`
+}
+
+type unreportedContext struct {
+	Name      string `json:"name"`
+	Main      string `json:"main"`
+	Root      string `json:"root"`
+	EnvSuffix bool   `json:"envSuffix"`
+}
+
+type unreportedRefusal struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+}
+
+// keepUnreported keeps upgraded for TakeUnreportedUpgrade, replacing what was
+// kept, in one rename under the staged name the settings lock clears. The
+// caller holds the lock.
+func keepUnreported(upgraded Upgraded) error {
+	unreported := unreportedUpgrade{Shared: upgraded.Shared, RepositorySettings: upgraded.RepositorySettings}
+	switch repository := upgraded.Repository.(type) {
+	case RepositoryAsContext:
+		unreported.Context = &unreportedContext{Name: repository.Context.Name(), Main: repository.Main, Root: repository.Root, EnvSuffix: repository.EnvSuffix}
+	case RepositoryRefused:
+		unreported.Refused = &unreportedRefusal{Path: repository.Path, Reason: repository.Reason.Error()}
+	}
+	data, err := json.Marshal(unreported)
+	if err != nil {
+		return err
+	}
+
+	path, err := unreportedPath()
+	if err != nil {
+		return err
+	}
+	staged := path + stagedSuffix
+	if err := os.WriteFile(staged, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(staged, path)
+}
+
+// upgraded is what Upgrade carried, as it reported it.
+func (u unreportedUpgrade) upgraded() (Upgraded, error) {
+	upgraded := Upgraded{Repository: NoRepository{}, Shared: u.Shared, RepositorySettings: u.RepositorySettings}
+	switch {
+	case u.Context != nil:
+		dir, err := contextsDir()
+		if err != nil {
+			return Upgraded{}, err
+		}
+		upgraded.Repository = RepositoryAsContext{
+			Context:   Context{name: u.Context.Name, dir: filepath.Join(dir, u.Context.Name)},
+			Main:      u.Context.Main,
+			Root:      u.Context.Root,
+			EnvSuffix: u.Context.EnvSuffix,
+		}
+	case u.Refused != nil:
+		upgraded.Repository = RepositoryRefused{Path: u.Refused.Path, Reason: errors.New(u.Refused.Reason)}
+	}
+	return upgraded, nil
 }
 
 // olderUnderstood reports whether the older dv used value for key rather than

@@ -15,32 +15,57 @@ import (
 // the first time this version runs, before it looks, so a repository the
 // older dv managed is a context by then, and an older pool wherever dv
 // stands in a clone that has one. It returns the notice saying what that
-// wrote, and warns at once about any context it had to leave out.
-func (s *session) locate() (notice []string, location config.Location, basis config.Basis, err error) {
-	upgraded, fromGitConfig, err := config.Upgrade(s.ctx)
-	if err != nil {
-		return nil, nil, 0, fmt.Errorf("carry over an older dv's settings: %w", err)
+// wrote, to take as it is shown, and warns at once about any context it had
+// to leave out.
+func (s *session) locate() (notice *pendingNotice, location config.Location, basis config.Basis, err error) {
+	notice = &pendingNotice{}
+	if _, _, err := config.Upgrade(s.ctx); err != nil {
+		return notice, nil, 0, fmt.Errorf("carry over an older dv's settings: %w", err)
 	}
 	location, basis, unreadable, err := config.Resolve(s.ctx, "")
 	warnUnreadable(unreadable)
 	if err != nil {
-		return upgradeNotice(upgraded, fromGitConfig, nil), nil, 0, err
+		return notice, nil, 0, err
 	}
 
-	var pool config.UpgradedRepository
 	if clone, inClone := location.(config.InRepository); inClone {
 		found, hasPool, err := config.RegisterOlderPool(s.ctx, clone.Main)
 		if err != nil {
-			return upgradeNotice(upgraded, fromGitConfig, nil), nil, 0, fmt.Errorf("carry over an older dv's pool: %w", err)
+			return notice, nil, 0, fmt.Errorf("carry over an older dv's pool: %w", err)
 		}
 		if hasPool {
-			pool = found
+			notice.pool = found
 		}
 		if registered, ok := found.(config.RepositoryAsContext); ok {
 			location = config.InContext{Context: registered.Context}
 		}
 	}
-	return upgradeNotice(upgraded, fromGitConfig, pool), location, basis, nil
+	return notice, location, basis, nil
+}
+
+// pendingNotice is the notice saying what carrying an older dv's setup
+// wrote, until a front end is about to show it. Only then does it take the
+// copy of [dev]'s report, so a run killed sooner leaves that to the next run,
+// and no two runs show it.
+type pendingNotice struct {
+	pool  config.UpgradedRepository // the older pool found where dv stands, or nil
+	lines []string
+	taken bool
+}
+
+// take returns the notice's lines, taking the copy of [dev]'s report the
+// first time; later calls return the same lines.
+func (n *pendingNotice) take() []string {
+	if n.taken {
+		return n.lines
+	}
+	n.taken = true
+	upgraded, fromGitConfig, err := config.TakeUnreportedUpgrade()
+	n.lines = upgradeNotice(upgraded, fromGitConfig, n.pool)
+	if err != nil {
+		n.lines = append(n.lines, "dv: cannot say what copying [dev] wrote: "+err.Error())
+	}
+	return n.lines
 }
 
 // warnUnreadable names each context dv left out because its settings file

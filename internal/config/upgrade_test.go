@@ -2,6 +2,7 @@ package config_test
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -214,6 +216,52 @@ func TestUpgradeDatesTheEnvSuffixBeforeEveryEnv(t *testing.T) {
 	}
 	if !info.ModTime().Before(time.Now().Add(-24 * time.Hour)) {
 		t.Fatalf("the env suffix is dated %v", info.ModTime())
+	}
+}
+
+// What Upgrade carried waits until a run takes it to report, and of runs
+// taking it at once, exactly one gets it, as Upgrade carried it.
+func TestTheUpgradeIsReportedOnce(t *testing.T) {
+	for what, setUp := range map[string]func(t *testing.T, home string){
+		"a repository carried": func(t *testing.T, home string) {
+			r := testrepo.Build(t, home, testrepo.Beside, 1)
+			setOlder(t, "repo", r.Main, "envLine", "PORT={name}", "palette", "ember")
+		},
+		"a repository refused": func(t *testing.T, home string) {
+			setOlder(t, "repo", filepath.Join(home, "gone"), "syncEnv", "true", "user", "alex")
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			home := testrepo.Isolate(t)
+			setUp(t, home)
+			upgraded := mustUpgrade(t)
+
+			const runs = 8
+			taken := make(chan config.Upgraded, runs)
+			var takers sync.WaitGroup
+			for range runs {
+				takers.Go(func() {
+					report, found, err := config.TakeUnreportedUpgrade()
+					if err != nil {
+						t.Errorf("TakeUnreportedUpgrade: %v", err)
+					}
+					if found {
+						taken <- report
+					}
+				})
+			}
+			takers.Wait()
+			close(taken)
+			if len(taken) != 1 {
+				t.Fatalf("%d runs took the report", len(taken))
+			}
+			if report := <-taken; fmt.Sprint(report) != fmt.Sprint(upgraded) {
+				t.Fatalf("the report = %+v, want %+v", report, upgraded)
+			}
+			if report, found, err := config.TakeUnreportedUpgrade(); found || err != nil {
+				t.Fatalf("a later run took %+v, %v", report, err)
+			}
+		})
 	}
 }
 

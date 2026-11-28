@@ -47,6 +47,34 @@ func TestUpgradePrintsItsNoticeOnce(t *testing.T) {
 	}
 }
 
+// A run killed after it copied [dev], before it showed the notice, leaves the
+// notice to the next run, which shows it once.
+func TestAKilledRunLeavesTheUpgradeNoticeToTheNext(t *testing.T) {
+	home := testrepo.Isolate(t)
+	r := testrepo.Build(t, filepath.Join(home, "code"), testrepo.Beside, 1)
+	setOlder(t, "repo", r.Main, "envLine", "PORT={name}", "palette", "ember")
+	t.Chdir(r.Main)
+	ctx := context.Background()
+	// The run that copies [dev] dies here, before its notice.
+	if _, done, err := config.Upgrade(ctx); err != nil || !done {
+		t.Fatalf("Upgrade = %v, %v", done, err)
+	}
+
+	var code int
+	notice := captureStderr(t, func() { code = Main(ctx, []string{"ls"}, "test") })
+	want := strings.Join([]string{
+		"dv: copied [dev] from your global git config into ~/config/dv: the context app (~/code/app, pool ~/code/app-worktrees, envLine in contexts/app/env); palette for all contexts.",
+		"dv ignores [dev] from now on; once no older dv needs it, remove it with git config --global --remove-section dev",
+	}, "\n") + "\n"
+	if code != 0 || notice != want {
+		t.Fatalf("the next run: exit %d, stderr\n%s\nwant\n%s", code, notice, want)
+	}
+	notice = captureStderr(t, func() { code = Main(ctx, []string{"ls"}, "test") })
+	if code != 0 || notice != "" {
+		t.Fatalf("the run after: exit %d, stderr %q", code, notice)
+	}
+}
+
 // The upgrade runs before dv resolves where it stands, so a stored
 // repository is a context by the time the command looks for one.
 func TestUpgradeRunsBeforeTheCommandResolves(t *testing.T) {
