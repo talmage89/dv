@@ -18,8 +18,8 @@ import (
 )
 
 func parked(snap *pool.Snapshot, branch string) bool {
-	b := snap.Branches[branch]
-	return b != nil && b.Parked && b.Worktree == ""
+	local := snap.Branches[branch]
+	return local != nil && local.Parked && local.Worktree == ""
 }
 
 func TestActionLandsAtOnceAndOutlastsStaleSnapshots(t *testing.T) {
@@ -228,6 +228,16 @@ func TestPredictedStatusesWaitForAStatusReadAfterTheWork(t *testing.T) {
 	}
 }
 
+func mustFind[T tea.Msg](t *testing.T, cmd tea.Cmd) T {
+	t.Helper()
+	msg, ok := find[T](cmd)
+	if !ok {
+		var zero T
+		t.Fatalf("no %T came", zero)
+	}
+	return msg
+}
+
 // finishAction hands a each step report cmd leads to, up to the action's
 // last, and returns what the last one asked for.
 func finishAction(t *testing.T, a *App, cmd tea.Cmd) tea.Cmd {
@@ -245,13 +255,18 @@ func finishAction(t *testing.T, a *App, cmd tea.Cmd) tea.Cmd {
 }
 
 // tidy is a step on branch's row whose prediction parks it and whose work
-// notes that it ran, then fails with err.
+// notes that it ran, then reports err, which may be nil.
 func tidy(branch string, independent bool, ran *[]string, err error) step {
-	return step{row: branch, verb: "tidying", independent: independent, edits: []pool.Edit{pool.Parked(branch)},
+	return step{
+		row:         branch,
+		verb:        "tidying",
+		edits:       []pool.Edit{pool.Parked(branch)},
+		independent: independent,
 		work: func(context.Context) opResult {
 			*ran = append(*ran, branch)
 			return opResult{err: err}
-		}}
+		},
+	}
 }
 
 func TestStepsRunInTurnAndOneThatStandsAloneFailsAlone(t *testing.T) {
@@ -407,16 +422,6 @@ func TestASweepGoesOnAfterItsScreenCloses(t *testing.T) {
 	if out := r.Git(r.Main, "branch", "--list", "me/*"); out != "" {
 		t.Fatalf("branches left: %s", out)
 	}
-}
-
-func mustFind[T tea.Msg](t *testing.T, cmd tea.Cmd) T {
-	t.Helper()
-	msg, ok := find[T](cmd)
-	if !ok {
-		var zero T
-		t.Fatalf("no %T came", zero)
-	}
-	return msg
 }
 
 func TestScalingAddsWorktreesThroughTheRunner(t *testing.T) {

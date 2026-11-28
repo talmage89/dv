@@ -86,22 +86,32 @@ func (s *newBranchScreen) submit(a *App) tea.Cmd {
 	repo := a.repo
 	if a.snap.Branches[name] != nil {
 		// Already exists: open it rather than fail.
-		checkout := step{row: name, verb: "checking out", after: s.showFailure, work: func(ctx context.Context) opResult {
-			res, err := repo.Checkout(ctx, name)
+		checkout := step{
+			row:  name,
+			verb: "checking out",
+			work: func(ctx context.Context) opResult {
+				res, err := repo.Checkout(ctx, name)
+				if err != nil {
+					return opResult{err: friendly(err)}
+				}
+				return opResult{cd: res.Path, touched: []string{res.Path}, toast: "Opened " + name}
+			},
+			after: s.showFailure,
+		}
+		return a.runOp(action{label: "checking out " + name, steps: []step{checkout}})
+	}
+	create := step{
+		row:  name,
+		verb: "creating",
+		work: func(ctx context.Context) opResult {
+			path, err := repo.NewBranch(ctx, name, base)
 			if err != nil {
 				return opResult{err: friendly(err)}
 			}
-			return opResult{cd: res.Path, touched: []string{res.Path}, toast: "Opened " + name}
-		}}
-		return a.runOp(action{label: "checking out " + name, steps: []step{checkout}})
+			return opResult{cd: path, touched: []string{path}, toast: "Created " + name}
+		},
+		after: s.showFailure,
 	}
-	create := step{row: name, verb: "creating", after: s.showFailure, work: func(ctx context.Context) opResult {
-		path, err := repo.NewBranch(ctx, name, base)
-		if err != nil {
-			return opResult{err: friendly(err)}
-		}
-		return opResult{cd: path, touched: []string{path}, toast: "Created " + name}
-	}}
 	return a.runOp(action{label: "creating " + name, steps: []step{create}})
 }
 

@@ -185,8 +185,8 @@ func TestEveryScreenFits(t *testing.T) {
 	screens := []keymap.Action{keymap.HomeNew, keymap.HomeSweep, keymap.HomeConfig, keymap.HomeRemove, keymap.HomeExec, keymap.HomeLog, keymap.HomeHelp}
 	for _, size := range [][2]int{{100, 30}, {60, 16}, {200, 50}} {
 		a.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-		for _, action := range screens {
-			press(a, keys.Key(action))
+		for _, opener := range screens {
+			press(a, keys.Key(opener))
 			assertFrame(t, a)
 			press(a, "esc")
 		}

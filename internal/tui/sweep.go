@@ -181,35 +181,42 @@ func (s *sweepScreen) sweep(a *App) action {
 	return action{label: "sweeping", steps: steps, done: s.finish}
 }
 
-func (s *sweepScreen) sweepStep(a *App, it *sweepItem) step {
-	c, repo := it.c, a.repo
+// sweepStep is the step that sweeps one branch.
+func (s *sweepScreen) sweepStep(a *App, item *sweepItem) step {
+	candidate, repo := item.c, a.repo
 	changes := pool.RefuseChanges
-	if c.Status.Dirty {
+	if candidate.Status.Dirty {
 		changes = pool.DiscardChanges // the user confirmed this in start
 	}
-	swept := step{row: c.Branch, verb: "sweeping", independent: true, work: func(ctx context.Context) opResult {
-		var res opResult
-		if c.Worktree != "" {
-			res.touched = []string{c.Worktree}
-		}
-		if _, err := repo.Sweep(ctx, c, changes); err != nil {
-			res.err = friendly(err)
-		}
-		return res
-	}, after: func(_ *App, res opResult) tea.Cmd {
-		it.result = "ok"
-		if res.err != nil {
-			it.result = res.err.Error()
-		}
-		return nil
-	}}
-	if c.Gone {
-		swept.edits = []pool.Edit{pool.Removed(c.Branch)}
+	swept := step{
+		row:         candidate.Branch,
+		verb:        "sweeping",
+		independent: true,
+		work: func(ctx context.Context) opResult {
+			var res opResult
+			if candidate.Worktree != "" {
+				res.touched = []string{candidate.Worktree}
+			}
+			if _, err := repo.Sweep(ctx, candidate, changes); err != nil {
+				res.err = friendly(err)
+			}
+			return res
+		},
+		after: func(_ *App, res opResult) tea.Cmd {
+			item.result = "ok"
+			if res.err != nil {
+				item.result = res.err.Error()
+			}
+			return nil
+		},
+	}
+	if candidate.Gone {
+		swept.edits = []pool.Edit{pool.Removed(candidate.Branch)}
 	} else {
-		swept.edits = []pool.Edit{pool.Detached(c.Branch)}
+		swept.edits = []pool.Edit{pool.Detached(candidate.Branch)}
 	}
 	if changes == pool.DiscardChanges {
-		swept.statuses = map[string]pool.Status{c.Worktree: {CheckedAt: time.Now()}}
+		swept.statuses = map[string]pool.Status{candidate.Worktree: {CheckedAt: time.Now()}}
 	}
 	return swept
 }

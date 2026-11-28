@@ -34,10 +34,14 @@ func newConfigScreen() *configScreen {
 	return &configScreen{input: in}
 }
 
-// onPoolSize reports whether the cursor is on the pool size row.
-func (s *configScreen) onPoolSize() bool { return s.cursor == 0 }
+// firstSettingRow is the row of config.Specs[0]; the pool size row is above
+// it.
+const firstSettingRow = 1
 
-func (s *configScreen) spec() config.Spec { return config.Specs[s.cursor-1] }
+// onPoolSize reports whether the cursor is on the pool size row.
+func (s *configScreen) onPoolSize() bool { return s.cursor < firstSettingRow }
+
+func (s *configScreen) spec() config.Spec { return config.Specs[s.cursor-firstSettingRow] }
 
 func (s *configScreen) update(a *App, msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
@@ -76,7 +80,8 @@ func (s *configScreen) update(a *App, msg tea.Msg) tea.Cmd {
 			s.err = ""
 			return nil
 		case keys.Is(k, keymap.ListDown):
-			s.cursor = min(s.cursor+1, len(config.Specs))
+			lastRow := firstSettingRow + len(config.Specs) - 1
+			s.cursor = min(s.cursor+1, lastRow)
 			s.err = ""
 			return nil
 		case s.onPoolSize():
@@ -85,39 +90,40 @@ func (s *configScreen) update(a *App, msg tea.Msg) tea.Cmd {
 			}
 			return nil
 		}
+
 		spec := s.spec()
-		v := a.cfg.Get(spec.Key)
+		setting := a.cfg.Get(spec.Key)
 		switch {
 		case keys.Is(k, keymap.ConfigEdit), keys.Is(k, keymap.ListToggle):
-			if v.Source == config.SourceEnv {
-				s.err = "Set by $" + v.EnvVar + " in your environment; change it there."
+			if setting.Source == config.SourceEnv {
+				s.err = "Set by $" + setting.EnvVar + " in your environment; change it there."
 				return nil
 			}
 			if spec.Bool {
 				return s.save(a, strconv.FormatBool(!a.cfg.Bool(spec.Key)))
 			}
 			if len(spec.Options) > 0 {
-				return s.save(a, cycle(spec.Options, v.Value, 1))
+				return s.save(a, cycle(spec.Options, setting.Value, 1))
 			}
 			if !keys.Is(k, keymap.ConfigEdit) {
 				return nil
 			}
 			s.editing = true
 			s.err = ""
-			s.input.SetValue(v.Value)
+			s.input.SetValue(setting.Value)
 			s.input.CursorEnd()
 			return s.input.Focus()
 		case keys.Is(k, keymap.ConfigPrev), keys.Is(k, keymap.ConfigNext):
-			if len(spec.Options) == 0 || v.Source == config.SourceEnv {
+			if len(spec.Options) == 0 || setting.Source == config.SourceEnv {
 				return nil
 			}
 			step := 1
 			if keys.Is(k, keymap.ConfigPrev) {
 				step = -1
 			}
-			return s.save(a, cycle(spec.Options, v.Value, step))
+			return s.save(a, cycle(spec.Options, setting.Value, step))
 		case keys.Is(k, keymap.ConfigReset):
-			if v.Source != config.SourceGit {
+			if setting.Source != config.SourceGit {
 				return nil
 			}
 			if err := config.Unset(a.ctx, spec.Key); err != nil {
@@ -175,7 +181,7 @@ func (s *configScreen) view(a *App, w, h int) string {
 	body := []string{s.poolSizeRow(a, labelW, inner)}
 	for i, spec := range config.Specs {
 		v := a.cfg.Get(spec.Key)
-		selected := i+1 == s.cursor
+		selected := firstSettingRow+i == s.cursor
 		bar := "  "
 		label := pad(strings.ToLower(spec.Label), labelW)
 		if selected {
@@ -228,7 +234,7 @@ func (s *configScreen) poolSizeRow(a *App, labelW, inner int) string {
 		bar, label = selMarker()+" ", rainbow(label)
 	}
 	free, _ := a.freeCount()
-	value := fmt.Sprintf("%d", len(a.snap.Slots)) + stMuted.Render(fmt.Sprintf("   %d checked out · %d free", len(a.snap.CheckedOut()), free))
+	value := strconv.Itoa(len(a.snap.Slots)) + stMuted.Render(fmt.Sprintf("   %d checked out · %d free", len(a.snap.CheckedOut()), free))
 	return bar + label + truncate(value, inner-labelW-2)
 }
 

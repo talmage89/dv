@@ -162,14 +162,17 @@ func (s *scaleScreen) scale(a *App, plan pool.ScalePlan) action {
 	repo := a.repo
 	var steps []step
 	if len(plan.Add) > 0 {
-		steps = append(steps, step{work: func(ctx context.Context) opResult {
-			return opResult{err: repo.PrepareAdd(ctx)}
-		}, after: func(_ *App, res opResult) tea.Cmd {
-			if res.err != nil {
-				s.prepErr = res.err.Error()
-			}
-			return nil
-		}})
+		steps = append(steps, step{
+			work: func(ctx context.Context) opResult {
+				return opResult{err: repo.PrepareAdd(ctx)}
+			},
+			after: func(_ *App, res opResult) tea.Cmd {
+				if res.err != nil {
+					s.prepErr = res.err.Error()
+				}
+				return nil
+			},
+		})
 	}
 	for i := range s.steps {
 		steps = append(steps, s.resize(a, &s.steps[i]))
@@ -178,20 +181,23 @@ func (s *scaleScreen) scale(a *App, plan pool.ScalePlan) action {
 }
 
 // resize is the step that creates or removes one worktree.
-func (s *scaleScreen) resize(a *App, st *scaleStep) step {
+func (s *scaleScreen) resize(a *App, planned *scaleStep) step {
 	repo := a.repo
-	change := step{independent: true, after: func(_ *App, res opResult) tea.Cmd {
-		st.result = "ok"
-		if res.err != nil {
-			st.result = res.err.Error()
-		}
-		return nil
-	}}
-	if added := st.add; added.Path != "" {
+	change := step{
+		independent: true,
+		after: func(_ *App, res opResult) tea.Cmd {
+			planned.result = "ok"
+			if res.err != nil {
+				planned.result = res.err.Error()
+			}
+			return nil
+		},
+	}
+	if added := planned.add; added.Path != "" {
 		change.edits = []pool.Edit{pool.SlotAdded(added)}
 		change.work = func(ctx context.Context) opResult { return opResult{err: repo.AddSlot(ctx, added.Path)} }
 	} else {
-		removed := st.remove
+		removed := planned.remove
 		change.edits = []pool.Edit{pool.SlotRemoved(removed)}
 		change.work = func(ctx context.Context) opResult { return opResult{err: repo.RemoveSlot(ctx, removed)} }
 	}
@@ -202,9 +208,9 @@ func (s *scaleScreen) resize(a *App, st *scaleStep) step {
 // up.
 func (s *scaleScreen) ended(a *App, _ []opResult) tea.Cmd {
 	var added []string
-	for _, st := range s.steps {
-		if st.add.Path != "" && st.result == "ok" {
-			added = append(added, st.add.Path)
+	for _, planned := range s.steps {
+		if planned.add.Path != "" && planned.result == "ok" {
+			added = append(added, planned.add.Path)
 		}
 	}
 	if len(added) == 0 {

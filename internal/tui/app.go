@@ -85,7 +85,7 @@ type App struct {
 	// applied, so an action shows as landed while git works.
 	observed struct {
 		snap     *pool.Snapshot
-		seq      int // the snapshot read that produced snap
+		read     int // the snapshot read that produced snap
 		statuses map[string]pool.Status
 	}
 	snap          *pool.Snapshot
@@ -155,8 +155,8 @@ func newApp(ctx context.Context, cfg *config.Config, repo *pool.Repo, opts Optio
 // agentRuntimeInstalled reports whether any registered agent runtime is
 // installed on this machine.
 func agentRuntimeInstalled() bool {
-	for _, rt := range pool.Runtimes() {
-		if rt.Installed() {
+	for _, runtime := range pool.Runtimes() {
+		if runtime.Installed() {
 			return true
 		}
 	}
@@ -294,7 +294,7 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			a.logf(levelError, "reload: %v", msg.err)
 		} else {
-			a.observeSnapshot(msg.snap, msg.seq)
+			a.observeSnapshot(msg.snap, msg.read)
 		}
 	case statusMsg:
 		a.observeStatus(msg.path, msg.st, msg.pass)
@@ -505,7 +505,7 @@ func tick(n int) tea.Cmd {
 
 type snapshotMsg struct {
 	snap *pool.Snapshot
-	seq  int
+	read int // which snapshot read produced it
 	err  error
 }
 
@@ -513,23 +513,23 @@ type snapshotMsg struct {
 // requested, so one that arrives after a later one is ignored.
 func (a *App) reloadSnapshot() tea.Cmd {
 	a.snapshotReads++
-	repo, ctx, seq := a.repo, a.ctx, a.snapshotReads
+	repo, ctx, read := a.repo, a.ctx, a.snapshotReads
 	return func() tea.Msg {
-		s, err := repo.Snapshot(ctx)
-		return snapshotMsg{snap: s, seq: seq, err: err}
+		snap, err := repo.Snapshot(ctx)
+		return snapshotMsg{snap: snap, read: read, err: err}
 	}
 }
 
-// observeSnapshot takes a snapshot read seq as what git last reported,
-// unless a later read already arrived.
-func (a *App) observeSnapshot(snap *pool.Snapshot, seq int) {
-	if seq < a.observed.seq {
+// observeSnapshot takes snap, from snapshot read number read, as what git
+// last reported, unless a read requested later already arrived.
+func (a *App) observeSnapshot(snap *pool.Snapshot, read int) {
+	if read < a.observed.read {
 		return
 	}
-	a.observed.snap, a.observed.seq = snap, seq
-	for _, act := range a.actions {
-		for i := range act.steps {
-			if s := &act.steps[i]; s.finished && seq >= s.snapshotAfter {
+	a.observed.snap, a.observed.read = snap, read
+	for _, running := range a.actions {
+		for i := range running.steps {
+			if s := &running.steps[i]; s.finished && read >= s.snapshotAfter {
 				s.edits = nil
 			}
 		}
@@ -544,11 +544,11 @@ func (a *App) replaceSnapshot(snap *pool.Snapshot) {
 	a.observeSnapshot(snap, a.snapshotReads)
 }
 
-func (a *App) observeStatus(path string, st pool.Status, pass int) {
-	a.observed.statuses[path] = st
-	for _, act := range a.actions {
-		for i := range act.steps {
-			if s := &act.steps[i]; s.finished && pass >= s.statusesAfter {
+func (a *App) observeStatus(path string, status pool.Status, pass int) {
+	a.observed.statuses[path] = status
+	for _, running := range a.actions {
+		for i := range running.steps {
+			if s := &running.steps[i]; s.finished && pass >= s.statusesAfter {
 				delete(s.statuses, path)
 			}
 		}
@@ -749,48 +749,53 @@ type runningStep struct {
 }
 
 type stepDoneMsg struct {
-	action, step int
-	res          opResult
-	last         bool    // the action's work has ended
-	next         tea.Cmd // waits for the next step, unless last
+	actionID  int
+	stepIndex int
+	res       opResult
+	last      bool    // the action's work has ended
+	next      tea.Cmd // waits for the next step, unless last
 }
 
-// runOp starts act. Its predictions show at once, and its work starts in the
-// background straight away, so it finishes even if dv quits first: Run waits
-// for every step. An action with a step on a row that another action has yet
-// to finish with is refused, and so is one without steps; runOp returns nil
-// for either. The pool takes turns where actions share state.
-func (a *App) runOp(act action) tea.Cmd {
-	if len(act.steps) == 0 {
+// runOp starts the requested action. Its predictions show at once, and its
+// work starts in the background straight away, so it finishes even if dv
+// quits first: Run waits for every step. An action with a step on a row that
+// another action has yet to finish with is refused, and so is one without
+// steps; runOp returns nil for either. The pool takes turns where actions
+// share state.
+func (a *App) runOp(requested action) tea.Cmd {
+	if len(requested.steps) == 0 {
 		return nil
 	}
-	for _, s := range act.steps {
-		if s.row == "" {
+	for _, planned := range requested.steps {
+		if planned.row == "" {
 			continue
 		}
-		if other, _, busy := a.workOn(s.row); busy {
+		if other, _, busy := a.workOn(planned.row); busy {
 			a.notify(levelWarn, "Still "+other.label+"…")
 			return nil
 		}
 	}
+
 	a.actionsStarted++
-	started := &runningAction{id: a.actionsStarted, label: act.label, done: act.done}
-	for _, s := range act.steps {
-		s.statuses = maps.Clone(s.statuses)
-		started.steps = append(started.steps, runningStep{step: s})
+	started := &runningAction{id: a.actionsStarted, label: requested.label, done: requested.done}
+	for _, planned := range requested.steps {
+		planned.statuses = maps.Clone(planned.statuses)
+		started.steps = append(started.steps, runningStep{step: planned})
 	}
 	a.actions = append(a.actions, started)
 	a.reshow()
 
-	finished := make(chan stepDoneMsg, len(act.steps))
+	finished := make(chan stepDoneMsg, len(requested.steps))
 	ctx, id, running := a.ctx, started.id, &a.running
 	running.Add(1)
 	go func() {
 		defer running.Done()
-		for i, s := range act.steps {
-			res := s.work(ctx)
-			last := i == len(act.steps)-1 || (res.err != nil && !s.independent)
-			finished <- stepDoneMsg{action: id, step: i, res: res, last: last}
+		for i, planned := range requested.steps {
+			res := planned.work(ctx)
+			finalStep := i == len(requested.steps)-1
+			endsAction := res.err != nil && !planned.independent
+			last := finalStep || endsAction
+			finished <- stepDoneMsg{actionID: id, stepIndex: i, res: res, last: last}
 			if last {
 				return
 			}
@@ -811,16 +816,18 @@ func awaitStep(finished <-chan stepDoneMsg) tea.Cmd {
 }
 
 func (a *App) stepDone(msg stepDoneMsg) tea.Cmd {
-	act := a.runningAction(msg.action)
-	if act == nil {
+	running := a.runningAction(msg.actionID)
+	if running == nil {
 		return msg.next
 	}
-	ran, res := &act.steps[msg.step], msg.res
+	ran, res := &running.steps[msg.stepIndex], msg.res
 	ran.finished = true
-	act.results = append(act.results, res)
+	running.results = append(running.results, res)
+
 	cmds := []tea.Cmd{a.loadSessions(), a.reloadSnapshot()}
-	// A failure rechecks what it touched too, so the next attempt does not
-	// decide from the status that let this one start.
+	// The predicted and touched worktrees are read again after a failure as
+	// well, so the next attempt does not decide from the status that let this
+	// one start.
 	recheck := append(slices.Collect(maps.Keys(ran.statuses)), res.touched...)
 	if res.err != nil {
 		ran.edits, ran.statuses = nil, nil
@@ -836,15 +843,15 @@ func (a *App) stepDone(msg stepDoneMsg) tea.Cmd {
 	}
 	ran.statusesAfter = a.statusPasses
 	if msg.last {
-		act.end()
+		running.end()
 	}
 	a.settle()
 
 	if ran.after != nil {
 		cmds = append(cmds, ran.after(a, res))
 	}
-	if msg.last && act.done != nil {
-		cmds = append(cmds, act.done(a, act.results))
+	if msg.last && running.done != nil {
+		cmds = append(cmds, running.done(a, running.results))
 	}
 	if res.err == nil && res.cd != "" {
 		a.exitNote = res.toast
@@ -880,9 +887,9 @@ func (act *runningAction) settled() bool {
 }
 
 func (a *App) runningAction(id int) *runningAction {
-	for _, act := range a.actions {
-		if act.id == id {
-			return act
+	for _, running := range a.actions {
+		if running.id == id {
+			return running
 		}
 	}
 	return nil
@@ -890,10 +897,10 @@ func (a *App) runningAction(id int) *runningAction {
 
 // workOn returns the action and step whose work on row has yet to finish.
 func (a *App) workOn(row string) (*runningAction, *runningStep, bool) {
-	for _, act := range a.actions {
-		for i := range act.steps {
-			if s := &act.steps[i]; s.row == row && !s.finished {
-				return act, s, true
+	for _, running := range a.actions {
+		for i := range running.steps {
+			if s := &running.steps[i]; s.row == row && !s.finished {
+				return running, s, true
 			}
 		}
 	}
@@ -912,8 +919,8 @@ func (a *App) settle() {
 func (a *App) reshow() {
 	var edits []pool.Edit
 	var predicted []map[string]pool.Status
-	for _, act := range a.actions {
-		for _, s := range act.steps {
+	for _, running := range a.actions {
+		for _, s := range running.steps {
 			edits = append(edits, s.edits...)
 			if len(s.statuses) > 0 {
 				predicted = append(predicted, s.statuses)
@@ -934,20 +941,20 @@ func (a *App) reshow() {
 
 // working counts the actions whose work has yet to end.
 func (a *App) working() int {
-	n := 0
-	for _, act := range a.actions {
-		if !act.ended {
-			n++
+	count := 0
+	for _, running := range a.actions {
+		if !running.ended {
+			count++
 		}
 	}
-	return n
+	return count
 }
 
 // workingLabel names the one action whose work has yet to end.
 func (a *App) workingLabel() string {
-	for _, act := range a.actions {
-		if !act.ended {
-			return act.label
+	for _, running := range a.actions {
+		if !running.ended {
+			return running.label
 		}
 	}
 	return ""
@@ -956,8 +963,8 @@ func (a *App) workingLabel() string {
 // rowVerb is the verb marking row while a step's work on it has yet to
 // finish.
 func (a *App) rowVerb(row string) (string, bool) {
-	if _, s, busy := a.workOn(row); busy {
-		return s.verb, true
+	if _, pending, busy := a.workOn(row); busy {
+		return pending.verb, true
 	}
 	return "", false
 }
