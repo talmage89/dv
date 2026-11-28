@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // Cache persists the slow-to-compute parts of the pool's state between runs
@@ -17,37 +18,29 @@ type Cache struct {
 
 // cacheFile is the cache as it is stored.
 type cacheFile struct {
-	Statuses map[string]Status          `json:"statuses"`
+	Statuses map[string]cachedStatus    `json:"statuses"`
 	Sessions map[string][]cachedSession `json:"sessions"`
 }
 
-// cachedSession is a session as the cache stores it. Caches written before
-// sessions named their runtime hold Claude Code sessions with Claude Code's
-// own status and state in place of a runtime and an activity.
+// cachedStatus is a status as the cache stores it, under the keys it was
+// first written with.
+type cachedStatus struct {
+	Dirty     bool      `json:"Dirty"`
+	Files     int       `json:"Files"`
+	Untracked int       `json:"Untracked"`
+	Err       string    `json:"Err"`
+	CheckedAt time.Time `json:"CheckedAt"`
+}
+
+// cachedSession is a session as the cache stores it. Sessions cached before
+// sessions named their runtime have none, and are left out.
 type cachedSession struct {
-	Runtime      string   `json:"runtime,omitempty"`
-	Name         string   `json:"name,omitempty"`
-	Background   bool     `json:"background,omitempty"`
-	Activity     Activity `json:"activity,omitempty"`
-	WaitingFor   string   `json:"waitingFor,omitempty"`
-	ClaudeStatus string   `json:"status,omitempty"`
-	ClaudeState  string   `json:"state,omitempty"`
-}
-
-func cacheSession(s Session) cachedSession {
-	return cachedSession{Runtime: s.Runtime, Name: s.Name, Background: s.Background, Activity: s.Activity, WaitingFor: s.WaitingFor}
-}
-
-// session reads a cached session, upgrading one from an older cache.
-func (c cachedSession) session() Session {
-	s := Session{Runtime: c.Runtime, Name: c.Name, Background: c.Background, Activity: c.Activity, WaitingFor: c.WaitingFor}
-	if s.Runtime == "" {
-		s.Runtime = claudeRuntimeName
-	}
-	if s.Activity == "" {
-		s.Activity = claudeAgentActivity(c.ClaudeStatus, c.ClaudeState)
-	}
-	return s
+	Runtime    string   `json:"runtime,omitempty"`
+	Dir        string   `json:"dir,omitempty"`
+	Name       string   `json:"name,omitempty"`
+	Background bool     `json:"background,omitempty"`
+	Activity   Activity `json:"activity,omitempty"`
+	WaitingFor string   `json:"waitingFor,omitempty"`
 }
 
 func (r *Repo) cachePath() string {
@@ -75,11 +68,13 @@ func (r *Repo) LoadCache() Cache {
 		return c
 	}
 	for worktree, status := range stored.Statuses {
-		c.Statuses[worktree] = status
+		c.Statuses[worktree] = Status(status)
 	}
 	for worktree, sessions := range stored.Sessions {
 		for _, session := range sessions {
-			c.Sessions[worktree] = append(c.Sessions[worktree], session.session())
+			if session.Runtime != "" {
+				c.Sessions[worktree] = append(c.Sessions[worktree], Session(session))
+			}
 		}
 	}
 	return c
@@ -91,10 +86,13 @@ func (r *Repo) SaveCache(c Cache) {
 	if path == "" {
 		return
 	}
-	stored := cacheFile{Statuses: c.Statuses, Sessions: map[string][]cachedSession{}}
+	stored := cacheFile{Statuses: map[string]cachedStatus{}, Sessions: map[string][]cachedSession{}}
+	for worktree, status := range c.Statuses {
+		stored.Statuses[worktree] = cachedStatus(status)
+	}
 	for worktree, sessions := range c.Sessions {
 		for _, session := range sessions {
-			stored.Sessions[worktree] = append(stored.Sessions[worktree], cacheSession(session))
+			stored.Sessions[worktree] = append(stored.Sessions[worktree], cachedSession(session))
 		}
 	}
 	data, err := json.Marshal(stored)

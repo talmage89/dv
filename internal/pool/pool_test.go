@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -662,35 +663,41 @@ func TestSessionsBelongToTheDeepestWorktree(t *testing.T) {
 	}
 }
 
-func TestCacheFromBeforeRuntimesStillLoads(t *testing.T) {
+func TestCacheKeepsStatusesAndSessions(t *testing.T) {
+	f := newFixture(t, 1)
+	checked := time.Date(2026, 11, 28, 9, 30, 0, 0, time.UTC)
+	saved := Cache{
+		Statuses: map[string]Status{f.slot(1): {Dirty: true, Files: 3, Untracked: 1, CheckedAt: checked}},
+		Sessions: map[string][]Session{f.slot(1): {
+			{Runtime: "claude", Dir: filepath.Join(f.slot(1), "web"), Name: "chat", Activity: ActivityWaiting, WaitingFor: "permission"},
+			{Runtime: "other", Dir: f.slot(1), Name: "agent", Background: true, Activity: ActivityDone},
+		}},
+	}
+	f.repo.SaveCache(saved)
+	loaded := f.repo.LoadCache()
+	if st := loaded.Statuses[f.slot(1)]; !st.CheckedAt.Equal(checked) || st.Files != 3 || st.Untracked != 1 || !st.Dirty {
+		t.Fatalf("status = %+v, want %+v", st, saved.Statuses[f.slot(1)])
+	}
+	if got, want := loaded.Sessions[f.slot(1)], saved.Sessions[f.slot(1)]; !slices.Equal(got, want) {
+		t.Fatalf("sessions = %+v, want %+v", got, want)
+	}
+}
+
+// A cache written before sessions named their runtime still gives its
+// statuses, but not sessions it cannot say the runtime of.
+func TestCacheFromBeforeRuntimesLeavesItsSessionsOut(t *testing.T) {
 	f := newFixture(t, 1)
 	path := f.repo.cachePath()
 	f.write(filepath.Dir(path), filepath.Base(path), `{
-		"statuses": {"`+f.slot(1)+`": {"Dirty": true, "Files": 2}},
-		"sessions": {"`+f.slot(1)+`": [
-			{"name": "chat", "status": "waiting", "waitingFor": "permission"},
-			{"name": "agent", "background": true, "status": "idle", "state": "done"}
-		]}
+		"statuses": {"`+f.slot(1)+`": {"Dirty": true, "Files": 2, "Untracked": 0, "Err": "", "CheckedAt": "2026-11-27T10:00:00Z"}},
+		"sessions": {"`+f.slot(1)+`": [{"name": "chat", "status": "waiting", "waitingFor": "permission"}]}
 	}`)
 	cache := f.repo.LoadCache()
-	if st := cache.Statuses[f.slot(1)]; !st.Dirty || st.Files != 2 {
-		t.Fatalf("status = %+v", st)
+	if st := cache.Statuses[f.slot(1)]; !st.Dirty || st.Files != 2 || !st.Known() {
+		t.Fatalf("status = %+v, want 2 changes, known", st)
 	}
-	sessions := cache.Sessions[f.slot(1)]
-	if len(sessions) != 2 {
-		t.Fatalf("sessions = %+v", sessions)
-	}
-	chat, agent := sessions[0], sessions[1]
-	if chat.Runtime != "claude" || chat.Activity != ActivityWaiting || chat.WaitingFor != "permission" {
-		t.Fatalf("chat = %+v, want a waiting claude session", chat)
-	}
-	if agent.Runtime != "claude" || agent.Activity != ActivityDone || !agent.Background {
-		t.Fatalf("agent = %+v, want a finished claude background session", agent)
-	}
-
-	f.repo.SaveCache(cache)
-	if again := f.repo.LoadCache().Sessions[f.slot(1)]; len(again) != 2 || again[0] != chat || again[1] != agent {
-		t.Fatalf("round trip = %+v, want %+v", again, sessions)
+	if sessions := cache.Sessions[f.slot(1)]; len(sessions) != 0 {
+		t.Fatalf("sessions = %+v, want none", sessions)
 	}
 }
 

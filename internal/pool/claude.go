@@ -15,11 +15,7 @@ import (
 // claude processes, without that detail.
 type claudeCode struct{}
 
-// claudeRuntimeName names Claude Code's sessions, and every session cached
-// before sessions named their runtime.
-const claudeRuntimeName = "claude"
-
-func (claudeCode) Name() string { return claudeRuntimeName }
+func (claudeCode) Name() string { return "claude" }
 
 func (claudeCode) Installed() bool {
 	_, err := exec.LookPath("claude")
