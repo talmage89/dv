@@ -904,6 +904,9 @@ func (a *App) runOp(requested action) tea.Cmd {
 		defer cancel()
 		for i, planned := range requested.steps {
 			res := planned.work(ctx)
+			if res.err != nil && errors.Is(ctx.Err(), context.Canceled) {
+				res.err = cancelled(requested.label, planned, res.err)
+			}
 			reported.add(res)
 			finalStep := i == len(requested.steps)-1
 			endsAction := res.err != nil && !planned.independent
@@ -916,6 +919,22 @@ func (a *App) runOp(requested action) tea.Cmd {
 		}
 	}()
 	return awaitStep(finished)
+}
+
+// cancelled is the failure of a step whose action was cancelled while it
+// worked. It names the work as the screen did, the step's row and verb or
+// else the action's label, rather than the git command that was stopped,
+// followed by whatever the pool says the work left behind.
+func cancelled(label string, cut step, failure error) error {
+	work := label
+	if cut.row != "" && cut.verb != "" {
+		work = cut.verb + " " + cut.row
+	}
+	left := pool.LeftBehind(failure)
+	if len(left) == 0 {
+		return fmt.Errorf("cancelled %s", work)
+	}
+	return fmt.Errorf("cancelled %s: %s", work, strings.Join(left, "; "))
 }
 
 // awaitStep waits for the next step whose work finishes.

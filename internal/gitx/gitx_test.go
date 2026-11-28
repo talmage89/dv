@@ -118,3 +118,29 @@ func TestCancelledGitEndsWhenItInheritedAnIgnoredInterrupt(t *testing.T) {
 		t.Fatal("the cancelled checkout left HEAD.lock behind")
 	}
 }
+
+// A git stopped because its time ran out says so; one stopped because its
+// work was cancelled says that.
+func TestStoppedGitSaysWhetherItTimedOutOrWasCancelled(t *testing.T) {
+	repo, started := heldCheckout(t)
+	checkout := func(ctx context.Context) string {
+		if _, err := Run(ctx, repo, "checkout", "-q", "--detach", "HEAD^"); err != nil {
+			return Message(err)
+		}
+		return "a checkout that succeeded"
+	}
+
+	timed, cancelTimer := context.WithTimeout(context.Background(), time.Second)
+	defer cancelTimer()
+	if got := checkout(timed); got != "timed out" {
+		t.Fatalf("a checkout that ran out of time says %q", got)
+	}
+	if err := os.Remove(started); err != nil {
+		t.Fatal(err)
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	endOnceCreated(t, started, cancel)
+	if got := checkout(cancelled); got != "cancelled" {
+		t.Fatalf("a cancelled checkout says %q", got)
+	}
+}

@@ -561,8 +561,36 @@ func TestQuittingWaitsForActionsAndCtrlCCancelsThem(t *testing.T) {
 	if passed := a.holdQuit(a, tea.QuitMsg{}); passed != (tea.QuitMsg{}) {
 		t.Fatalf("quitting with no work left was held as %T", passed)
 	}
-	if note := a.exitNoteLines(); note != "tidy me/x: context canceled" {
+	if note := a.exitNoteLines(); note != "cancelled tidying me/x" {
 		t.Fatalf("exit note = %q, want the cancelled work's failure", note)
+	}
+}
+
+// A step whose action is cancelled fails in the words the screen used for
+// its work, not those of whatever git command was stopped, and keeps what
+// the pool says the work left behind.
+func TestACancelledStepNamesItsWorkAndWhatItLeft(t *testing.T) {
+	testrepo.New(t, 1)
+	a := newTestApp(t)
+	stopped := func(left string) func(context.Context) opResult {
+		return func(ctx context.Context) opResult {
+			<-ctx.Done()
+			failure := fmt.Errorf("git worktree list --porcelain: %w", ctx.Err())
+			if left != "" {
+				failure = &pool.Remains{Failure: failure, Left: left}
+			}
+			return opResult{err: failure}
+		}
+	}
+	parking := a.runOp(action{label: "parking me/x", steps: []step{{row: "me/x", verb: "parking", work: stopped("")}}})
+	sweeping := a.runOp(action{label: "sweeping", steps: []step{{row: "me/y", verb: "sweeping", work: stopped("dev-2 still holds it")}}})
+
+	a.cancelActions()
+	if got := mustFind[stepDoneMsg](t, parking).res.err.Error(); got != "cancelled parking me/x" {
+		t.Errorf("the cancelled park failed with %q", got)
+	}
+	if got := mustFind[stepDoneMsg](t, sweeping).res.err.Error(); got != "cancelled sweeping me/y: dev-2 still holds it" {
+		t.Errorf("the cancelled sweep failed with %q", got)
 	}
 }
 
@@ -617,7 +645,8 @@ func startRun(t *testing.T, ctx context.Context, programOptions ...tea.ProgramOp
 
 // Creating a branch fetches the base first, here over an ssh connection
 // that hangs. Quitting waits; a second ctrl+c cancels the fetch, dv quits
-// soon after, and the failed fetch is in what dv prints on the way out.
+// soon after, and the cancelled creation is in what dv prints on the way
+// out.
 func TestCancellingAFetchWhileQuittingReportsIt(t *testing.T) {
 	r := testrepo.New(t, 1)
 	slowOrigin(t, r, 30)
@@ -639,8 +668,8 @@ func TestCancellingAFetchWhileQuittingReportsIt(t *testing.T) {
 		if waited := got.at.Sub(cancelledAt); waited > 8*time.Second {
 			t.Fatalf("Run returned %.1fs after the fetch was cancelled", waited.Seconds())
 		}
-		if got.err != nil || !strings.Contains(got.res.Note, "fetch origin/main") {
-			t.Fatalf("result %+v, err %v; want the cancelled fetch in the note", got.res, got.err)
+		if got.err != nil || got.res.Note != "cancelled creating me/new" {
+			t.Fatalf("result %+v, err %v; want the cancelled creation in the note", got.res, got.err)
 		}
 	case <-time.After(20 * time.Second):
 		t.Fatal("Run never returned after the fetch was cancelled")
@@ -664,8 +693,8 @@ func TestAFailureAfterTheInterfaceEndsIsReturned(t *testing.T) {
 
 	select {
 	case got := <-ended:
-		if got.err == nil || !strings.Contains(got.err.Error(), "fetch origin/main") {
-			t.Fatalf("err = %v; want it to carry the failed fetch", got.err)
+		if got.err == nil || !strings.Contains(got.err.Error(), "cancelled creating me/new") {
+			t.Fatalf("err = %v; want it to carry the cancelled creation", got.err)
 		}
 	case <-time.After(20 * time.Second):
 		t.Fatal("Run never returned")
@@ -696,8 +725,8 @@ func TestAnInterruptedInterfaceCancelsItsActions(t *testing.T) {
 		if waited := got.at.Sub(interruptedAt); waited > 8*time.Second {
 			t.Fatalf("Run returned %.1fs after the interrupt", waited.Seconds())
 		}
-		if !errors.Is(got.err, tea.ErrInterrupted) || !strings.Contains(got.err.Error(), "fetch origin/main") {
-			t.Fatalf("err = %v; want the interrupt and the cancelled fetch", got.err)
+		if !errors.Is(got.err, tea.ErrInterrupted) || !strings.Contains(got.err.Error(), "cancelled creating me/new") {
+			t.Fatalf("err = %v; want the interrupt and the cancelled creation", got.err)
 		}
 	case <-time.After(20 * time.Second):
 		t.Fatal("Run never returned after the interrupt")

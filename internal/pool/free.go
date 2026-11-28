@@ -55,6 +55,29 @@ func (f *Freed) warn(text string) {
 	f.Warning += text
 }
 
+// Remains is the failure of a change that could not leave things as they
+// were, with what it left behind instead: a worktree whose files are partly
+// at the base ref, say, or a stash entry holding changes dv could not put
+// back. A change that fails that way returns a Remains or wraps one.
+type Remains struct {
+	Failure error  // what went wrong
+	Left    string // what the change left behind, and how to put it back
+}
+
+func (remains *Remains) Error() string { return remains.Failure.Error() + "; " + remains.Left }
+
+func (remains *Remains) Unwrap() error { return remains.Failure }
+
+// LeftBehind lists what err says its failed change left behind, in the order
+// the change left it. It is empty when the change left things as they were.
+func LeftBehind(err error) []string {
+	var remains *Remains
+	if !errors.As(err, &remains) {
+		return nil
+	}
+	return append(LeftBehind(remains.Failure), remains.Left)
+}
+
 // Detach frees the worktree holding branch and keeps the branch, so it can be
 // checked out again later. The worktree is detached at the base ref rather
 // than removed, so a session running in it keeps a valid directory and finds
@@ -93,7 +116,7 @@ func (r *Repo) Park(ctx context.Context, branch string, changes Changes) (Freed,
 	freed, err := r.free(ctx, snap, branch, "park", changes)
 	if err != nil && !local.Parked {
 		if unparkErr := r.unpark(context.WithoutCancel(ctx), branch); unparkErr != nil {
-			err = fmt.Errorf("%w; %s is still marked parked: %s", err, branch, gitx.Message(unparkErr))
+			err = &Remains{Failure: err, Left: fmt.Sprintf("%s is still marked parked: %s", branch, gitx.Message(unparkErr))}
 		}
 	}
 	return freed, err
@@ -142,7 +165,7 @@ func (r *Repo) Remove(ctx context.Context, branch string, changes Changes) (Free
 
 // free detaches the worktree holding branch at the base ref, first dealing
 // with its uncommitted changes as changes says. verb names the action in a
-// stash entry's message.
+// failure and in a stash entry's message.
 func (r *Repo) free(ctx context.Context, snap *Snapshot, branch, verb string, changes Changes) (Freed, error) {
 	local, err := localBranch(snap, branch)
 	if err != nil {
@@ -165,21 +188,21 @@ func (r *Repo) free(ctx context.Context, snap *Snapshot, branch, verb string, ch
 
 	switch {
 	case !status.Dirty:
-		return detachKeeping(ctx, freed, branch, target)
+		return detachKeeping(ctx, freed, verb, branch, target)
 	case changes == DiscardChanges:
-		return detachDiscarding(ctx, freed, branch, target, status.Files)
+		return detachDiscarding(ctx, freed, verb, branch, target, status.Files)
 	case changes == StashChanges:
-		return detachStashing(ctx, freed, branch, target, verb+" from "+slot.Name)
+		return detachStashing(ctx, freed, verb, branch, target, verb+" from "+slot.Name)
 	}
 	return Freed{}, fmt.Errorf("%s: %w (%d files)", branch, ErrDirty, status.Files)
 }
 
 // detachKeeping detaches a worktree without forcing, so git refuses rather
 // than overwrite anything that appeared since its status was read.
-func detachKeeping(ctx context.Context, freed Freed, branch, target string) (Freed, error) {
+func detachKeeping(ctx context.Context, freed Freed, verb, branch, target string) (Freed, error) {
 	moved, err := detachWorktree(ctx, freed.Worktree, branch, target, false)
 	if err != nil && !moved {
-		return Freed{}, detachFailure(ctx, freed, branch, target, err)
+		return Freed{}, detachFailure(ctx, freed, verb, branch, target, err)
 	}
 	if err != nil {
 		freed.warn(gitx.Message(err))
@@ -192,14 +215,14 @@ func detachKeeping(ctx context.Context, freed Freed, branch, target string) (Fre
 // whole; untracked files go after it, so a refused checkout loses nothing.
 // Which files are untracked is read before the checkout, while the branch's
 // own ignore rules apply, so a file only the branch ignores stays.
-func detachDiscarding(ctx context.Context, freed Freed, branch, target string, changed int) (Freed, error) {
+func detachDiscarding(ctx context.Context, freed Freed, verb, branch, target string, changed int) (Freed, error) {
 	untracked, err := untrackedFiles(ctx, freed.Worktree)
 	if err != nil {
 		return Freed{}, fmt.Errorf("list the untracked files in %s: %s", branch, gitx.Message(err))
 	}
 	moved, err := detachWorktree(ctx, freed.Worktree, branch, target, true)
 	if err != nil && !moved {
-		return Freed{}, detachFailure(ctx, freed, branch, target, err)
+		return Freed{}, detachFailure(ctx, freed, verb, branch, target, err)
 	}
 	if err != nil {
 		freed.warn(gitx.Message(err))
@@ -373,7 +396,7 @@ func removeEmptyParents(worktree, dir string) {
 
 // detachStashing stashes a worktree's changes, then detaches it. If the
 // worktree cannot be detached, the changes go back where they were.
-func detachStashing(ctx context.Context, freed Freed, branch, target, message string) (Freed, error) {
+func detachStashing(ctx context.Context, freed Freed, verb, branch, target, message string) (Freed, error) {
 	stash, err := stashChanges(ctx, freed.Worktree, message)
 	if err != nil {
 		failure := fmt.Errorf("stash the changes in %s: %w", branch, err)
@@ -386,7 +409,7 @@ func detachStashing(ctx context.Context, freed Freed, branch, target, message st
 	freed.Stash = stash
 	moved, err := detachWorktree(ctx, freed.Worktree, branch, target, false)
 	if err != nil && !moved {
-		failure := detachFailure(ctx, freed, branch, target, err)
+		failure := detachFailure(ctx, freed, verb, branch, target, err)
 		return restoreAfter(ctx, freed, failure)
 	}
 	if err != nil {
@@ -409,17 +432,20 @@ func detachWorktree(ctx context.Context, worktree, branch, target string, force 
 	return true, nil
 }
 
-// detachFailure says why the checkout detaching branch failed, leaving HEAD
-// on branch. A checkout that ctx cut short can have left the worktree's files
-// partly at target; unless the worktree is clean, the failure says so and how
-// to put them back.
-func detachFailure(ctx context.Context, freed Freed, branch, target string, err error) error {
+// detachFailure says why the checkout detaching branch for the action verb
+// names failed, leaving HEAD on branch. A checkout that ctx cut short can
+// have left the worktree's files partly at target; unless the worktree is
+// clean, the failure says so and how to put them back.
+func detachFailure(ctx context.Context, freed Freed, verb, branch, target string, err error) error {
 	cutShort := ctx.Err() != nil
 	if cutShort && !worktreeClean(context.WithoutCancel(ctx), freed.Worktree) {
-		return fmt.Errorf("detach %s was cancelled partway: %s still holds it, though its files may be partly at %s (git checkout --force %s puts them back)",
-			branch, baseName(freed.Worktree), target, branch)
+		return &Remains{
+			Failure: fmt.Errorf("%s %s was cancelled partway", verb, branch),
+			Left: fmt.Sprintf("%s still holds it, though its files may be partly at %s (git checkout --force %s puts them back)",
+				baseName(freed.Worktree), target, branch),
+		}
 	}
-	return fmt.Errorf("detach %s: %s", branch, gitx.Message(err))
+	return fmt.Errorf("%s %s: %s", verb, branch, gitx.Message(err))
 }
 
 // worktreeClean reports whether git status reads worktree as holding nothing
@@ -454,14 +480,14 @@ func (r *Repo) unfree(ctx context.Context, branch string, freed Freed, failure e
 	}
 	ctx = context.WithoutCancel(ctx)
 	if _, err := gitx.Run(ctx, freed.Worktree, "checkout", branch); err != nil {
-		failure = fmt.Errorf("%w; dv could not check it out again: %s", failure, gitx.Message(err))
+		failure = &Remains{Failure: failure, Left: "dv could not check it out again: " + gitx.Message(err)}
 		if freed.Stash != "" {
-			return freed, fmt.Errorf("%w; its changes are in the stash as %s", failure, freed.Stash)
+			return freed, &Remains{Failure: failure, Left: "its changes are in the stash as " + freed.Stash}
 		}
 		return Freed{}, failure
 	}
 	if freed.Discarded > 0 {
-		failure = fmt.Errorf("%w; it is checked out again, but its discarded changes are gone", failure)
+		failure = &Remains{Failure: failure, Left: "it is checked out again, but its discarded changes are gone"}
 	}
 	return restoreAfter(ctx, freed, failure)
 }
@@ -475,7 +501,7 @@ func restoreAfter(ctx context.Context, freed Freed, failure error) (Freed, error
 		return Freed{}, failure
 	}
 	if err := restoreStash(context.WithoutCancel(ctx), freed.Worktree, freed.Stash); err != nil {
-		return freed, fmt.Errorf("%w; %w", failure, err)
+		return freed, &Remains{Failure: failure, Left: err.Error()}
 	}
 	return Freed{}, failure
 }

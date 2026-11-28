@@ -589,6 +589,10 @@ func TestCancelledDetachSaysTheWorktreeKeptTheBranch(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(f.slot(1), "untracked.txt")); err == nil {
 		t.Fatal("dv put stashed changes back over the files the cancelled checkout left")
 	}
+	left := LeftBehind(err)
+	if len(left) != 2 || !strings.Contains(left[0], "git checkout --force me/work") || !strings.Contains(left[1], freed.Stash) {
+		t.Fatalf("left behind %q; want the files partly at the base ref, then the stash entry", left)
+	}
 }
 
 // A signal ends dv's context while git moves HEAD for a detach whose
@@ -668,11 +672,41 @@ func TestCancelledParkLeavesNoMark(t *testing.T) {
 	started := filepath.Join(f.dir, "checkout-started")
 	f.holdRefUpdates("HEAD", "prepared", started)
 
-	if _, err := f.repo.Park(cancelOnceCreated(t, started), "me/work", RefuseChanges); err == nil {
+	_, err := f.repo.Park(cancelOnceCreated(t, started), "me/work", RefuseChanges)
+	if err == nil {
 		t.Fatal("the cancelled park reported success")
 	}
 	if f.snap().Branches["me/work"].Parked {
 		t.Fatal("a park that was cancelled left the branch marked")
+	}
+	if !strings.Contains(err.Error(), "park me/work") {
+		t.Fatalf("err = %v; want it to name the park", err)
+	}
+}
+
+// A park is cancelled while another git process holds the repository's
+// config, so the mark cannot come off. The failure must say the branch is
+// left marked.
+func TestCancelledParkThatKeepsItsMarkSaysSo(t *testing.T) {
+	f := newFixture(t, 1)
+	f.git(f.slot(1), "checkout", "-q", "-b", "me/work", "origin/main")
+	started := filepath.Join(f.dir, "checkout-started")
+	common := f.git(f.main, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	hook := filepath.Join(common, "hooks", "reference-transaction")
+	f.write(filepath.Dir(hook), filepath.Base(hook), `#!/bin/sh
+[ "$1" = prepared ] || exit 0
+grep -q ' HEAD$' || exit 0
+: > '`+filepath.Join(common, "config.lock")+`'
+touch '`+started+`'
+sleep 2
+`)
+	if err := os.Chmod(hook, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := f.repo.Park(cancelOnceCreated(t, started), "me/work", RefuseChanges)
+	if left := LeftBehind(err); len(left) != 1 || !strings.Contains(left[0], "me/work is still marked parked") {
+		t.Fatalf("err = %v, left behind %q; want it to say the mark stayed", err, left)
 	}
 }
 
@@ -699,7 +733,7 @@ sleep 2
 	if err == nil || !strings.Contains(err.Error(), "remove me/work") {
 		t.Fatalf("err = %v, want deleting the branch to fail", err)
 	}
-	if freed != (Freed{}) {
+	if freed != (Freed{}) || LeftBehind(err) != nil {
 		t.Fatalf("freed = %+v, err = %v; want everything put back", freed, err)
 	}
 	f.assertChanges(f.slot(1))

@@ -40,19 +40,28 @@ func stashChanges(ctx context.Context, worktree, message string) (string, error)
 	commit, found, listErr := stashWithToken(context.WithoutCancel(ctx), worktree, token)
 	switch {
 	case listErr != nil && !pushed:
-		return "", fmt.Errorf("%s; and dv could not read the stash list to see whether git stored %q: %w", gitx.Message(pushErr), message, listErr)
+		return "", &Remains{
+			Failure: errors.New(gitx.Message(pushErr)),
+			Left:    fmt.Sprintf("dv could not read the stash list to see whether git stored them as %q: %v", message, listErr),
+		}
 	case listErr != nil:
-		return "", fmt.Errorf("stashed them as %q, but could not read the stash list: %w", message, listErr)
+		return "", &Remains{
+			Failure: fmt.Errorf("dv could not read the stash list: %w", listErr),
+			Left:    fmt.Sprintf("git stashed them as %q", message),
+		}
 	case found && !pushed:
 		failure := errors.New(gitx.Message(pushErr))
 		if err := restoreStash(context.WithoutCancel(ctx), worktree, commit); err != nil {
-			return commit, fmt.Errorf("%w; %w", failure, err)
+			return commit, &Remains{Failure: failure, Left: err.Error()}
 		}
 		return "", failure
 	case !pushed:
 		return "", errors.New(gitx.Message(pushErr))
 	case !found:
-		return "", fmt.Errorf("stashed them as %q, but the entry left the stash list before dv noted its commit; `git fsck --unreachable` finds it", message)
+		return "", &Remains{
+			Failure: errors.New("the stash entry left the stash list before dv noted its commit"),
+			Left:    fmt.Sprintf("git stashed them as %q, and `git fsck --unreachable` finds it", message),
+		}
 	}
 	return commit, nil
 }

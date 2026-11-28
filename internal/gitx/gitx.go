@@ -20,9 +20,10 @@ type Error struct {
 	Dir    string
 	Stderr string
 	Err    error
-	// Cancelled is set when git was interrupted because its context ended,
-	// which says more than whatever it printed before it stopped.
-	Cancelled bool
+	// Stopped is why git was stopped before it finished: its context's
+	// error, context.Canceled or context.DeadlineExceeded. It says more than
+	// whatever git printed before it stopped.
+	Stopped error
 }
 
 func (e *Error) Error() string {
@@ -32,7 +33,9 @@ func (e *Error) Error() string {
 func (e *Error) message() string {
 	msg := strings.TrimSpace(e.Stderr)
 	switch {
-	case e.Cancelled:
+	case errors.Is(e.Stopped, context.DeadlineExceeded):
+		return "timed out"
+	case e.Stopped != nil:
 		return "cancelled"
 	case msg == "":
 		return e.Err.Error()
@@ -103,7 +106,7 @@ func RunInput(ctx context.Context, dir string, stdin []byte, args ...string) ([]
 	// ErrWaitDelay means git succeeded and only a child it left behind, such
 	// as a hook's background job, held its output open.
 	if err := cmd.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
-		return stdout.Bytes(), &Error{Args: args, Dir: dir, Stderr: stderr.String(), Err: err, Cancelled: ctx.Err() != nil}
+		return stdout.Bytes(), &Error{Args: args, Dir: dir, Stderr: stderr.String(), Err: err, Stopped: ctx.Err()}
 	}
 	return stdout.Bytes(), nil
 }
