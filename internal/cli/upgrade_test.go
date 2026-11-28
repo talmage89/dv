@@ -113,7 +113,7 @@ func TestUpgradeNoticeNamesWhatStayedBehind(t *testing.T) {
 			[]string{
 				"dv: copied [dev] from your global git config into ~/config/dv: user for all contexts.",
 				copied,
-				"dv: ~/gone cannot become a context: stat ~/gone: no such file or directory; root, envLine stay in [dev].",
+				"dv: ~/gone cannot become a context: stat ~/gone: no such file or directory; root and envLine stay in [dev].",
 			},
 		},
 		{
@@ -122,7 +122,37 @@ func TestUpgradeNoticeNamesWhatStayedBehind(t *testing.T) {
 			[]string{
 				"dv: copied [dev] from your global git config into ~/config/dv.",
 				copied,
-				"dv: prefix, envLine from [dev] go to each clone with an older pool when dv first runs in it.",
+				"dv: prefix and envLine from [dev] go to each clone with an older pool when dv first runs in it.",
+			},
+		},
+		{
+			config.Upgraded{
+				Repository:         config.RepositoryRefused{Path: filepath.Join(home, "gone"), Reason: errors.New("stat ~/gone: no such file or directory")},
+				RepositorySettings: []string{"envLine"},
+			},
+			true, nil,
+			[]string{
+				"dv: copied [dev] from your global git config into ~/config/dv.",
+				copied,
+				"dv: ~/gone cannot become a context: stat ~/gone: no such file or directory; envLine stays in [dev].",
+			},
+		},
+		{
+			config.Upgraded{Repository: config.NoRepository{}, RepositorySettings: []string{"envLine"}},
+			true, nil,
+			[]string{
+				"dv: copied [dev] from your global git config into ~/config/dv.",
+				copied,
+				"dv: envLine from [dev] goes to each clone with an older pool when dv first runs in it.",
+			},
+		},
+		{
+			config.Upgraded{Repository: config.NoRepository{}, RepositorySettings: []string{"root", "syncEnv", "envLine"}},
+			true, nil,
+			[]string{
+				"dv: copied [dev] from your global git config into ~/config/dv.",
+				copied,
+				"dv: root, syncEnv, and envLine from [dev] go to each clone with an older pool when dv first runs in it.",
 			},
 		},
 		{
@@ -185,7 +215,7 @@ func TestFollowingTheUpgradeNoticeNeverOverwritesAHandEditedEnv(t *testing.T) {
 	t.Chdir(home)
 	var code int
 	notice := captureStderr(t, func() { code = Main(ctx, []string{"ls"}, "test") })
-	if want := "\ndv: syncEnv, envLine from [dev] go to each clone with an older pool when dv first runs in it.\n"; code != 1 || !strings.Contains(notice, want) {
+	if want := "\ndv: syncEnv and envLine from [dev] go to each clone with an older pool when dv first runs in it.\n"; code != 1 || !strings.Contains(notice, want) {
 		t.Fatalf("the first run, from home: exit %d, stderr\n%s", code, notice)
 	}
 

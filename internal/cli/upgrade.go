@@ -145,11 +145,11 @@ func upgradeNotice(upgraded config.Upgraded, fromGitConfig bool, pool config.Upg
 // older pool found where dv stands that cannot, else repository settings no
 // context took, which wait for each older pool.
 func leftBehind(upgraded config.Upgraded, pool config.UpgradedRepository, shorten func(string) string) (string, bool) {
-	settings := strings.Join(upgraded.RepositorySettings, ", ")
+	settings := upgraded.RepositorySettings
 	if refused, ok := upgraded.Repository.(config.RepositoryRefused); ok {
 		line := fmt.Sprintf("dv: %s cannot become a context: %v", shorten(refused.Path), refused.Reason)
-		if settings != "" {
-			line += "; " + settings + " stay in [dev]"
+		if len(settings) > 0 {
+			line += "; " + listed(settings) + " " + agreeing(settings, "stays", "stay") + " in [dev]"
 		}
 		return line + ".", true
 	}
@@ -158,10 +158,32 @@ func leftBehind(upgraded config.Upgraded, pool config.UpgradedRepository, shorte
 	}
 	_, namedNone := upgraded.Repository.(config.NoRepository)
 	_, poolTookThem := pool.(config.RepositoryAsContext)
-	if namedNone && settings != "" && !poolTookThem {
-		return "dv: " + settings + " from [dev] go to each clone with an older pool when dv first runs in it.", true
+	if namedNone && len(settings) > 0 && !poolTookThem {
+		return "dv: " + listed(settings) + " from [dev] " + agreeing(settings, "goes", "go") + " to each clone with an older pool when dv first runs in it.", true
 	}
 	return "", false
+}
+
+// listed joins names as a sentence lists them: "envLine", "syncEnv and
+// envLine", "root, syncEnv, and envLine".
+func listed(names []string) string {
+	switch len(names) {
+	case 1:
+		return names[0]
+	case 2:
+		return names[0] + " and " + names[1]
+	default:
+		return strings.Join(names[:len(names)-1], ", ") + ", and " + names[len(names)-1]
+	}
+}
+
+// agreeing is the form of a verb whose subject is names: singular for one
+// name, plural for several.
+func agreeing(names []string, singular, plural string) string {
+	if len(names) == 1 {
+		return singular
+	}
+	return plural
 }
 
 func olderPoolRefused(refused config.RepositoryRefused, shorten func(string) string) string {
