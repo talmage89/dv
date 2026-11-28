@@ -191,7 +191,7 @@ func (c Context) Registration(ctx context.Context) (Registration, error) {
 	if err != nil {
 		return Registration{}, err
 	}
-	settings := &Config{values: stored(nil, own)}
+	settings := stored(nil, own)
 	return Registration{
 		Name:   c.name,
 		Main:   settings.String(KeyMain),

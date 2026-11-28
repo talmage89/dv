@@ -752,8 +752,7 @@ func (s *session) config(args []string) int {
 			return fail(err)
 		}
 		fmt.Printf("set %s in %s\n", key, file.Path)
-		overriddenHere := inContext && spec.Scope == config.ScopeShared && cfg.Get(key).Source == config.SourceContext
-		if overriddenHere {
+		if spec.Scope == config.ScopeShared && cfg.Overridden(key) {
 			fmt.Fprintf(os.Stderr, "note: %s overrides %s in %s, so this value does not apply there\n", in.Context.Name(), key, in.Context.File().Path)
 		}
 		if spec.EnvVar != "" && os.Getenv(spec.EnvVar) != "" {

@@ -54,10 +54,14 @@ func (v Value) SourceLabel() string {
 // Config is every setting as it applies in one place: inside a context, or
 // outside every context, where only shared settings have stored values.
 type Config struct {
-	values map[Key]Value
+	values     map[Key]Value // each setting's value from its environment variable or a file
+	shared     map[Key]Value // the shared file's values
+	overridden map[Key]bool  // shared settings the context's own file sets
 }
 
-// Load resolves every setting as it applies inside the context.
+// Load resolves every setting as it applies inside the context. Environment
+// overrides apply, since they are meant for the context dv works in; where
+// another context lives comes from Context.Registration.
 func Load(ctx context.Context, dvContext Context) (*Config, error) {
 	shared, err := readShared(ctx)
 	if err != nil {
@@ -67,7 +71,7 @@ func Load(ctx context.Context, dvContext Context) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	return resolve(shared, own), nil
+	return stored(shared, own).withEnvironment(), nil
 }
 
 // LoadShared resolves the settings for all contexts, as they apply outside
@@ -77,7 +81,7 @@ func LoadShared(ctx context.Context) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	return resolve(shared, nil), nil
+	return stored(shared, nil).withEnvironment(), nil
 }
 
 func readShared(ctx context.Context) (map[string][]string, error) {
@@ -88,10 +92,36 @@ func readShared(ctx context.Context) (map[string][]string, error) {
 	return readFile(ctx, file.Path)
 }
 
-// resolve applies each setting's precedence: its environment variable, then
-// the values read from a context's own file and the shared file.
-func resolve(shared, own map[string][]string) *Config {
-	c := &Config{values: stored(shared, own)}
+// stored resolves each setting from the files alone: a context's own file,
+// else, for a shared setting, the shared file.
+func stored(shared, own map[string][]string) *Config {
+	c := &Config{values: map[Key]Value{}, shared: map[Key]Value{}, overridden: map[Key]bool{}}
+	for _, spec := range Specs {
+		name := strings.ToLower(string(spec.Key))
+		isShared := spec.Scope == ScopeShared
+		ownValue, inOwn := storedValue(spec, own[name])
+		// A per-context setting written into the shared file by hand never
+		// applies.
+		sharedValue, inShared := storedValue(spec, shared[name])
+		inShared = inShared && isShared
+
+		if inShared {
+			c.shared[spec.Key] = Value{Value: sharedValue, Source: SourceShared}
+		}
+		switch {
+		case inOwn:
+			c.values[spec.Key] = Value{Value: ownValue, Source: SourceContext}
+			c.overridden[spec.Key] = isShared
+		case inShared:
+			c.values[spec.Key] = c.shared[spec.Key]
+		}
+	}
+	return c
+}
+
+// withEnvironment puts each setting's environment variable, when it is set,
+// over the value the files give.
+func (c *Config) withEnvironment() *Config {
 	for _, spec := range Specs {
 		if spec.EnvVar == "" {
 			continue
@@ -101,26 +131,6 @@ func resolve(shared, own map[string][]string) *Config {
 		}
 	}
 	return c
-}
-
-// stored picks each setting's value from a context's own file, else, for a
-// shared setting, from the shared file.
-func stored(shared, own map[string][]string) map[Key]Value {
-	values := map[Key]Value{}
-	for _, spec := range Specs {
-		name := strings.ToLower(string(spec.Key))
-		if value, ok := storedValue(spec, own[name]); ok {
-			values[spec.Key] = Value{Value: value, Source: SourceContext}
-			continue
-		}
-		if spec.Scope != ScopeShared {
-			continue
-		}
-		if value, ok := storedValue(spec, shared[name]); ok {
-			values[spec.Key] = Value{Value: value, Source: SourceShared}
-		}
-	}
-	return values
 }
 
 // storedValue turns the lines a file holds for a setting into its value. A
@@ -145,11 +155,30 @@ func storedValue(spec Spec, lines []string) (string, bool) {
 	}
 }
 
-// Get resolves key, falling back to its default.
+// Get resolves key as it applies here, falling back to its default.
 func (c *Config) Get(key Key) Value {
 	if v, ok := c.values[key]; ok {
 		return v
 	}
+	return c.defaultValue(key)
+}
+
+// Shared resolves key as it applies to every context: the shared file's
+// value, else its default. Neither this context's override nor an
+// environment variable applies. A per-context setting has no shared value, so
+// it resolves to its default.
+func (c *Config) Shared(key Key) Value {
+	if v, ok := c.shared[key]; ok {
+		return v
+	}
+	return c.defaultValue(key)
+}
+
+// Overridden reports whether this context's own file sets the shared setting
+// key, so the value for all contexts does not apply here.
+func (c *Config) Overridden(key Key) bool { return c.overridden[key] }
+
+func (c *Config) defaultValue(key Key) Value {
 	spec, _ := SpecFor(key)
 	if spec.Default != nil {
 		return Value{Value: spec.Default(c), Source: SourceDefault}

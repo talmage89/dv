@@ -210,6 +210,23 @@ func TestConfigWritesEachKeyInItsScope(t *testing.T) {
 	}
 }
 
+// The override note does not depend on which value applies here: an
+// environment variable over the override still leaves it in force.
+func TestConfigNotesAContextsOverrideUnderTheEnvironment(t *testing.T) {
+	r := testrepo.New(t, 1)
+	if err := config.Set(context.Background(), r.Context.File(), config.KeyUser, "own"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DEV_USER", "fromenv")
+	var code int
+	out := captureStderr(t, func() {
+		captureStdout(t, func() { code = Main(context.Background(), []string{"config", "user", "sam"}, "test") })
+	})
+	if code != 0 || !strings.Contains(out, "app overrides user") || !strings.Contains(out, "$DEV_USER is set") {
+		t.Fatalf("exit %d, stderr %q", code, out)
+	}
+}
+
 func TestDevRepoWorksFromADeletedWorkingDirectory(t *testing.T) {
 	r := testrepo.New(t, 1)
 	gone := filepath.Join(r.Dir, "gone")

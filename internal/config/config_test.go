@@ -82,8 +82,8 @@ func TestPrecedence(t *testing.T) {
 	isolate(t)
 	ctx := context.Background()
 	app := unregisteredContext(t, "app")
-	if v := load(t, app).Get(KeyUser); v.Value != "fallback" || v.Source != SourceDefault {
-		t.Fatalf("default user = %+v", v)
+	if c := load(t, app); c.Get(KeyUser) != (Value{Value: "fallback", Source: SourceDefault}) || c.Shared(KeyUser) != c.Get(KeyUser) {
+		t.Fatalf("default user = %+v, for all contexts %+v", c.Get(KeyUser), c.Shared(KeyUser))
 	}
 	if err := Set(ctx, sharedFile(t), KeyUser, "shared"); err != nil {
 		t.Fatal(err)
@@ -104,12 +104,17 @@ func TestPrecedence(t *testing.T) {
 	if v := load(t, app).Get(KeyUser); v.Value != "fromenv" || v.Source != SourceEnv {
 		t.Fatalf("env user = %+v", v)
 	}
+	// Under the environment variable, the override and the value for all
+	// contexts are still known.
+	if c := load(t, app); !c.Overridden(KeyUser) || c.Shared(KeyUser) != (Value{Value: "shared", Source: SourceShared}) {
+		t.Fatalf("overridden %v, shared %+v", c.Overridden(KeyUser), c.Shared(KeyUser))
+	}
 	t.Setenv("DEV_USER", "")
 	if err := Unset(ctx, app.File(), KeyUser); err != nil {
 		t.Fatal(err)
 	}
-	if v := load(t, app).Get(KeyUser); v.Value != "shared" {
-		t.Fatalf("after unsetting the override, user = %+v", v)
+	if c := load(t, app); c.Get(KeyUser).Value != "shared" || c.Overridden(KeyUser) {
+		t.Fatalf("after unsetting the override, user = %+v, overridden %v", c.Get(KeyUser), c.Overridden(KeyUser))
 	}
 	if err := Unset(ctx, app.File(), KeyUser); err != nil {
 		t.Fatalf("unsetting twice: %v", err)
