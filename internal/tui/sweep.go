@@ -161,8 +161,8 @@ func (s *sweepScreen) start(a *App) tea.Cmd {
 	}
 	if dirty > 0 {
 		a.confirm("discard changes", []string{
-			fmt.Sprintf("%s selected for deletion %s uncommitted changes. Sweeping discards them; ignored files stay.",
-				plural(dirty, "worktree", "worktrees"), map[bool]string{true: "has", false: "have"}[dirty == 1]),
+			fmt.Sprintf("%s selected for deletion %s uncommitted changes. Sweeping discards them. Ignored files stay, except any that %s tracks, which take its copy.",
+				plural(dirty, "worktree", "worktrees"), map[bool]string{true: "has", false: "have"}[dirty == 1], a.repo.Base),
 		}, true, "discard and sweep", run)
 		return nil
 	}

@@ -433,6 +433,31 @@ func TestASweepGoesOnAfterItsScreenCloses(t *testing.T) {
 	}
 }
 
+// Sweeping a branch with changes asks first, and promises only what
+// discarding does: files the branch ignores stay, unless the base ref
+// tracks them.
+func TestSweepPromptSaysWhichIgnoredFilesStay(t *testing.T) {
+	r := testrepo.New(t, 1)
+	r.Checkout(1, "me/merged")
+	r.Git(r.Slot(1), "push", "-q", "-u", "origin", "me/merged")
+	r.Git(r.Main, "push", "-q", "origin", "--delete", "me/merged")
+	r.Git(r.Main, "fetch", "-q", "--prune")
+	r.Write(r.Slot(1), "README.md", "edited\n")
+	a := newTestApp(t)
+	fetched := mustFind[sweepFetchMsg](t, press(a, keys.Key(keymap.HomeSweep)))
+	_, listing := a.Update(fetched)
+	a.Update(mustFind[sweepListMsg](t, listing))
+
+	press(a, keys.Key(keymap.ListToggleAll), "enter")
+	if a.modal == nil {
+		t.Fatalf("sweeping a branch with changes did not ask; toast %+v", a.toast)
+	}
+	prompt := stripANSI(strings.Join(a.modal.lines, " "))
+	if want := "Sweeping discards them. Ignored files stay, except any that origin/main tracks, which take its copy."; !strings.Contains(prompt, want) {
+		t.Fatalf("prompt = %q, want it to say %q", prompt, want)
+	}
+}
+
 func TestScalingAddsWorktreesThroughTheRunner(t *testing.T) {
 	r := testrepo.New(t, 1)
 	a := newTestApp(t)

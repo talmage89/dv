@@ -24,7 +24,8 @@ const (
 	RefuseChanges Changes = iota
 	// DiscardChanges throws the changes away, untracked files included.
 	// Files the branch ignores stay, even where the base ref does not ignore
-	// them.
+	// them, except where the base ref tracks the same path: the checkout
+	// puts the base ref's copy there.
 	DiscardChanges
 	// StashChanges saves the changes as a stash entry first, untracked files
 	// included, so `git stash apply` brings them back.
@@ -214,7 +215,8 @@ func detachKeeping(ctx context.Context, freed Freed, verb, branch, target string
 // changes go with the forced checkout, which git either does or refuses as a
 // whole; untracked files go after it, so a refused checkout loses nothing.
 // Which files are untracked is read before the checkout, while the branch's
-// own ignore rules apply, so a file only the branch ignores stays.
+// own ignore rules apply, so a file only the branch ignores stays, unless
+// the base ref tracks it and the checkout puts the base ref's copy there.
 func detachDiscarding(ctx context.Context, freed Freed, verb, branch, target string, changed int) (Freed, error) {
 	untracked, err := untrackedFiles(ctx, freed.Worktree)
 	if err != nil {

@@ -171,6 +171,29 @@ func TestDetachDiscardingJudgesUntrackedFilesByTheBranch(t *testing.T) {
 	}
 }
 
+// A file the branch ignores but the base ref tracks takes the base ref's
+// copy, as DiscardChanges and the sweep's prompt say: the forced checkout
+// writes it.
+func TestDiscardingGivesAnIgnoredFileTheBaseTracksTheBasesCopy(t *testing.T) {
+	f := discardFixture(t, func(f *fixture) {
+		f.write(f.main, "local.db", "the base's seed\n")
+		f.git(f.main, "add", "local.db")
+		f.git(f.main, "commit", "-qm", "seed the database")
+	}, func(f *fixture) {
+		f.git(f.slot(1), "rm", "-q", "--cached", "local.db")
+		f.write(f.slot(1), ".gitignore", "local.db\n")
+		f.git(f.slot(1), "add", ".gitignore")
+		f.git(f.slot(1), "commit", "-qm", "stop tracking the database")
+		f.write(f.slot(1), "local.db", "the user's data\n")
+		f.write(f.slot(1), "README.md", "edited\n")
+	})
+
+	f.assertDiscardedCleanly()
+	if got, _ := os.ReadFile(filepath.Join(f.slot(1), "local.db")); string(got) != "the base's seed\n" {
+		t.Errorf("local.db = %q, want the base's copy", got)
+	}
+}
+
 // discardFixture is a fixture whose dev-1 holds me/work, made from
 // origin/main once base has committed to main and pushed; branch then makes
 // the branch's own commits and changes.
