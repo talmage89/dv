@@ -11,41 +11,41 @@ func loadDefaults(t *testing.T, overrides string) *Keymap {
 	if err != nil {
 		t.Fatal(err)
 	}
-	k, err := load(defaults, []byte(overrides))
+	keymap, err := load(defaults, []byte(overrides))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return k
+	return keymap
 }
 
 func TestDefaultsBindEveryActionWithoutConflicts(t *testing.T) {
-	k := loadDefaults(t, "")
-	if len(k.Warnings) != 0 {
-		t.Fatalf("warnings = %q", k.Warnings)
+	keymap := loadDefaults(t, "")
+	if len(keymap.Warnings) != 0 {
+		t.Fatalf("warnings = %q", keymap.Warnings)
 	}
 	for action, key := range map[Action]string{
 		HomePark: "P", HomeConfig: "O", HomeExec: "X", HomeRemove: "R",
 		HomeSearch: "/", HomeQuit: "q", HomeJump: "J", HomeContexts: "C",
 		HomeListUp: "k", HomeListDown: "j", LogUndo: "u", ModalStash: "s", ListStash: "s",
 	} {
-		if !k.Is(key, action) {
+		if !keymap.Is(key, action) {
 			t.Errorf("%s is not on %s", action, key)
 		}
 	}
 	for _, key := range []string{"M", "W", "Z"} {
-		if !k.Is(key, HomeMoved) {
+		if !keymap.Is(key, HomeMoved) {
 			t.Errorf("%s is not on %s", HomeMoved, key)
 		}
 	}
 }
 
 func TestOverridesFollowRenamedActionsAndSayWhereRemovedOnesWent(t *testing.T) {
-	k := loadDefaults(t, "home.run E\nhome.delete ctrl+d\nhome.scale G\nhome.main\nhome.nope Q\n")
-	if !k.Is("E", HomeExec) || k.Is("X", HomeExec) {
-		t.Errorf("home.run's keys should replace home.exec's: %v", k.bindings[HomeExec])
+	keymap := loadDefaults(t, "home.run E\nhome.delete ctrl+d\nhome.scale G\nhome.main\nhome.nope Q\n")
+	if !keymap.Is("E", HomeExec) || keymap.Is("X", HomeExec) {
+		t.Errorf("home.run's keys should replace home.exec's: %v", keymap.bindings[HomeExec])
 	}
-	if !k.Is("ctrl+d", HomeRemove) {
-		t.Errorf("home.delete's keys should apply to home.remove: %v", k.bindings[HomeRemove])
+	if !keymap.Is("ctrl+d", HomeRemove) {
+		t.Errorf("home.delete's keys should apply to home.remove: %v", keymap.bindings[HomeRemove])
 	}
 	want := []string{
 		"overrides.conf: line 1: home.run is home.exec now; its keys apply to home.exec",
@@ -54,8 +54,8 @@ func TestOverridesFollowRenamedActionsAndSayWhereRemovedOnesWent(t *testing.T) {
 		"overrides.conf: line 4: home.main was removed: the main worktree is a jump place now (home.jump)",
 		`overrides.conf: line 5: unknown action "home.nope"`,
 	}
-	if strings.Join(k.Warnings, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("warnings =\n%s\nwant\n%s", strings.Join(k.Warnings, "\n"), strings.Join(want, "\n"))
+	if strings.Join(keymap.Warnings, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("warnings =\n%s\nwant\n%s", strings.Join(keymap.Warnings, "\n"), strings.Join(want, "\n"))
 	}
 }
 
@@ -71,7 +71,7 @@ func TestDefaultsMustUseCurrentNames(t *testing.T) {
 }
 
 func TestListFocusTurnsLowercaseIntoCommands(t *testing.T) {
-	k := loadDefaults(t, "")
+	keymap := loadDefaults(t, "")
 	cases := []struct{ key, want string }{
 		{"p", "P"}, // parks, as P does
 		{"s", "S"}, // the log and modals bind s, but not home
@@ -84,7 +84,7 @@ func TestListFocusTurnsLowercaseIntoCommands(t *testing.T) {
 		{"ctrl+p", "ctrl+p"},
 	}
 	for _, c := range cases {
-		if got := k.ListFocus(c.key, ScopeHome); got != c.want {
+		if got := keymap.ListFocus(c.key, ScopeHome); got != c.want {
 			t.Errorf("ListFocus(%q) = %q, want %q", c.key, got, c.want)
 		}
 	}

@@ -187,31 +187,31 @@ func Load() (*Keymap, error) {
 		return nil, err
 	}
 	overrides, overridesErr := files.ReadFile("overrides.conf")
-	k, err := load(defaults, overrides)
+	keymap, err := load(defaults, overrides)
 	if err != nil {
 		return nil, err
 	}
 	if overridesErr != nil && !errors.Is(overridesErr, fs.ErrNotExist) {
-		k.Warnings = append(k.Warnings, "overrides.conf: "+overridesErr.Error())
+		keymap.Warnings = append(keymap.Warnings, "overrides.conf: "+overridesErr.Error())
 	}
-	return k, nil
+	return keymap, nil
 }
 
 func load(defaults, overrides []byte) (*Keymap, error) {
-	k := &Keymap{bindings: map[Action][]string{}}
-	if errs := k.apply(defaults); len(errs) > 0 {
+	keymap := &Keymap{bindings: map[Action][]string{}}
+	if errs := keymap.apply(defaults); len(errs) > 0 {
 		return nil, fmt.Errorf("defaults.conf: %s", strings.Join(errs, "; "))
 	}
 	for _, action := range actions {
-		if _, ok := k.bindings[action]; !ok {
+		if _, ok := keymap.bindings[action]; !ok {
 			return nil, fmt.Errorf("defaults.conf: %s is not bound", action)
 		}
 	}
-	for _, msg := range k.apply(overrides) {
-		k.Warnings = append(k.Warnings, "overrides.conf: "+msg)
+	for _, msg := range keymap.apply(overrides) {
+		keymap.Warnings = append(keymap.Warnings, "overrides.conf: "+msg)
 	}
-	k.Warnings = append(k.Warnings, k.conflicts()...)
-	return k, nil
+	keymap.Warnings = append(keymap.Warnings, keymap.conflicts()...)
+	return keymap, nil
 }
 
 // apply reads binding lines into k and returns a message per line that did
@@ -228,9 +228,9 @@ func (k *Keymap) apply(data []byte) []string {
 			continue
 		}
 		action := Action(fields[0])
-		if to, ok := renamed[action]; ok {
-			messages = append(messages, fmt.Sprintf("line %d: %s is %s now; its keys apply to %s", n+1, action, to, to))
-			action = to
+		if newName, ok := renamed[action]; ok {
+			messages = append(messages, fmt.Sprintf("line %d: %s is %s now; its keys apply to %s", n+1, action, newName, newName))
+			action = newName
 		}
 		if where, ok := removed[action]; ok {
 			messages = append(messages, fmt.Sprintf("line %d: %s was removed: %s", n+1, action, where))
@@ -276,7 +276,8 @@ func (k *Keymap) Is(key string, action Action) bool {
 // binds the letter itself, as home.list-down binds j. Any other key comes
 // back as it was.
 func (k *Keymap) ListFocus(key string, scope Scope) string {
-	if len(key) != 1 || key[0] < 'a' || key[0] > 'z' {
+	lowercaseLetter := len(key) == 1 && 'a' <= key[0] && key[0] <= 'z'
+	if !lowercaseLetter {
 		return key
 	}
 	for action, keys := range k.bindings {
