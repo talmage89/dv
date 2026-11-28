@@ -117,3 +117,21 @@ func TestIsPlaceMatchesEitherCase(t *testing.T) {
 		}
 	}
 }
+
+func TestBoundListsAKeysActionsWithTheWinnerFirst(t *testing.T) {
+	keymap := loadDefaults(t, "home.detach P\n")
+	want := "P is bound to both home.park and home.detach; home.park wins where both apply"
+	if !strings.Contains(strings.Join(keymap.Warnings, "\n"), want) {
+		t.Fatalf("warnings = %q, want %q", keymap.Warnings, want)
+	}
+	bound := keymap.Bound("P", ScopeHome)
+	if len(bound) != 2 || bound[0] != HomePark || bound[1] != HomeDetach {
+		t.Fatalf("Bound(P) = %v, want the warning's winner first", bound)
+	}
+	if bound := keymap.Bound("P", ScopeList); len(bound) != 0 {
+		t.Fatalf("Bound(P) in the list scope = %v", bound)
+	}
+	if bound := keymap.Bound(" ", ScopeList); len(bound) != 1 || bound[0] != ListToggle {
+		t.Fatalf("Bound(space) = %v", bound)
+	}
+}

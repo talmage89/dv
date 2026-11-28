@@ -270,6 +270,22 @@ func (k *Keymap) Is(key string, action Action) bool {
 	return slices.Contains(k.bindings[action], key)
 }
 
+// Bound returns the actions of scope that key triggers, in the order the
+// conflict warnings settle a shared key: the first one wins where several
+// apply. A screen dispatches a key to the first of them it acts on.
+func (k *Keymap) Bound(key string, scope Scope) []Action {
+	if key == " " {
+		key = "space"
+	}
+	var bound []Action
+	for _, action := range actions {
+		if action.Scope() == scope && slices.Contains(k.bindings[action], key) {
+			bound = append(bound, action)
+		}
+	}
+	return bound
+}
+
 // ListFocus returns the key a screen acts on while its list has focus.
 // Letters no longer type into a search there, so a lowercase letter stands
 // for its uppercase form, and p runs what P runs, unless an action in scope
