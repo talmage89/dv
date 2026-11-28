@@ -363,7 +363,7 @@ func (h *homeScreen) release(a *App) tea.Cmd {
 					res.err = friendly(err)
 					return res
 				}
-				res.toast = "Freed the worktree holding " + name + "; the branch is kept"
+				res.toast = "Freed the worktree holding " + name + " and kept the branch"
 				return res
 			},
 		}

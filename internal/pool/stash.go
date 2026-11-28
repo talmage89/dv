@@ -38,7 +38,7 @@ func stashChanges(ctx context.Context, worktree, message string) (string, error)
 	commit, found, listErr := stashWithToken(ctx, worktree, token)
 	switch {
 	case listErr != nil && !pushed:
-		return "", fmt.Errorf("%s; and the stash list could not be read to see whether %q was stored: %w", gitx.Message(pushErr), message, listErr)
+		return "", fmt.Errorf("%s; and dv could not read the stash list to see whether git stored %q: %w", gitx.Message(pushErr), message, listErr)
 	case listErr != nil:
 		return "", fmt.Errorf("stashed them as %q, but could not read the stash list: %w", message, listErr)
 	case found && !pushed:
@@ -104,7 +104,7 @@ func stashEntries(ctx context.Context, dir string) ([]stashEntry, error) {
 // list. Its error says where the changes are.
 func restoreStash(ctx context.Context, worktree, commit string) error {
 	if _, err := gitx.Run(ctx, worktree, "stash", "apply", "--index", commit); err != nil {
-		return fmt.Errorf("its changes could not be put back (%s) and are in the stash as %s", gitx.Message(err), commit)
+		return fmt.Errorf("dv could not put its changes back (%s), so they are in the stash as %s", gitx.Message(err), commit)
 	}
 	if err := dropStash(ctx, worktree, commit); err != nil {
 		return fmt.Errorf("its changes are back, but stash entry %s stays: %w", commit, err)

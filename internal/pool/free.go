@@ -241,7 +241,7 @@ func (r *Repo) unfree(ctx context.Context, branch string, freed Freed, failure e
 		return Freed{}, failure
 	}
 	if _, err := gitx.Run(ctx, freed.Worktree, "checkout", branch); err != nil {
-		failure = fmt.Errorf("%w; it could not be checked out again: %s", failure, gitx.Message(err))
+		failure = fmt.Errorf("%w; dv could not check it out again: %s", failure, gitx.Message(err))
 		if freed.Stash != "" {
 			return freed, fmt.Errorf("%w; its changes are in the stash as %s", failure, freed.Stash)
 		}
