@@ -148,6 +148,11 @@ func fail(err error) int {
 // withRepo runs fn on the repository of the context dv is in, and refuses
 // outside a context.
 func (s *session) withRepo(fn func(*pool.Repo) int) int {
+	notice, err := s.upgrade()
+	if err != nil {
+		return fail(err)
+	}
+	printNotice(notice)
 	location, basis, err := config.Resolve(s.ctx, "")
 	if err != nil {
 		return fail(err)
@@ -237,12 +242,25 @@ func (s *session) runTUI() int {
 		opts = append(opts, tea.WithInput(tty), tea.WithOutput(tty))
 		out = tty
 	}
-	location, _, err := config.Resolve(s.ctx, "")
+	notice, err := s.upgrade()
 	if err != nil {
 		return fail(err)
 	}
+	// The interface shows the notice once home opens. When it fails before
+	// that, or may have, the terminal shows the notice with the error.
+	failWithNotice := func(err error) int {
+		printNotice(notice)
+		return fail(err)
+	}
+	location, _, err := config.Resolve(s.ctx, "")
+	if err != nil {
+		return failWithNotice(err)
+	}
 	current, inContext := location.(config.InContext)
 	if !inContext {
+		// The set-up screen draws below the cursor, so the notice stays above it.
+		printNotice(notice)
+		notice = nil
 		suggestion := ""
 		if unregistered, ok := location.(config.InRepository); ok {
 			suggestion = unregistered.Main
@@ -258,15 +276,15 @@ func (s *session) runTUI() int {
 	}
 	repo, err := s.open(current.Context)
 	if err != nil {
-		return fail(err)
+		return failWithNotice(err)
 	}
-	res, err := tui.Run(s.ctx, repo.Config, repo, tui.Options{Version: s.version, CanCD: canCD(s.legacy)}, opts...)
+	res, err := tui.Run(s.ctx, repo.Config, repo, tui.Options{Version: s.version, CanCD: canCD(s.legacy), Notice: notice}, opts...)
 	// Zellij keeps one kitty keyboard flag per screen rather than a stack, so
 	// the TUI's flag can survive onto the main screen and the shell then gets
 	// Ctrl+L as ESC[108;5u. Reset both keyboard protocols back on the shell's screen.
 	_, _ = io.WriteString(out, ansi.ResetModifyOtherKeys+ansi.PopKittyKeyboard(1))
 	if err != nil {
-		return fail(err)
+		return failWithNotice(err)
 	}
 	if res.Note != "" {
 		fmt.Fprintln(os.Stderr, res.Note)
@@ -661,6 +679,11 @@ func (s *session) scale(r *pool.Repo, args []string) int {
 // setting; outside one, only the settings for all contexts. A write goes to
 // the file the setting's scope names.
 func (s *session) config(args []string) int {
+	notice, err := s.upgrade()
+	if err != nil {
+		return fail(err)
+	}
+	printNotice(notice)
 	location, _, err := config.Resolve(s.ctx, "")
 	if err != nil {
 		return fail(err)

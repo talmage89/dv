@@ -18,6 +18,11 @@ import (
 
 func newTestApp(t testing.TB) *App {
 	t.Helper()
+	return newTestAppWith(t, Options{Version: "test", CanCD: true})
+}
+
+func newTestAppWith(t testing.TB, opts Options) *App {
+	t.Helper()
 	ctx := context.Background()
 	location, _, err := config.Resolve(ctx, "")
 	if err != nil {
@@ -31,7 +36,7 @@ func newTestApp(t testing.TB) *App {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := newApp(ctx, repo.Config, repo, Options{Version: "test", CanCD: true})
+	a, err := newApp(ctx, repo.Config, repo, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -377,5 +382,27 @@ func TestConfigScreenSavesWhereTheValueLives(t *testing.T) {
 	saveSetting(config.KeyPalette, "orchid")
 	if !strings.Contains(read(r.Context.File().Path), "palette = orchid") || !strings.Contains(read(shared.Path), "palette = ember") {
 		t.Fatalf("after editing the override:\ncontext file:\n%s\nshared file:\n%s", read(r.Context.File().Path), read(shared.Path))
+	}
+}
+
+func TestUpgradeNoticeShowsOnceWhenTheInterfaceOpens(t *testing.T) {
+	testrepo.New(t, 1)
+	notice := []string{
+		"dv: copied your settings from [dev] in your global git config into ~/.config/dv:",
+		"  context app  ~/code/app, pool ~/code/app-worktrees",
+	}
+	a := newTestAppWith(t, Options{Version: "test", CanCD: true, Notice: notice})
+	screen := assertFrame(t, a)
+	for _, line := range notice {
+		if !strings.Contains(screen, strings.TrimSpace(line)) {
+			t.Fatalf("the notice line %q is not on screen:\n%s", line, screen)
+		}
+	}
+	press(a, "x")
+	if screen := assertFrame(t, a); strings.Contains(screen, "copied your settings") {
+		t.Fatalf("a key did not close the notice:\n%s", screen)
+	}
+	if a.modal != nil {
+		t.Fatal("the notice is still open")
 	}
 }

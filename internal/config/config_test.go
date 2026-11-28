@@ -339,3 +339,26 @@ func TestValidName(t *testing.T) {
 		}
 	}
 }
+
+// A dv with nothing to upgrade writes the shared file without the settings
+// lock, so an upgrade never replaces one that appeared while it ran.
+func TestUpgradeKeepsASharedFileWrittenMeanwhile(t *testing.T) {
+	isolate(t)
+	shared := sharedFile(t)
+	if err := os.MkdirAll(filepath.Dir(shared.Path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shared.Path, []byte("[dv]\n\tuser = sam\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	written, err := olderSettings{"user": "alex"}.writeShared(context.Background(), shared)
+	if err != nil || written != nil {
+		t.Fatalf("writeShared = %v, %v", written, err)
+	}
+	if data, _ := os.ReadFile(shared.Path); string(data) != "[dv]\n\tuser = sam\n" {
+		t.Fatalf("shared file = %q", data)
+	}
+	if _, err := os.Stat(shared.Path + ".new"); !os.IsNotExist(err) {
+		t.Fatalf("the staged file remains: %v", err)
+	}
+}

@@ -1,0 +1,573 @@
+package config_test
+
+import (
+	"context"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/talmage89/dv/internal/config"
+	"github.com/talmage89/dv/internal/testrepo"
+)
+
+// older writes an older dv's settings under [dev] in the isolated global git
+// config, as `dv config` once did, in name-value pairs.
+func older(t *testing.T, pairs ...string) {
+	t.Helper()
+	for i := 0; i < len(pairs); i += 2 {
+		if out, err := exec.Command("git", "config", "--global", "dev."+pairs[i], pairs[i+1]).CombinedOutput(); err != nil {
+			t.Fatalf("git config dev.%s: %v\n%s", pairs[i], err, out)
+		}
+	}
+}
+
+func upgrade(t *testing.T) (config.Upgraded, bool) {
+	t.Helper()
+	upgraded, done, err := config.Upgrade(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return upgraded, done
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// settingsIn lists every setting in the settings file at path, as git prints
+// them, so a test sees exactly what was written.
+func settingsIn(t *testing.T, path string) []string {
+	t.Helper()
+	out, err := exec.Command("git", "config", "--file", path, "--list").Output()
+	if err != nil {
+		t.Fatalf("list %s: %v", path, err)
+	}
+	return strings.Fields(strings.TrimSpace(string(out)))
+}
+
+// tree records every file under dir with its content and modification time,
+// so a test can tell that nothing in it changed.
+func tree(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		files[path] = info.ModTime().String() + "\n" + string(data)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+func settingsDir(t *testing.T) string {
+	t.Helper()
+	dir, err := config.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func asContext(t *testing.T, upgraded config.Upgraded) config.RepositoryAsContext {
+	t.Helper()
+	repository, ok := upgraded.Repository.(config.RepositoryAsContext)
+	if !ok {
+		t.Fatalf("the repository became %#v, not a context", upgraded.Repository)
+	}
+	return repository
+}
+
+func TestUpgradeCarriesTheStoredRepository(t *testing.T) {
+	home := testrepo.Isolate(t)
+	r := testrepo.Build(t, filepath.Join(home, "code"), testrepo.Beside, 2)
+	// Any worktree of the repository was a valid dev.repo.
+	older(t, "repo", r.Slot(2), "syncEnv", "true", "envLine", "DATABASE_URL=postgres://localhost/app-{name}",
+		"user", "alex", "emails", "alex@example.com", "palette", "ember", "runJobs", "6")
+	history := filepath.Join(home, "state", "dv", "run_history")
+	writeFile(t, history, "make test\ngit status\n")
+	gitconfig := readFile(t, filepath.Join(home, "gitconfig"))
+
+	upgraded, done := upgrade(t)
+	if !done || !upgraded.FromGitConfig {
+		t.Fatalf("Upgrade = %+v, %v", upgraded, done)
+	}
+	repository := asContext(t, upgraded)
+	app := repository.Context
+	if app.Name() != "app" || repository.Main != r.Main || repository.Root != r.Root || !repository.EnvSuffix {
+		t.Fatalf("repository = %+v", repository)
+	}
+	if !slices.Equal(upgraded.Shared, []config.Key{config.KeyUser, config.KeyEmails, config.KeyPalette, config.KeyParallelism}) {
+		t.Fatalf("shared = %v", upgraded.Shared)
+	}
+
+	// The root and prefix were only defaults, and are written all the same,
+	// with the switches; envSource and base keep following their rules.
+	wantContext := []string{"dv.main=" + r.Main, "dv.root=" + r.Root, "dv.prefix=dev-", "dv.syncenv=true", "dv.syncclaude=true"}
+	if got := settingsIn(t, app.File().Path); !slices.Equal(got, wantContext) {
+		t.Fatalf("context settings = %v, want %v", got, wantContext)
+	}
+	shared, _ := config.SharedFile()
+	wantShared := []string{"dv.user=alex", "dv.emails=alex@example.com", "dv.palette=ember", "dv.runjobs=6"}
+	if got := settingsIn(t, shared.Path); !slices.Equal(got, wantShared) {
+		t.Fatalf("shared settings = %v, want %v", got, wantShared)
+	}
+	if got := readFile(t, app.EnvSuffixPath()); got != "DATABASE_URL=postgres://localhost/app-{name}\n" {
+		t.Fatalf("env suffix = %q", got)
+	}
+	if got := readFile(t, app.ExecHistoryPath()); got != "make test\ngit status\n" {
+		t.Fatalf("exec history = %q", got)
+	}
+
+	// Nothing older is touched, so an older dv still works.
+	if got := readFile(t, filepath.Join(home, "gitconfig")); got != gitconfig {
+		t.Fatalf("the global git config changed:\n%s", got)
+	}
+	if got := readFile(t, history); got != "make test\ngit status\n" {
+		t.Fatalf("the older history changed: %q", got)
+	}
+
+	// The context resolves from the clone and from its pool.
+	locateIn(t, r.Main, "app")
+	locateIn(t, r.Root, "app")
+}
+
+// The older dv judged a diverged .env by the shared source's time alone, so
+// the suffix made from envLine must never count as newer than a .env.
+func TestUpgradeDatesTheEnvSuffixBeforeEveryEnv(t *testing.T) {
+	home := testrepo.Isolate(t)
+	r := testrepo.Build(t, home, testrepo.Beside, 0)
+	older(t, "repo", r.Main, "envLine", "PORT={name}")
+	app := asContext(t, mustUpgrade(t)).Context
+	info, err := os.Stat(app.EnvSuffixPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().Before(time.Now().Add(-24 * time.Hour)) {
+		t.Fatalf("the env suffix is dated %v", info.ModTime())
+	}
+}
+
+func mustUpgrade(t *testing.T) config.Upgraded {
+	t.Helper()
+	upgraded, done := upgrade(t)
+	if !done {
+		t.Fatal("nothing was upgraded")
+	}
+	return upgraded
+}
+
+func TestUpgradeRunsOnce(t *testing.T) {
+	home := testrepo.Isolate(t)
+	r := testrepo.Build(t, home, testrepo.Beside, 1)
+	older(t, "repo", r.Main, "palette", "mono")
+	mustUpgrade(t)
+	before := tree(t, settingsDir(t))
+
+	if upgraded, done := upgrade(t); done {
+		t.Fatalf("a second run upgraded again: %+v", upgraded)
+	}
+	// [dev] is ignored from now on, even when it changes.
+	older(t, "palette", "orchid", "prefix", "wt-")
+	if upgraded, done := upgrade(t); done {
+		t.Fatalf("a changed [dev] upgraded again: %+v", upgraded)
+	}
+	if after := tree(t, settingsDir(t)); !mapsEqual(before, after) {
+		t.Fatalf("a later run changed the settings directory:\nbefore %v\nafter  %v", before, after)
+	}
+}
+
+func mapsEqual(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for key, value := range a {
+		if other, ok := b[key]; !ok || other != value {
+			return false
+		}
+	}
+	return true
+}
+
+func TestUpgradeFindsAnOlderPoolWhereDvStands(t *testing.T) {
+	home := testrepo.Isolate(t)
+	// A nested pool: the root [dev] holds is the directory holding the clone.
+	r := testrepo.Build(t, home, testrepo.Nested, 2)
+	older(t, "root", r.Root, "envLine", "PORT={name}")
+	t.Chdir(r.Slot(1))
+
+	repository := asContext(t, mustUpgrade(t))
+	if repository.Context.Name() != "app" || repository.Main != r.Main || repository.Root != r.Root {
+		t.Fatalf("repository = %+v", repository)
+	}
+	locateIn(t, r.Root, "app")
+}
+
+func TestUpgradeFindsAnOlderPoolThroughDevRepo(t *testing.T) {
+	home := testrepo.Isolate(t)
+	r := testrepo.Build(t, home, testrepo.Beside, 1)
+	older(t, "user", "alex")
+	t.Setenv(config.SelectorEnvVar, r.Main)
+	if repository := asContext(t, mustUpgrade(t)); repository.Main != r.Main {
+		t.Fatalf("repository = %+v", repository)
+	}
+}
+
+func TestUpgradeWithNoRepositoryCarriesTheSharedSettings(t *testing.T) {
+	home := testrepo.Isolate(t)
+	testrepo.Build(t, home, testrepo.Beside, 1)
+	older(t, "prefix", "wt-", "envLine", "PORT={name}", "user", "alex")
+	t.Chdir(home)
+
+	upgraded := mustUpgrade(t)
+	if repository, ok := upgraded.Repository.(config.NoRepository); !ok || !slices.Equal(repository.Uncarried, []string{"prefix", "envLine"}) {
+		t.Fatalf("repository = %#v", upgraded.Repository)
+	}
+	if !slices.Equal(upgraded.Shared, []config.Key{config.KeyUser}) {
+		t.Fatalf("shared = %v", upgraded.Shared)
+	}
+	if registered, _ := config.Contexts(); len(registered) != 0 {
+		t.Fatalf("contexts = %v", registered)
+	}
+}
+
+// A clone whose worktrees sit elsewhere, or under other names, is not an
+// older pool, so dv does not register it without asking.
+func TestUpgradeIgnoresAClonePooledOtherwise(t *testing.T) {
+	home := testrepo.Isolate(t)
+	r := testrepo.Build(t, home, testrepo.Beside, 0)
+	r.Git(r.Main, "worktree", "add", "-q", "--detach", filepath.Join(r.Root, "feature"), "origin/main")
+	r.Git(r.Main, "worktree", "add", "-q", "--detach", filepath.Join(home, "elsewhere", "dev-1"), "origin/main")
+	r.Git(r.Main, "worktree", "add", "-q", "--detach", filepath.Join(r.Root, "dev-01"), "origin/main")
+	older(t, "user", "alex")
+	t.Chdir(r.Main)
+	upgraded := mustUpgrade(t)
+	if repository, ok := upgraded.Repository.(config.NoRepository); !ok || len(repository.Uncarried) != 0 {
+		t.Fatalf("repository = %#v", upgraded.Repository)
+	}
+}
+
+// A user who never changed a setting has no [dev], only a pool.
+func TestUpgradeFindsAnOlderPoolWithoutDev(t *testing.T) {
+	home := testrepo.Isolate(t)
+	r := testrepo.Build(t, home, testrepo.Beside, 2)
+	writeFile(t, filepath.Join(home, "state", "dv", "run_history"), "make lint\n")
+	t.Chdir(r.Main)
+
+	upgraded := mustUpgrade(t)
+	repository := asContext(t, upgraded)
+	if upgraded.FromGitConfig || len(upgraded.Shared) != 0 || repository.Root != r.Root || repository.EnvSuffix {
+		t.Fatalf("Upgrade = %+v", upgraded)
+	}
+	if got := readFile(t, repository.Context.ExecHistoryPath()); got != "make lint\n" {
+		t.Fatalf("exec history = %q", got)
+	}
+	shared, _ := config.SharedFile()
+	if got := readFile(t, shared.Path); got != "" {
+		t.Fatalf("shared file = %q, want it empty", got)
+	}
+}
+
+// Without [dev], a pool is only an older setup until this version opens a
+// context: after that, a forgotten context stays forgotten.
+func TestUpgradeWithoutDevStopsOnceAContextIsOpened(t *testing.T) {
+	home := testrepo.Isolate(t)
+	t.Chdir(home)
+	if _, done := upgrade(t); done {
+		t.Fatal("upgraded with nothing older")
+	}
+	if _, err := os.Stat(settingsDir(t)); !os.IsNotExist(err) {
+		t.Fatalf("the settings directory was created: %v", err)
+	}
+
+	r := testrepo.Build(t, home, testrepo.Beside, 1)
+	r.Register("app")
+	if err := r.Context.Forget(); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(r.Main)
+	if upgraded, done := upgrade(t); done {
+		t.Fatalf("upgraded after a context was opened and forgotten: %+v", upgraded)
+	}
+}
+
+// A run killed after it took the settings lock leaves the settings directory
+// behind, and one killed later leaves the context too; neither stops the
+// next run from finishing.
+func TestUpgradeWithoutDevResumesARunKilledMidway(t *testing.T) {
+	home := testrepo.Isolate(t)
+	r := testrepo.Build(t, home, testrepo.Beside, 1)
+	writeFile(t, filepath.Join(settingsDir(t), ".lock"), "")
+	writeFile(t, filepath.Join(settingsDir(t), "contexts", ".new-123", "config"), "[dv]\n")
+	t.Chdir(r.Main)
+	if repository := asContext(t, mustUpgrade(t)); repository.Context.Name() != "app" {
+		t.Fatalf("repository = %+v", repository)
+	}
+
+	shared, _ := config.SharedFile()
+	if err := os.Remove(shared.Path); err != nil {
+		t.Fatal(err)
+	}
+	if repository := asContext(t, mustUpgrade(t)); repository.Context.Name() != "app" {
+		t.Fatalf("after a kill before the shared file, repository = %+v", repository)
+	}
+	if registered, _ := config.Contexts(); len(registered) != 1 {
+		t.Fatalf("contexts = %v", registered)
+	}
+}
+
+// The older dv took the pool directory from DEV_ROOT before [dev], so a pool
+// there is an older pool too. DEV_ROOT stays an override, not a setting.
+func TestUpgradeFindsAnOlderPoolWhereDevRootPutsIt(t *testing.T) {
+	home := testrepo.Isolate(t)
+	r := testrepo.Build(t, home, testrepo.Beside, 0)
+	pool := filepath.Join(home, "pool")
+	r.Git(r.Main, "worktree", "add", "-q", "--detach", filepath.Join(pool, "dev-1"), "origin/main")
+	older(t, "syncEnv", "true", "envLine", "PORT={name}")
+	t.Setenv("DEV_ROOT", pool)
+	t.Chdir(r.Main)
+
+	repository := asContext(t, mustUpgrade(t))
+	if repository.Main != r.Main || repository.Root != r.Root || !repository.EnvSuffix {
+		t.Fatalf("repository = %+v", repository)
+	}
+}
+
+func TestUpgradeIgnoresKeysTheOlderDvNeverRead(t *testing.T) {
+	home := testrepo.Isolate(t)
+	t.Chdir(home)
+	older(t, "editor", "vim", "repo", "")
+	if upgraded, done := upgrade(t); done {
+		t.Fatalf("upgraded from keys the older dv ignored: %+v", upgraded)
+	}
+}
+
+func TestUpgradeReadsValuesAsTheOlderDvDid(t *testing.T) {
+	home := testrepo.Isolate(t)
+	r := testrepo.Build(t, home, testrepo.Beside, 0)
+	// The older dv parsed booleans with strconv, so git's "yes" was its
+	// default; an unknown palette drew tide, and runJobs below 1 meant 4.
+	older(t, "repo", r.Main, "syncEnv", "yes", "syncClaude", "0", "palette", "neon", "runJobs", "0",
+		"base", "origin/release", "envSource", "~/shared/.env")
+	// The last of several values decided, and an empty one meant the default.
+	for _, value := range []string{filepath.Join(home, "elsewhere"), ""} {
+		if out, err := exec.Command("git", "config", "--global", "--add", "dev.root", value).CombinedOutput(); err != nil {
+			t.Fatalf("git config --add dev.root: %v\n%s", err, out)
+		}
+	}
+	// A history it could not read was an empty one.
+	if err := os.MkdirAll(filepath.Join(home, "state", "dv", "run_history"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	upgraded := mustUpgrade(t)
+	want := []string{"dv.main=" + r.Main, "dv.root=" + r.Root, "dv.prefix=dev-", "dv.base=origin/release",
+		"dv.syncenv=false", "dv.envsource=" + filepath.Join(home, "shared", ".env"), "dv.syncclaude=false"}
+	app := asContext(t, upgraded).Context
+	if got := settingsIn(t, app.File().Path); !slices.Equal(got, want) {
+		t.Fatalf("context settings = %v, want %v", got, want)
+	}
+	if len(upgraded.Shared) != 0 {
+		t.Fatalf("shared = %v", upgraded.Shared)
+	}
+	if _, err := os.Stat(app.ExecHistoryPath()); !os.IsNotExist(err) {
+		t.Fatalf("an unreadable history was carried: %v", err)
+	}
+}
+
+func TestUpgradeReportsARepositoryThatCannotBeAContext(t *testing.T) {
+	for what, setUp := range map[string]func(t *testing.T, home string){
+		"a missing clone": func(t *testing.T, home string) {
+			older(t, "repo", filepath.Join(home, "gone"))
+		},
+		"a directory outside git": func(t *testing.T, home string) {
+			older(t, "repo", mkdir(t, filepath.Join(home, "plain")))
+		},
+		"a prefix with a slash": func(t *testing.T, home string) {
+			r := testrepo.Build(t, home, testrepo.Beside, 0)
+			older(t, "repo", r.Main, "prefix", "pool/dev-")
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			home := testrepo.Isolate(t)
+			setUp(t, home)
+			older(t, "user", "alex")
+			upgraded := mustUpgrade(t)
+			if refused, ok := upgraded.Repository.(config.RepositoryRefused); !ok || refused.Reason == nil {
+				t.Fatalf("repository = %#v", upgraded.Repository)
+			}
+			if !slices.Equal(upgraded.Shared, []config.Key{config.KeyUser}) {
+				t.Fatalf("shared = %v", upgraded.Shared)
+			}
+			if registered, _ := config.Contexts(); len(registered) != 0 {
+				t.Fatalf("contexts = %v", registered)
+			}
+		})
+	}
+}
+
+// A run killed before writing the shared file leaves at most a context and
+// staging litter, and the next run finishes the upgrade from there.
+func TestUpgradeCompletesARunKilledMidway(t *testing.T) {
+	home := testrepo.Isolate(t)
+	r := testrepo.Build(t, home, testrepo.Beside, 1)
+	older(t, "repo", r.Main, "envLine", "PORT={name}", "user", "alex")
+	first := asContext(t, mustUpgrade(t))
+	shared, _ := config.SharedFile()
+	contextFiles := tree(t, first.Context.Dir())
+
+	// Killed after the context appeared, before the shared file did, with a
+	// staged shared file and a staged context left behind.
+	if err := os.Remove(shared.Path); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, shared.Path+".new", "[dv]\n\tuser = half\n")
+	writeFile(t, filepath.Join(filepath.Dir(first.Context.Dir()), ".new-123", "config"), "[dv]\n")
+
+	upgraded := mustUpgrade(t)
+	if again := asContext(t, upgraded); again.Context.Name() != "app" || !again.EnvSuffix {
+		t.Fatalf("repository = %+v", again)
+	}
+	if got := settingsIn(t, shared.Path); !slices.Equal(got, []string{"dv.user=alex"}) {
+		t.Fatalf("shared settings = %v", got)
+	}
+	if after := tree(t, first.Context.Dir()); !mapsEqual(contextFiles, after) {
+		t.Fatalf("the context written before the kill changed:\nbefore %v\nafter  %v", contextFiles, after)
+	}
+	if registered, _ := config.Contexts(); len(registered) != 1 {
+		t.Fatalf("contexts = %v", registered)
+	}
+}
+
+func TestUpgradeKeepsAContextThatHasTheRepository(t *testing.T) {
+	home := testrepo.Isolate(t)
+	r := testrepo.Build(t, home, testrepo.Beside, 1)
+	older(t, "repo", r.Main, "prefix", "wt-", "user", "alex")
+	registered, err := config.Register(context.Background(), config.Registration{Name: "mine", Main: r.Main, Root: filepath.Join(home, "pool"), Prefix: "dev-"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := tree(t, registered.Dir())
+
+	repository := asContext(t, mustUpgrade(t))
+	if repository.Context.Name() != "mine" || repository.Root != filepath.Join(home, "pool") {
+		t.Fatalf("repository = %+v", repository)
+	}
+	if after := tree(t, registered.Dir()); !mapsEqual(before, after) {
+		t.Fatalf("the existing context changed:\nbefore %v\nafter  %v", before, after)
+	}
+}
+
+// An existing shared file means the upgrade is done, whatever [dev] holds.
+func TestUpgradeNeverWritesOverASharedFile(t *testing.T) {
+	home := testrepo.Isolate(t)
+	r := testrepo.Build(t, home, testrepo.Beside, 1)
+	older(t, "repo", r.Main, "user", "alex")
+	shared, _ := config.SharedFile()
+	writeFile(t, shared.Path, "[dv]\n\tuser = sam\n")
+	before := tree(t, settingsDir(t))
+
+	if upgraded, done := upgrade(t); done {
+		t.Fatalf("upgraded over a shared file: %+v", upgraded)
+	}
+	if after := tree(t, settingsDir(t)); !mapsEqual(before, after) {
+		t.Fatalf("the settings directory changed:\nbefore %v\nafter  %v", before, after)
+	}
+}
+
+// TestUpgradeProcess is not a test of its own: TestRacingUpgradesWriteOnce
+// runs the test binary with this test selected to get a separate dv process.
+func TestUpgradeProcess(t *testing.T) {
+	if os.Getenv("DV_TEST_UPGRADE_PROCESS") == "" {
+		return
+	}
+	_, done, err := config.Upgrade(context.Background(), "")
+	switch {
+	case err != nil:
+		os.Stdout.WriteString("error: " + err.Error())
+	case done:
+		os.Stdout.WriteString("upgraded")
+	default:
+		os.Stdout.WriteString("unchanged")
+	}
+	os.Exit(0)
+}
+
+func TestRacingUpgradesWriteOnce(t *testing.T) {
+	home := testrepo.Isolate(t)
+	r := testrepo.Build(t, home, testrepo.Beside, 1)
+	older(t, "repo", r.Main, "envLine", "PORT={name}", "user", "alex")
+	writeFile(t, filepath.Join(home, "state", "dv", "run_history"), "make\n")
+
+	const processes = 6
+	commands := make([]*exec.Cmd, processes)
+	outputs := make([]*strings.Builder, processes)
+	for i := range commands {
+		commands[i] = exec.Command(os.Args[0], "-test.run=^TestUpgradeProcess$")
+		commands[i].Env = append(os.Environ(), "DV_TEST_UPGRADE_PROCESS=1")
+		commands[i].Dir = r.Main
+		outputs[i] = &strings.Builder{}
+		commands[i].Stdout = outputs[i]
+	}
+	for _, command := range commands {
+		if err := command.Start(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	upgradedBy := 0
+	for i, command := range commands {
+		if err := command.Wait(); err != nil {
+			t.Fatal(err)
+		}
+		switch output := outputs[i].String(); {
+		case strings.HasPrefix(output, "upgraded"):
+			upgradedBy++
+		case !strings.HasPrefix(output, "unchanged"):
+			t.Fatalf("process %d: %q", i, output)
+		}
+	}
+	if upgradedBy != 1 {
+		t.Fatalf("%d processes upgraded", upgradedBy)
+	}
+	registered, err := config.Contexts()
+	if err != nil || len(registered) != 1 {
+		t.Fatalf("contexts = %v, %v", registered, err)
+	}
+	if got := readFile(t, registered[0].EnvSuffixPath()); got != "PORT={name}\n" {
+		t.Fatalf("env suffix = %q", got)
+	}
+	shared, _ := config.SharedFile()
+	if got := settingsIn(t, shared.Path); !slices.Equal(got, []string{"dv.user=alex"}) {
+		t.Fatalf("shared settings = %v", got)
+	}
+}
