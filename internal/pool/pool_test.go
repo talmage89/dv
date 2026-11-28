@@ -703,3 +703,14 @@ func TestActionLogKeepsConcurrentLinesWhole(t *testing.T) {
 		t.Fatalf("read %d whole actions, want %d", len(actions), writers*each)
 	}
 }
+
+func TestOpenExplainsAMissingClone(t *testing.T) {
+	f := newFixture(t, 1)
+	if err := os.Rename(f.main, f.main+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Open(context.Background(), f.context)
+	if err == nil || !strings.Contains(err.Error(), "context app: main clone "+f.main) {
+		t.Fatalf("opening a context whose clone moved gave %v", err)
+	}
+}

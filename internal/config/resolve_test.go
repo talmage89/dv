@@ -368,3 +368,24 @@ func TestConcurrentWritersKeepEveryChange(t *testing.T) {
 		}
 	}
 }
+
+// DEV_ROOT overrides the pool directory of the context dv is in; it must not
+// change which context that is.
+func TestEnvironmentOverridesNeverDecideTheContext(t *testing.T) {
+	home := testrepo.Isolate(t)
+	first := testrepo.Build(t, filepath.Join(home, "first"), testrepo.Beside, 1)
+	first.Register("first")
+	second := testrepo.Build(t, filepath.Join(home, "second"), testrepo.Beside, 1)
+	registered := second.Register("second")
+	t.Setenv("DEV_ROOT", first.Root)
+
+	locateIn(t, second.Root, "second")
+	locateIn(t, first.Root, "first")
+	settings, err := config.Load(context.Background(), registered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := settings.Get(config.KeyRoot); got.Value != first.Root || got.Source != config.SourceEnv {
+		t.Fatalf("inside second, root = %+v, want $DEV_ROOT", got)
+	}
+}
