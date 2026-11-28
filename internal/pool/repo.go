@@ -53,7 +53,7 @@ func Open(ctx context.Context, dvContext config.Context) (*Repo, error) {
 	}
 	wts := gitx.ParseWorktrees(out)
 	if len(wts) == 0 || wts[0].Bare {
-		return nil, fmt.Errorf("%s: bare repositories are not supported", main)
+		return nil, fmt.Errorf("context %s: %s: bare repositories are not supported", dvContext.Name(), main)
 	}
 	r := &Repo{
 		Context:   dvContext,
