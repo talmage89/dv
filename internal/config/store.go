@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/talmage89/dv/internal/gitx"
 )
@@ -123,15 +124,87 @@ func removeKey(ctx context.Context, path string, key Key) error {
 // before it moves into place.
 const stagedSuffix = ".new"
 
-// replaceFile writes data to path under a temporary name and renames it into
-// place, so a reader sees the old file or the new one, never half of either.
-// It never creates path's directory.
+// abandonedAfter is how old a staged file must be before replaceFile takes it
+// for one a writer killed before its rename left behind. Writing one takes
+// moments.
+const abandonedAfter = time.Minute
+
+// replaceFile writes data to path under a temporary name of its own and
+// renames it into place, so a reader sees the old file or the new one, never
+// half of either, and concurrent writers never share a temporary file. When
+// path is a symlink, the file it names is replaced and the link stays. It
+// never creates path's directory.
 func replaceFile(path string, data []byte) error {
-	staged := path + stagedSuffix
-	if err := os.WriteFile(staged, data, 0o644); err != nil {
+	target, err := linkTarget(path)
+	if err != nil {
 		return err
 	}
-	return os.Rename(staged, path)
+	removeAbandoned(target)
+	staged, err := os.CreateTemp(filepath.Dir(target), filepath.Base(target)+stagedSuffix+"-*")
+	if err != nil {
+		return err
+	}
+	_, err = staged.Write(data)
+	if closeErr := staged.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Chmod(staged.Name(), 0o644)
+	}
+	if err == nil {
+		err = os.Rename(staged.Name(), target)
+	}
+	if err != nil {
+		os.Remove(staged.Name())
+	}
+	return err
+}
+
+// linkTarget follows path through any symlinks to the file they finally
+// name, which need not exist yet.
+func linkTarget(path string) (string, error) {
+	const maxLinks = 40
+	for range maxLinks {
+		info, err := os.Lstat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			return path, nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&fs.ModeSymlink == 0 {
+			return path, nil
+		}
+		link, err := os.Readlink(path)
+		if err != nil {
+			return "", err
+		}
+		if !filepath.IsAbs(link) {
+			link = filepath.Join(filepath.Dir(path), link)
+		}
+		path = link
+	}
+	return "", fmt.Errorf("%s: too many levels of symbolic links", path)
+}
+
+// removeAbandoned deletes the staged copies of target that writers killed
+// before their rename left behind. A copy younger than abandonedAfter may
+// still be on its way into place, so it stays.
+func removeAbandoned(target string) {
+	entries, err := os.ReadDir(filepath.Dir(target))
+	if err != nil {
+		return
+	}
+	stagedPrefix := filepath.Base(target) + stagedSuffix + "-"
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), stagedPrefix) {
+			continue
+		}
+		info, err := entry.Info()
+		if err == nil && time.Since(info.ModTime()) > abandonedAfter {
+			os.Remove(filepath.Join(filepath.Dir(target), entry.Name()))
+		}
+	}
 }
 
 // lockSettings takes dv's lock on the settings directory and returns its

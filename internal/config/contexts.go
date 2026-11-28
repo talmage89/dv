@@ -76,9 +76,9 @@ func (c Context) EnvSuffix() (text string, changed time.Time, err error) {
 
 // SetEnvSuffix replaces the env suffix with text in one rename. An empty text
 // leaves an empty file rather than none, so the next sync sees the change and
-// takes the old lines out of every .env. It writes into the context's
-// directory and never creates it, so a context forgotten meanwhile stays
-// forgotten.
+// takes the old lines out of every .env. An env file linked from elsewhere
+// stays a link. It never creates the context's directory, so a context
+// forgotten meanwhile stays forgotten.
 func (c Context) SetEnvSuffix(text string) error {
 	return replaceFile(c.EnvSuffixPath(), []byte(text))
 }
