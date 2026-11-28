@@ -171,6 +171,54 @@ func TestAnUnreadableContextIsLeftOut(t *testing.T) {
 	}
 }
 
+// While a context's settings file cannot be read, dv cannot tell which
+// repository and pool directory that context holds, so it registers nothing:
+// not that context's clone under another name, and not any other clone. Each
+// refusal names the broken file and says how to recover.
+func TestNothingIsRegisteredWhileAContextIsUnreadable(t *testing.T) {
+	home := testrepo.Isolate(t)
+	ctx := context.Background()
+	held := testrepo.Build(t, filepath.Join(home, "a"), testrepo.Beside, 1)
+	broken, err := config.Register(ctx, config.Registration{Name: "my-project", Main: held.Main, Root: held.Root, Prefix: "dev-"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := testrepo.BuildClone(t, filepath.Join(home, "o"), "docs", 1)
+	writeFile(t, broken.File().Path, "[dv\n\tmain = "+held.Main+"\n")
+	refusesNamingTheFile := func(what string, err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), broken.File().Path) || !strings.Contains(err.Error(), "fix that file or forget the context my-project") {
+			t.Fatalf("%s: %v; want a refusal naming %s", what, err, broken.File().Path)
+		}
+	}
+
+	for _, clone := range []*testrepo.Repo{held, other} {
+		plan := config.Beside(clone.Main)
+		refusesNamingTheFile("Check "+plan.Name, plan.Check(ctx, clone.Main))
+		_, err := config.Register(ctx, plan)
+		refusesNamingTheFile("Register "+plan.Name, err)
+		repository, found, err := config.RegisterOlderPool(ctx, clone.Main)
+		refused, isRefused := repository.(config.RepositoryRefused)
+		if err != nil || !found || !isRefused {
+			t.Fatalf("RegisterOlderPool %s = %#v, %v, %v; want it refused", plan.Name, repository, found, err)
+		}
+		refusesNamingTheFile("RegisterOlderPool "+plan.Name, refused.Reason)
+	}
+	site := filepath.Join(home, "site")
+	refusesNamingTheFile("CheckNew", config.Registration{Name: "site", Main: site, Root: site + "-worktrees", Prefix: "dev-"}.CheckNew(ctx))
+	if listed, _, _ := config.Contexts(ctx); len(listed) != 0 {
+		t.Fatalf("contexts = %v", listed)
+	}
+
+	// Once the file is fixed, my-project has its clone and pool again, and
+	// any other clone can be registered.
+	writeFile(t, broken.File().Path, "[dv]\n\tmain = "+held.Main+"\n\troot = "+held.Root+"\n\tprefix = dev-\n")
+	if _, err := config.Register(ctx, config.Beside(other.Main)); err != nil {
+		t.Fatal(err)
+	}
+	locateIn(t, held.Slot(1), "my-project")
+}
+
 // Writers of one env suffix each stage their own file, so none fails for
 // another's rename and the suffix ends as one whole write.
 func TestConcurrentEnvSuffixWritersNeverCollide(t *testing.T) {
