@@ -244,6 +244,22 @@ func Unset(ctx context.Context, file File, key Key) error {
 	return removeKey(ctx, file.Path, key)
 }
 
+// setting is one setting's lines, checked and normalized as Set stores them.
+type setting struct {
+	key   Key
+	lines []string
+}
+
+// normalizeSetting checks value for key as Set does.
+func normalizeSetting(ctx context.Context, key Key, value string) (setting, error) {
+	spec, ok := SpecFor(key)
+	if !ok {
+		return setting{}, fmt.Errorf("unknown setting %q", key)
+	}
+	lines, err := spec.normalize(ctx, value)
+	return setting{key: key, lines: lines}, err
+}
+
 func writableSpec(file File, key Key) (Spec, error) {
 	spec, ok := SpecFor(key)
 	if !ok {

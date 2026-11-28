@@ -133,21 +133,9 @@ func Beside(main string) Registration {
 // another context uses, since dv could not tell those contexts apart. The new
 // context appears all at once: no reader sees it half written.
 func Register(ctx context.Context, registration Registration) (Context, error) {
-	if !validName(registration.Name) {
-		return Context{}, fmt.Errorf("%q cannot name a context: use a directory name that does not start with a dot", registration.Name)
-	}
-	first := []struct {
-		key   Key
-		value string
-	}{{KeyMain, registration.Main}, {KeyRoot, registration.Root}, {KeyPrefix, registration.Prefix}}
-	normalized := map[Key]string{}
-	for _, setting := range first {
-		spec, _ := SpecFor(setting.key)
-		lines, err := spec.normalize(ctx, setting.value)
-		if err != nil {
-			return Context{}, err
-		}
-		normalized[setting.key] = lines[0]
+	first, err := registration.firstSettings(ctx)
+	if err != nil {
+		return Context{}, err
 	}
 
 	unlock, err := lockSettings()
@@ -155,10 +143,47 @@ func Register(ctx context.Context, registration Registration) (Context, error) {
 		return Context{}, err
 	}
 	defer unlock()
-	if err := checkUnclaimed(ctx, registration.Name, normalized[KeyMain], normalized[KeyRoot]); err != nil {
+	if err := checkUnclaimed(ctx, registration.Name, first.main, first.root); err != nil {
 		return Context{}, err
 	}
+	return create(ctx, registration.Name, first.settings(), nil)
+}
 
+// firstSettings are a new context's main clone, pool directory and prefix,
+// checked and normalized as Set stores them.
+type firstSettings struct {
+	main, root, prefix string
+}
+
+func (f firstSettings) settings() []setting {
+	return []setting{{KeyMain, []string{f.main}}, {KeyRoot, []string{f.root}}, {KeyPrefix, []string{f.prefix}}}
+}
+
+// firstSettings checks the registration's name and normalizes its settings.
+func (r Registration) firstSettings(ctx context.Context) (firstSettings, error) {
+	if !validName(r.Name) {
+		return firstSettings{}, fmt.Errorf("%q cannot name a context: use a directory name that does not start with a dot", r.Name)
+	}
+	main, err := normalizeSetting(ctx, KeyMain, r.Main)
+	if err != nil {
+		return firstSettings{}, err
+	}
+	root, err := normalizeSetting(ctx, KeyRoot, r.Root)
+	if err != nil {
+		return firstSettings{}, err
+	}
+	prefix, err := normalizeSetting(ctx, KeyPrefix, r.Prefix)
+	if err != nil {
+		return firstSettings{}, err
+	}
+	return firstSettings{main: main.lines[0], root: root.lines[0], prefix: prefix.lines[0]}, nil
+}
+
+// create writes a new context's directory under a temporary name, with its
+// settings and whatever stage adds to it, then renames it into place, so no
+// reader sees the context half written. stage may be nil. The caller holds
+// the settings lock and has checked that the name is unclaimed.
+func create(ctx context.Context, name string, settings []setting, stage func(staged Context) error) (Context, error) {
 	dir, err := contextsDir()
 	if err != nil {
 		return Context{}, err
@@ -171,14 +196,20 @@ func Register(ctx context.Context, registration Registration) (Context, error) {
 		return Context{}, err
 	}
 	defer os.RemoveAll(staging)
-	for _, setting := range first {
-		if err := writeValues(ctx, filepath.Join(staging, "config"), setting.key, []string{normalized[setting.key]}); err != nil {
+	staged := Context{name: name, dir: staging}
+	for _, setting := range settings {
+		if err := writeValues(ctx, staged.File().Path, setting.key, setting.lines); err != nil {
 			return Context{}, err
 		}
 	}
-	registered := Context{name: registration.Name, dir: filepath.Join(dir, registration.Name)}
+	if stage != nil {
+		if err := stage(staged); err != nil {
+			return Context{}, err
+		}
+	}
+	registered := Context{name: name, dir: filepath.Join(dir, name)}
 	if err := os.Rename(staging, registered.dir); err != nil {
-		return Context{}, fmt.Errorf("register %s: %w", registration.Name, err)
+		return Context{}, fmt.Errorf("register %s: %w", name, err)
 	}
 	return registered, nil
 }
@@ -203,7 +234,7 @@ func checkUnclaimed(ctx context.Context, name, main, root string) error {
 		if err != nil {
 			return err
 		}
-		if otherRepository, err := commonDirInfo(ctx, identity.main); err == nil && os.SameFile(newRepository, otherRepository) {
+		if identity.holdsRepository(ctx, newRepository) {
 			return fmt.Errorf("%s is already registered as the context %s", main, other.name)
 		}
 		sameRoot := identity.root == root
@@ -215,6 +246,29 @@ func checkUnclaimed(ctx context.Context, name, main, root string) error {
 		}
 	}
 	return nil
+}
+
+// contextOf returns the context registered for the repository whose main
+// worktree is main, and false when no context has that repository.
+func contextOf(ctx context.Context, main string) (Context, bool, error) {
+	registered, err := Contexts()
+	if err != nil {
+		return Context{}, false, err
+	}
+	repository, err := commonDirInfo(ctx, main)
+	if err != nil {
+		return Context{}, false, err
+	}
+	for _, candidate := range registered {
+		identity, err := candidate.identity(ctx)
+		if err != nil {
+			return Context{}, false, err
+		}
+		if identity.holdsRepository(ctx, repository) {
+			return candidate, true, nil
+		}
+	}
+	return Context{}, false, nil
 }
 
 // Forget deletes the context's directory in the settings directory, with its
@@ -260,6 +314,13 @@ func (c Context) identity(ctx context.Context) (contextIdentity, error) {
 	}
 	settings := &Config{values: stored(nil, own)}
 	return contextIdentity{main: settings.String(KeyMain), root: settings.String(KeyRoot)}, nil
+}
+
+// holdsRepository reports whether the context's main clone belongs to the
+// repository whose shared .git directory is repository.
+func (i contextIdentity) holdsRepository(ctx context.Context, repository os.FileInfo) bool {
+	own, err := commonDirInfo(ctx, i.main)
+	return err == nil && os.SameFile(repository, own)
 }
 
 // validName reports whether name can be a context's name: one directory name
