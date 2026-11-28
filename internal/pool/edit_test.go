@@ -3,6 +3,7 @@ package pool
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -26,8 +27,10 @@ func TestEditsShowAnActionLandedWithoutChangingTheSnapshot(t *testing.T) {
 		CheckedOut("teammate/new", f.slot(1)),
 		Removed("me/out"),
 	)
-	if got := names(edited.CheckedOut()); strings.Join(got, " ") != "me/idle teammate/new" && strings.Join(got, " ") != "teammate/new me/idle" {
-		t.Fatalf("checked out = %v, want me/idle and teammate/new", got)
+	checkedOut := names(edited.CheckedOut())
+	slices.Sort(checkedOut)
+	if strings.Join(checkedOut, " ") != "me/idle teammate/new" {
+		t.Fatalf("checked out = %v, want me/idle and teammate/new", checkedOut)
 	}
 	if got := names(edited.Parked()); len(got) != 1 || got[0] != "me/parking" {
 		t.Fatalf("parked = %v, want me/parking", got)
@@ -38,8 +41,8 @@ func TestEditsShowAnActionLandedWithoutChangingTheSnapshot(t *testing.T) {
 	if slot, _ := edited.SlotFor("me/idle"); slot.Path != f.slot(3) {
 		t.Fatalf("me/idle is in %s, want dev-3", slot.Path)
 	}
-	if b := edited.Branches["teammate/new"]; b == nil || b.Worktree != f.slot(1) {
-		t.Fatalf("teammate/new = %+v, want a new branch in dev-1", b)
+	if branch := edited.Branches["teammate/new"]; branch == nil || branch.Worktree != f.slot(1) {
+		t.Fatalf("teammate/new = %+v, want a new branch in dev-1", branch)
 	}
 
 	if got := names(snap.CheckedOut()); len(got) != 2 {

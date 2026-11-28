@@ -23,8 +23,8 @@ func (s *Snapshot) With(edits ...Edit) *Snapshot {
 		Branches: make(map[string]*Branch, len(s.Branches)),
 		TakenAt:  s.TakenAt,
 	}
-	for name, b := range s.Branches {
-		copied := *b
+	for name, branch := range s.Branches {
+		copied := *branch
 		edited.Branches[name] = &copied
 	}
 	for _, edit := range edits {
@@ -38,19 +38,19 @@ func (s *Snapshot) With(edits ...Edit) *Snapshot {
 // as Checkout does.
 func CheckedOut(branch, worktree string) Edit {
 	return Edit{func(s *Snapshot) {
-		b := s.Branches[branch]
-		if b == nil {
-			b = &Branch{Name: branch}
-			s.Branches[branch] = b
+		local := s.Branches[branch]
+		if local == nil {
+			local = &Branch{Name: branch}
+			s.Branches[branch] = local
 		}
 		s.eachSlot(func(slot *Slot) {
 			if slot.Path == worktree {
 				slot.Branch = branch
 			}
 		})
-		b.Worktree = worktree
-		b.Parked = false
-		b.LastActive = time.Now()
+		local.Worktree = worktree
+		local.Parked = false
+		local.LastActive = time.Now()
 	}}
 }
 
@@ -63,8 +63,8 @@ func Detached(branch string) Edit {
 func Parked(branch string) Edit {
 	return Edit{func(s *Snapshot) {
 		s.freeWorktreeOf(branch)
-		if b := s.Branches[branch]; b != nil {
-			b.Parked = true
+		if local := s.Branches[branch]; local != nil {
+			local.Parked = true
 		}
 	}}
 }
@@ -72,8 +72,8 @@ func Parked(branch string) Edit {
 // Unparked is removing branch's park mark.
 func Unparked(branch string) Edit {
 	return Edit{func(s *Snapshot) {
-		if b := s.Branches[branch]; b != nil {
-			b.Parked = false
+		if local := s.Branches[branch]; local != nil {
+			local.Parked = false
 		}
 	}}
 }
@@ -110,18 +110,18 @@ func (s *Snapshot) freeWorktreeOf(branch string) {
 			slot.Branch = ""
 		}
 	})
-	if b := s.Branches[branch]; b != nil && b.Worktree != s.Main.Path {
-		b.Worktree = ""
+	if local := s.Branches[branch]; local != nil && local.Worktree != s.Main.Path {
+		local.Worktree = ""
 	}
 }
 
-func (s *Snapshot) eachSlot(fn func(*Slot)) {
-	fn(&s.Main)
+func (s *Snapshot) eachSlot(visit func(*Slot)) {
+	visit(&s.Main)
 	for i := range s.Slots {
-		fn(&s.Slots[i])
+		visit(&s.Slots[i])
 	}
 	for i := range s.External {
-		fn(&s.External[i])
+		visit(&s.External[i])
 	}
 }
 
@@ -137,10 +137,14 @@ func (s *Snapshot) NextFreeSlot(statuses map[string]Status, sessions map[string]
 // disk, clean by statusOf, and has no agent session running.
 func (s *Snapshot) firstFreeSlot(sessions map[string][]Session, statusOf func(path string) Status) (Slot, bool) {
 	for _, slot := range s.Slots {
-		if !slot.Detached() || slot.Missing || len(sessions[slot.Path]) > 0 {
+		holdsBranch := !slot.Detached()
+		hasSession := len(sessions[slot.Path]) > 0
+		if holdsBranch || slot.Missing || hasSession {
 			continue
 		}
-		if status := statusOf(slot.Path); status.Err == "" && !status.Dirty {
+		status := statusOf(slot.Path)
+		clean := status.Err == "" && !status.Dirty
+		if clean {
 			return slot, true
 		}
 	}

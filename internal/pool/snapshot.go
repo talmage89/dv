@@ -205,27 +205,30 @@ func sortByActivity(bs []*Branch) {
 	})
 }
 
-var branchFormat = strings.Join([]string{
+// branchFields are the for-each-ref fields parseBranches reads, in order.
+var branchFields = []string{
 	"%(refname:short)",
 	"%(objectname)",
 	"%(upstream:short)",
 	"%(upstream:track,nobracket)",
 	"%(committerdate:unix)",
 	"%(contents:subject)",
-}, "%00")
+}
+
+var branchFormat = strings.Join(branchFields, "%00")
 
 func parseBranches(snap *Snapshot, out string) {
 	for _, line := range strings.Split(out, "\n") {
-		f := strings.Split(line, "\x00")
-		if len(f) < 6 {
+		fields := strings.Split(line, "\x00")
+		if len(fields) < len(branchFields) {
 			continue
 		}
-		b := &Branch{Name: f[0], Commit: f[1], Upstream: f[2], Subject: f[5]}
-		parseTrack(b, f[3])
-		if ts, err := strconv.ParseInt(f[4], 10, 64); err == nil {
-			b.CommitTime = time.Unix(ts, 0)
+		branch := &Branch{Name: fields[0], Commit: fields[1], Upstream: fields[2], Subject: fields[5]}
+		parseTrack(branch, fields[3])
+		if seconds, err := strconv.ParseInt(fields[4], 10, 64); err == nil {
+			branch.CommitTime = time.Unix(seconds, 0)
 		}
-		snap.Branches[b.Name] = b
+		snap.Branches[branch.Name] = branch
 	}
 }
 

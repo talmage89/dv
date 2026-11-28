@@ -49,7 +49,7 @@ func (s Stake) RemoveAtOnce() bool {
 // waits on git status. The pool operations check uncommitted changes again
 // before acting.
 func (r *Repo) Stake(ctx context.Context, snap *Snapshot, branch string, statuses map[string]Status, sessions map[string][]Session) (Stake, error) {
-	b, err := localBranch(snap, branch)
+	local, err := localBranch(snap, branch)
 	if err != nil {
 		return Stake{}, err
 	}
@@ -58,10 +58,10 @@ func (r *Repo) Stake(ctx context.Context, snap *Snapshot, branch string, statuse
 		return Stake{}, err
 	}
 	stake := Stake{OnlyOnBranch: onlyOnBranch}
-	if b.Worktree != "" {
-		stake.Worktree = b.Worktree
-		stake.Status = statuses[b.Worktree]
-		stake.Sessions = sessions[b.Worktree]
+	if local.Worktree != "" {
+		stake.Worktree = local.Worktree
+		stake.Status = statuses[local.Worktree]
+		stake.Sessions = sessions[local.Worktree]
 	}
 	return stake, nil
 }

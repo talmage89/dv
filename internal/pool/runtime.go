@@ -44,21 +44,21 @@ const (
 )
 
 var (
-	runtimesMu sync.Mutex
-	runtimes   = []Runtime{claudeCode{}}
+	runtimesLock sync.Mutex
+	runtimes     = []Runtime{claudeCode{}}
 )
 
 // RegisterRuntime adds a runtime to the ones asked for sessions.
-func RegisterRuntime(rt Runtime) {
-	runtimesMu.Lock()
-	defer runtimesMu.Unlock()
-	runtimes = append(runtimes, rt)
+func RegisterRuntime(runtime Runtime) {
+	runtimesLock.Lock()
+	defer runtimesLock.Unlock()
+	runtimes = append(runtimes, runtime)
 }
 
 // Runtimes returns the registered runtimes, Claude Code first.
 func Runtimes() []Runtime {
-	runtimesMu.Lock()
-	defer runtimesMu.Unlock()
+	runtimesLock.Lock()
+	defer runtimesLock.Unlock()
 	return slices.Clone(runtimes)
 }
 
@@ -69,24 +69,24 @@ func Runtimes() []Runtime {
 func Sessions(ctx context.Context, worktrees []string) map[string][]Session {
 	registered := Runtimes()
 	reported := make([][]Session, len(registered))
-	var wg sync.WaitGroup
-	for i, rt := range registered {
-		wg.Add(1)
+	var asking sync.WaitGroup
+	for i, runtime := range registered {
+		asking.Add(1)
 		go func() {
-			defer wg.Done()
-			sessions, err := rt.Sessions(ctx)
+			defer asking.Done()
+			sessions, err := runtime.Sessions(ctx)
 			if err != nil {
 				return
 			}
 			named := make([]Session, len(sessions))
 			for j, session := range sessions {
-				session.Runtime = rt.Name()
+				session.Runtime = runtime.Name()
 				named[j] = session
 			}
 			reported[i] = named
 		}()
 	}
-	wg.Wait()
+	asking.Wait()
 
 	byWorktree := map[string][]Session{}
 	for _, sessions := range reported {

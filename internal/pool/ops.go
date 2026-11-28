@@ -70,8 +70,8 @@ func (r *Repo) Checkout(ctx context.Context, branch string) (CheckoutResult, err
 	if branch == "" {
 		return CheckoutResult{}, errors.New("empty branch name")
 	}
-	remoteRef := "refs/remotes/origin/" + branch
-	if !r.refExists(ctx, "refs/heads/"+branch) && !r.refExists(ctx, remoteRef) {
+	localRef, remoteRef := "refs/heads/"+branch, "refs/remotes/origin/"+branch
+	if !r.refExists(ctx, localRef) && !r.refExists(ctx, remoteRef) {
 		// A teammate's freshly pushed branch: fetch just that ref.
 		_, _ = gitx.Run(ctx, r.Main, "fetch", "origin", branch)
 	}

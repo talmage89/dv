@@ -337,28 +337,27 @@ func TestPoolChangesRunningAtOnceTakeTurns(t *testing.T) {
 	f.write(f.slot(3), "c.txt", "c")
 	f.write(f.slot(4), "d.txt", "d")
 
-	var wg sync.WaitGroup
-	paths := make([]string, 2)
-	stashes := make([]string, 2)
-	errs := make([]error, 4)
+	var running sync.WaitGroup
+	paths, checkoutErrs := make([]string, 2), make([]error, 2)
+	stashes, detachErrs := make([]string, 2), make([]error, 2)
 	for i, branch := range []string{"me/a", "me/b"} {
-		wg.Add(1)
+		running.Add(1)
 		go func() {
-			defer wg.Done()
+			defer running.Done()
 			res, err := f.repo.Checkout(ctx, branch)
-			paths[i], errs[i] = res.Path, err
+			paths[i], checkoutErrs[i] = res.Path, err
 		}()
 	}
 	for i, branch := range []string{"me/c", "me/d"} {
-		wg.Add(1)
+		running.Add(1)
 		go func() {
-			defer wg.Done()
+			defer running.Done()
 			freed, err := f.repo.Detach(ctx, branch, StashChanges)
-			stashes[i], errs[2+i] = freed.Stash, err
+			stashes[i], detachErrs[i] = freed.Stash, err
 		}()
 	}
-	wg.Wait()
-	for _, err := range errs {
+	running.Wait()
+	for _, err := range append(checkoutErrs, detachErrs...) {
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -461,9 +460,9 @@ func TestStakeNamesWhatIsAtStake(t *testing.T) {
 func TestStakeDecidesWhenToAsk(t *testing.T) {
 	clean := Status{CheckedAt: time.Now()}
 	cases := []struct {
-		name                string
-		stake               Stake
-		freeAtOnce, removes bool
+		name                     string
+		stake                    Stake
+		freeAtOnce, removeAtOnce bool
 	}{
 		{"not checked out", Stake{}, true, true},
 		{"not checked out, commits only on the branch", Stake{OnlyOnBranch: 2}, true, false},
@@ -477,8 +476,8 @@ func TestStakeDecidesWhenToAsk(t *testing.T) {
 		if got := c.stake.FreeAtOnce(); got != c.freeAtOnce {
 			t.Errorf("%s: free at once = %v, want %v", c.name, got, c.freeAtOnce)
 		}
-		if got := c.stake.RemoveAtOnce(); got != c.removes {
-			t.Errorf("%s: remove at once = %v, want %v", c.name, got, c.removes)
+		if got := c.stake.RemoveAtOnce(); got != c.removeAtOnce {
+			t.Errorf("%s: remove at once = %v, want %v", c.name, got, c.removeAtOnce)
 		}
 	}
 }

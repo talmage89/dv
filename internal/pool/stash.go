@@ -29,12 +29,13 @@ func stashChanges(ctx context.Context, worktree, message string) (string, error)
 	}
 	message = fmt.Sprintf("dv %s [%s]", message, token)
 	out, pushErr := gitx.Run(ctx, worktree, "stash", "push", "--include-untracked", "--message", message)
-	if pushErr == nil && strings.Contains(out, "No local changes to save") {
+	pushed := pushErr == nil
+	nothingToSave := pushed && strings.Contains(out, "No local changes to save")
+	if nothingToSave {
 		return "", nil
 	}
 
 	commit, found, listErr := stashWithToken(ctx, worktree, token)
-	pushed := pushErr == nil
 	switch {
 	case listErr != nil && !pushed:
 		return "", fmt.Errorf("%s; and the stash list could not be read to see whether %q was stored: %w", gitx.Message(pushErr), message, listErr)
@@ -71,11 +72,11 @@ func stashWithToken(ctx context.Context, dir, token string) (commit string, foun
 // stashToken is a short random token that tells one stash entry dv made
 // apart from every other.
 func stashToken() (string, error) {
-	var b [4]byte
-	if _, err := rand.Read(b[:]); err != nil {
+	var random [4]byte
+	if _, err := rand.Read(random[:]); err != nil {
 		return "", err
 	}
-	return hex.EncodeToString(b[:]), nil
+	return hex.EncodeToString(random[:]), nil
 }
 
 // stashEntry is one entry of the stash list, which is ordered newest first.
@@ -111,11 +112,15 @@ func restoreStash(ctx context.Context, worktree, commit string) error {
 	return nil
 }
 
-// dropStash removes the entry whose commit is commit from the stash list.
+// dropStash removes the entry whose commit is commit from the stash list. An
+// entry already gone from the list needs no dropping.
 func dropStash(ctx context.Context, dir, commit string) error {
 	position, found, err := stashPosition(ctx, dir, commit)
-	if err != nil || !found {
+	if err != nil {
 		return err
+	}
+	if !found {
+		return nil
 	}
 	return dropStashEntry(ctx, dir, commit, position)
 }
@@ -142,11 +147,15 @@ func dropStashEntry(ctx context.Context, dir, commit string, position int) error
 			return fmt.Errorf("dropped entry %s in its place and could not store it back: %w", dropped, err)
 		}
 		var found bool
-		if position, found, err = stashPosition(ctx, dir, commit); err != nil || !found {
+		position, found, err = stashPosition(ctx, dir, commit)
+		if err != nil {
 			return err
 		}
+		if !found {
+			return nil
+		}
 	}
-	return fmt.Errorf("the stash list kept changing under dv")
+	return errors.New("the stash list kept changing under dv")
 }
 
 func stashPosition(ctx context.Context, dir, commit string) (position int, found bool, err error) {
@@ -164,11 +173,11 @@ func stashPosition(ctx context.Context, dir, commit string) (position int, found
 
 // droppedCommit reads the commit from git's "Dropped stash@{0} (<commit>)".
 func droppedCommit(out string) string {
-	open, closing := strings.LastIndexByte(out, '('), strings.LastIndexByte(out, ')')
-	if open < 0 || closing < open {
+	opening, closing := strings.LastIndexByte(out, '('), strings.LastIndexByte(out, ')')
+	if opening < 0 || closing < opening {
 		return ""
 	}
-	return out[open+1 : closing]
+	return out[opening+1 : closing]
 }
 
 // storeStash puts the stash commit back on top of the stash list under its

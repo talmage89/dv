@@ -74,7 +74,7 @@ func (r *Repo) Park(ctx context.Context, branch string, changes Changes) (Freed,
 	if err != nil {
 		return Freed{}, err
 	}
-	b, err := localBranch(snap, branch)
+	local, err := localBranch(snap, branch)
 	if err != nil {
 		return Freed{}, err
 	}
@@ -82,7 +82,7 @@ func (r *Repo) Park(ctx context.Context, branch string, changes Changes) (Freed,
 		return Freed{}, fmt.Errorf("park %s: %s", branch, gitx.Message(err))
 	}
 	freed, err := r.free(ctx, snap, branch, "park", changes)
-	if err != nil && !b.Parked {
+	if err != nil && !local.Parked {
 		_ = r.unpark(ctx, branch)
 	}
 	return freed, err
@@ -97,11 +97,15 @@ func (r *Repo) Unpark(ctx context.Context, branch string) error {
 
 func (r *Repo) unpark(ctx context.Context, branch string) error {
 	_, err := gitx.Run(ctx, r.Main, "config", "--local", "--unset", "branch."+branch+"."+parkedKey)
-	if err != nil && gitx.ExitCode(err) == 5 {
+	if err != nil && gitx.ExitCode(err) == configKeyNotSet {
 		return nil // was not parked
 	}
 	return err
 }
+
+// configKeyNotSet is git config's exit status for unsetting a key that is not
+// set.
+const configKeyNotSet = 5
 
 // Remove deletes branch from the clone (git branch -D), first freeing its
 // worktree as Detach does when it is checked out. Commits only on the branch
@@ -129,11 +133,11 @@ func (r *Repo) Remove(ctx context.Context, branch string, changes Changes) (Free
 // with its uncommitted changes as changes says. verb names the action in a
 // stash entry's message.
 func (r *Repo) free(ctx context.Context, snap *Snapshot, branch, verb string, changes Changes) (Freed, error) {
-	b, err := localBranch(snap, branch)
+	local, err := localBranch(snap, branch)
 	if err != nil {
 		return Freed{}, err
 	}
-	freed := Freed{Commit: b.Commit}
+	freed := Freed{Commit: local.Commit}
 	slot, held := snap.SlotFor(branch)
 	if !held {
 		return freed, nil
@@ -273,8 +277,8 @@ func (r *Repo) detachTarget(ctx context.Context) string {
 }
 
 func localBranch(snap *Snapshot, name string) (*Branch, error) {
-	if b := snap.Branches[name]; b != nil {
-		return b, nil
+	if branch := snap.Branches[name]; branch != nil {
+		return branch, nil
 	}
 	return nil, fmt.Errorf("%s: no such local branch", name)
 }

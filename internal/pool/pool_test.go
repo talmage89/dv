@@ -618,12 +618,12 @@ func registerRuntimes(t *testing.T, added ...Runtime) {
 	t.Helper()
 	before := Runtimes()
 	t.Cleanup(func() {
-		runtimesMu.Lock()
+		runtimesLock.Lock()
 		runtimes = before
-		runtimesMu.Unlock()
+		runtimesLock.Unlock()
 	})
-	for _, rt := range added {
-		RegisterRuntime(rt)
+	for _, runtime := range added {
+		RegisterRuntime(runtime)
 	}
 }
 
@@ -640,17 +640,17 @@ func TestSessionsMergeEveryRuntimeAndNameIt(t *testing.T) {
 		fakeRuntime{name: "broken", err: errors.New("not answering")},
 	)
 	got := Sessions(context.Background(), []string{f.slot(1), f.slot(2)})
-	runtimesIn := func(worktree string) []string {
+	sessionsIn := func(worktree string) []string {
 		var names []string
-		for _, s := range got[worktree] {
-			names = append(names, s.Runtime+"/"+s.Name)
+		for _, session := range got[worktree] {
+			names = append(names, session.Runtime+"/"+session.Name)
 		}
 		return names
 	}
-	if one := runtimesIn(f.slot(1)); strings.Join(one, " ") != "claude/chat other/helper" {
+	if one := sessionsIn(f.slot(1)); strings.Join(one, " ") != "claude/chat other/helper" {
 		t.Fatalf("dev-1 sessions = %v, want claude/chat other/helper", one)
 	}
-	if two := runtimesIn(f.slot(2)); strings.Join(two, " ") != "other/solo" {
+	if two := sessionsIn(f.slot(2)); strings.Join(two, " ") != "other/solo" {
 		t.Fatalf("dev-2 sessions = %v, want other/solo", two)
 	}
 }
@@ -691,8 +691,8 @@ func TestCacheKeepsStatusesAndSessions(t *testing.T) {
 	}
 	f.repo.SaveCache(saved)
 	loaded := f.repo.LoadCache()
-	if st := loaded.Statuses[f.slot(1)]; !st.CheckedAt.Equal(checked) || st.Files != 3 || st.Untracked != 1 || !st.Dirty {
-		t.Fatalf("status = %+v, want %+v", st, saved.Statuses[f.slot(1)])
+	if status := loaded.Statuses[f.slot(1)]; !status.CheckedAt.Equal(checked) || status.Files != 3 || status.Untracked != 1 || !status.Dirty {
+		t.Fatalf("status = %+v, want %+v", status, saved.Statuses[f.slot(1)])
 	}
 	if got, want := loaded.Sessions[f.slot(1)], saved.Sessions[f.slot(1)]; !slices.Equal(got, want) {
 		t.Fatalf("sessions = %+v, want %+v", got, want)
@@ -709,8 +709,8 @@ func TestCacheFromBeforeRuntimesLeavesItsSessionsOut(t *testing.T) {
 		"sessions": {"`+f.slot(1)+`": [{"name": "chat", "status": "waiting", "waitingFor": "permission"}]}
 	}`)
 	cache := f.repo.LoadCache()
-	if st := cache.Statuses[f.slot(1)]; !st.Dirty || st.Files != 2 || !st.Known() {
-		t.Fatalf("status = %+v, want 2 changes, known", st)
+	if status := cache.Statuses[f.slot(1)]; !status.Dirty || status.Files != 2 || !status.Known() {
+		t.Fatalf("status = %+v, want 2 changes, known", status)
 	}
 	if sessions := cache.Sessions[f.slot(1)]; len(sessions) != 0 {
 		t.Fatalf("sessions = %+v, want none", sessions)
