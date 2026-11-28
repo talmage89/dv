@@ -3,6 +3,8 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +14,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/talmage89/dv/internal/config"
 	"github.com/talmage89/dv/internal/pool"
 	"github.com/talmage89/dv/internal/testrepo"
 	"github.com/talmage89/dv/keymap"
@@ -510,5 +513,193 @@ func TestRemoveSaysRemoving(t *testing.T) {
 	finishAction(t, a, cmd)
 	if a.toast == nil || a.toast.text != "Removed me/a" {
 		t.Fatalf("toast = %+v, want Removed me/a", a.toast)
+	}
+}
+
+var ctrlC = tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
+
+// Asked to quit while an action works, the interface stays open and says
+// what it waits for. ctrl+c then cancels the work, the steps after the one
+// at work do not run, the failure the cancel brings is kept for dv to print
+// once the screen clears, and the interface quits once the work has ended.
+func TestQuittingWaitsForActionsAndCtrlCCancelsThem(t *testing.T) {
+	testrepo.New(t, 1)
+	a := newTestApp(t)
+	var ran []string
+	cmd := a.runOp(action{label: "tidying me/x", steps: []step{
+		{row: "me/x", independent: true, work: func(ctx context.Context) opResult {
+			<-ctx.Done()
+			return opResult{err: fmt.Errorf("tidy me/x: %w", ctx.Err())}
+		}},
+		tidy("me/y", true, &ran, nil),
+	}})
+
+	held := a.holdQuit(a, tea.QuitMsg{})
+	if _, ok := held.(quitHeldMsg); !ok {
+		t.Fatalf("quitting while an action works passed as %T", held)
+	}
+	a.Update(held)
+	if out := assertFrame(t, a); !strings.Contains(out, "Quitting after tidying me/x · ctrl+c cancels it") {
+		t.Fatalf("the screen does not say what quitting waits for:\n%s", out)
+	}
+	if press(a, keys.Key(keymap.HomeRemove)); a.modal != nil {
+		t.Fatal("a key other than ctrl+c acted while dv waited to quit")
+	}
+
+	a.Update(ctrlC)
+	if out := assertFrame(t, a); !strings.Contains(out, "Cancelled tidying me/x; quitting once git stops") {
+		t.Fatalf("the screen does not say the work is being cancelled:\n%s", out)
+	}
+	_, after := a.Update(mustFind[stepDoneMsg](t, cmd))
+	if _, ok := find[tea.QuitMsg](after); !ok {
+		t.Fatal("the interface did not quit once the cancelled work ended")
+	}
+	a.running.Wait()
+	if len(ran) != 0 {
+		t.Fatalf("ran %v after the work was cancelled", ran)
+	}
+	if passed := a.holdQuit(a, tea.QuitMsg{}); passed != (tea.QuitMsg{}) {
+		t.Fatalf("quitting with no work left was held as %T", passed)
+	}
+	if note := a.exitNoteLines(); note != "tidy me/x: context canceled" {
+		t.Fatalf("exit note = %q, want the cancelled work's failure", note)
+	}
+}
+
+// slowOrigin points r's origin at an ssh host that takes seconds to answer,
+// then fails, and keeps dv from fetching in the background on its own.
+func slowOrigin(t *testing.T, r *testrepo.Repo, seconds int) {
+	t.Helper()
+	fakeSSH := filepath.Join(r.Dir, "slow-ssh")
+	script := fmt.Sprintf("#!/bin/sh\nsleep %d\necho 'ssh: connect to host example.invalid: Operation timed out' >&2\nexit 255\n", seconds)
+	if err := os.WriteFile(fakeSSH, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_SSH_COMMAND", fakeSSH)
+	r.Git(r.Main, "remote", "set-url", "origin", "ssh://example.invalid/app.git")
+	common := r.Git(r.Main, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	r.Write(common, "FETCH_HEAD", "")
+}
+
+// runOutcome is what Run returned, and when.
+type runOutcome struct {
+	res Result
+	err error
+	at  time.Time
+}
+
+// startRun runs the interface on keys written to the returned function, one
+// write at a time, as a terminal would deliver them.
+func startRun(t *testing.T, ctx context.Context, programOptions ...tea.ProgramOption) (typeKeys func(string), ended <-chan runOutcome) {
+	t.Helper()
+	cfg, err := config.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, err := pool.Open(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input, keyboard := io.Pipe()
+	t.Cleanup(func() { _ = keyboard.Close() })
+	outcome := make(chan runOutcome, 1)
+	go func() {
+		options := append([]tea.ProgramOption{tea.WithInput(input), tea.WithOutput(io.Discard), tea.WithWindowSize(100, 30)}, programOptions...)
+		res, err := Run(ctx, cfg, repo, Options{Version: "test", CanCD: true}, options...)
+		outcome <- runOutcome{res, err, time.Now()}
+	}()
+	typeKeys = func(text string) {
+		time.Sleep(300 * time.Millisecond)
+		_, _ = keyboard.Write([]byte(text))
+	}
+	return typeKeys, outcome
+}
+
+// Creating a branch fetches the base first, here over an ssh connection
+// that hangs. Quitting waits; a second ctrl+c cancels the fetch, dv quits
+// soon after, and the failed fetch is in what dv prints on the way out.
+func TestCancellingAFetchWhileQuittingReportsIt(t *testing.T) {
+	r := testrepo.New(t, 1)
+	slowOrigin(t, r, 30)
+	typeKeys, ended := startRun(t, context.Background())
+	typeKeys(keys.Key(keymap.HomeNew))
+	typeKeys("me/new")
+	typeKeys("\r")
+	typeKeys("\x03")
+
+	select {
+	case got := <-ended:
+		t.Fatalf("Run returned while the fetch still ran: %+v, %v", got.res, got.err)
+	case <-time.After(time.Second):
+	}
+	typeKeys("\x03")
+	cancelledAt := time.Now()
+	select {
+	case got := <-ended:
+		if waited := got.at.Sub(cancelledAt); waited > 8*time.Second {
+			t.Fatalf("Run returned %.1fs after the fetch was cancelled", waited.Seconds())
+		}
+		if got.err != nil || !strings.Contains(got.res.Note, "fetch origin/main") {
+			t.Fatalf("result %+v, err %v; want the cancelled fetch in the note", got.res, got.err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("Run never returned after the fetch was cancelled")
+	}
+}
+
+// The interface ends without waiting, as when a signal cancels dv's
+// context, while a fetch hangs. The failure the fetch reports afterwards
+// reaches no screen, so Run must return it.
+func TestAFailureAfterTheInterfaceEndsIsReturned(t *testing.T) {
+	r := testrepo.New(t, 1)
+	slowOrigin(t, r, 30)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	typeKeys, ended := startRun(t, ctx)
+	typeKeys(keys.Key(keymap.HomeNew))
+	typeKeys("me/new")
+	typeKeys("\r")
+	time.Sleep(500 * time.Millisecond)
+	cancel()
+
+	select {
+	case got := <-ended:
+		if got.err == nil || !strings.Contains(got.err.Error(), "fetch origin/main") {
+			t.Fatalf("err = %v; want it to carry the failed fetch", got.err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("Run never returned")
+	}
+}
+
+// The interface is interrupted, as by a SIGINT when its input is no
+// terminal, while a fetch hangs. It ends at once, so dv must cancel the
+// fetch rather than wait on a cleared screen, and return its failure.
+func TestAnInterruptedInterfaceCancelsItsActions(t *testing.T) {
+	r := testrepo.New(t, 1)
+	slowOrigin(t, r, 30)
+	interruptOnCtrlC := tea.WithFilter(func(_ tea.Model, msg tea.Msg) tea.Msg {
+		if key, ok := msg.(tea.KeyPressMsg); ok && key.String() == "ctrl+c" {
+			return tea.InterruptMsg{}
+		}
+		return msg
+	})
+	typeKeys, ended := startRun(t, context.Background(), interruptOnCtrlC)
+	typeKeys(keys.Key(keymap.HomeNew))
+	typeKeys("me/new")
+	typeKeys("\r")
+	typeKeys("\x03")
+	interruptedAt := time.Now()
+
+	select {
+	case got := <-ended:
+		if waited := got.at.Sub(interruptedAt); waited > 8*time.Second {
+			t.Fatalf("Run returned %.1fs after the interrupt", waited.Seconds())
+		}
+		if !errors.Is(got.err, tea.ErrInterrupted) || !strings.Contains(got.err.Error(), "fetch origin/main") {
+			t.Fatalf("err = %v; want the interrupt and the cancelled fetch", got.err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("Run never returned after the interrupt")
 	}
 }

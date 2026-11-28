@@ -3,6 +3,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -35,7 +36,7 @@ type Options struct {
 type Result struct {
 	Exit Exit   // how the interface ended
 	CD   string // with ExitCD, the directory the shell should change into
-	Note string // what happened, for a line on stderr after the screen clears
+	Note string // what happened, and failures no screen showed, for stderr after the screen clears
 }
 
 // Exit is how the interface ended, which tells the command line what to do
@@ -52,22 +53,31 @@ const (
 	ExitPicker
 )
 
-// Run starts the TUI and blocks until it exits.
+// Run starts the TUI and blocks until it exits. Asked to quit while actions
+// work, the interface stays open until they end (see holdQuit). Failures the
+// user could not read on the screen, because they came while it waited to
+// quit or after it closed, are in Result.Note, or in the error when the
+// interface itself failed.
 func Run(ctx context.Context, cfg *config.Config, repo *pool.Repo, opts Options, progOpts ...tea.ProgramOption) (Result, error) {
 	app, err := newApp(ctx, cfg, repo, opts)
 	if err != nil {
 		return Result{}, err
 	}
 	defer app.cancel()
-	p := tea.NewProgram(app, append([]tea.ProgramOption{tea.WithContext(ctx)}, progOpts...)...)
+	p := tea.NewProgram(app, append([]tea.ProgramOption{tea.WithContext(ctx), tea.WithFilter(app.holdQuit)}, progOpts...)...)
 	_, err = p.Run()
-	// An action's git work must finish rather than die with the process.
-	app.running.Wait()
 	if err != nil {
-		return Result{}, err
+		// The interface ended without waiting for its actions, as on a signal.
+		app.cancelActions()
+	}
+	// An action's git work must end rather than die with the process.
+	app.running.Wait()
+	app.noteLateFailures()
+	if err != nil {
+		return Result{}, errors.Join(append([]error{err}, app.unseenFailures...)...)
 	}
 	app.repo.SaveCache(pool.Cache{Statuses: app.observed.statuses, Sessions: app.sessions})
-	return Result{Exit: app.exit, CD: app.cdTarget, Note: app.exitNote}, nil
+	return Result{Exit: app.exit, CD: app.cdTarget, Note: app.exitNoteLines()}, nil
 }
 
 // App is the root model. Screens hold a pointer to it and read shared state
@@ -115,9 +125,16 @@ type App struct {
 	lastStatusPass time.Time
 	syncing        bool
 
-	exit      Exit
-	cdTarget  string
-	exitNote  string
+	exit     Exit
+	cdTarget string
+	exitNote string
+	// quitting is set once a request to quit is held for actions still
+	// working, and cancelling once ctrl+c has cancelled them.
+	quitting, cancelling bool
+	// unseenFailures came while the interface waited to quit or after it
+	// closed, so dv prints them when it exits.
+	unseenFailures []error
+
 	spinning  bool
 	animating bool // the gradient animation loop is scheduled
 	blurred   bool // the terminal reported losing focus
@@ -336,7 +353,17 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case stepDoneMsg:
 		return a, a.stepDone(msg)
+	case quitHeldMsg:
+		a.quitting, a.modal = true, nil
+		return a, nil
 	case tea.KeyPressMsg:
+		if a.quitting {
+			if msg.String() == "ctrl+c" && !a.cancelling {
+				a.cancelling = true
+				a.cancelActions()
+			}
+			return a, nil
+		}
 		if a.modal != nil {
 			return a, a.modal.update(a, msg)
 		}
@@ -405,7 +432,12 @@ func (a *App) frame() string {
 }
 
 func (a *App) hints() []hint {
-	if a.modal != nil {
+	switch {
+	case a.cancelling:
+		return nil
+	case a.quitting:
+		return []hint{{"ctrl+c", "cancel"}}
+	case a.modal != nil:
 		return a.modal.hints()
 	}
 	return a.top().hints(a)
@@ -447,13 +479,19 @@ func (a *App) renderHeader(w int) []string {
 // otherwise the screen's own status, with background activity on the right.
 func (a *App) renderStatus(w int) string {
 	left := ""
-	if a.toast != nil {
+	provider, hasStatus := a.top().(statusProvider)
+	switch {
+	case a.quitting:
+		left = a.quittingStatus()
+	case a.toast != nil:
 		left = a.toast.render()
-	} else if s, ok := a.top().(statusProvider); ok {
-		left = s.status(a)
+	case hasStatus:
+		left = provider.status(a)
 	}
 	var right []string
 	switch {
+	case a.quitting && a.working() > 0:
+		right = append(right, a.spinner.View()) // the left side names the work
 	case a.working() == 1:
 		right = append(right, a.spinner.View()+" "+a.workingLabel())
 	case a.working() > 1:
@@ -471,6 +509,18 @@ func (a *App) renderStatus(w int) string {
 		right = append(right, stWarn.Render("fetch failed")+stMuted.Render(", "+keys.Key(keymap.HomeLog)+" shows"))
 	}
 	return spread("  "+left, strings.Join(right, "  ")+"  ", w)
+}
+
+// quittingStatus says what quitting waits for, and how to stop waiting.
+func (a *App) quittingStatus() string {
+	work, them := a.workingLabel(), "it"
+	if count := a.working(); count > 1 {
+		work, them = plural(count, "action", "actions"), "them"
+	}
+	if a.cancelling {
+		return "Cancelled " + work + "; quitting once git stops…"
+	}
+	return "Quitting after " + work + stMuted.Render(" · ctrl+c cancels "+them)
 }
 
 // notify shows a transient message in the status line and records it.
@@ -494,6 +544,33 @@ func (a *App) open(path string) tea.Cmd {
 func (a *App) openPicker() tea.Cmd {
 	a.exit = ExitPicker
 	return tea.Quit
+}
+
+// quitHeldMsg is a request to quit that holdQuit held back.
+type quitHeldMsg struct{}
+
+// holdQuit is the program's message filter. A request to quit while actions
+// work is held, from a key, a screen or a step opening a worktree alike, so
+// the screen keeps saying what dv waits for instead of going blank; the
+// interface quits once the work ends, and ctrl+c cancels it meanwhile.
+func (a *App) holdQuit(_ tea.Model, msg tea.Msg) tea.Msg {
+	if _, quit := msg.(tea.QuitMsg); quit && a.working() > 0 {
+		return quitHeldMsg{}
+	}
+	return msg
+}
+
+// exitNoteLines is what dv prints on stderr once the screen clears: what the
+// interface had to say on the way out, then the failures nobody saw.
+func (a *App) exitNoteLines() string {
+	var lines []string
+	if a.exitNote != "" {
+		lines = append(lines, a.exitNote)
+	}
+	for _, failure := range a.unseenFailures {
+		lines = append(lines, failure.Error())
+	}
+	return strings.Join(lines, "\n")
 }
 
 // --- background work ---------------------------------------------------------
@@ -742,6 +819,32 @@ type runningAction struct {
 	done    func(a *App, results []opResult) tea.Cmd
 	results []opResult // of the steps that ran, in order
 	ended   bool       // every step ran, or one that the rest depend on failed
+	// cancel ends the context every git call of the action's work runs
+	// under, interrupting the step at work; the steps after it do not run.
+	cancel context.CancelFunc
+	// reported is every result the work has reported, including those that
+	// came after the interface closed, which results never sees.
+	reported *workReports
+}
+
+// workReports is the results an action's work has reported, in order, kept
+// by the work itself so Run can read them once the interface has closed.
+type workReports struct {
+	mutex   sync.Mutex
+	results []opResult
+}
+
+func (reports *workReports) add(res opResult) {
+	reports.mutex.Lock()
+	defer reports.mutex.Unlock()
+	reports.results = append(reports.results, res)
+}
+
+// since returns the results reported after the first count.
+func (reports *workReports) since(count int) []opResult {
+	reports.mutex.Lock()
+	defer reports.mutex.Unlock()
+	return slices.Clone(reports.results[count:])
 }
 
 // runningStep follows one step. Its prediction stays until a read requested
@@ -764,11 +867,11 @@ type stepDoneMsg struct {
 }
 
 // runOp starts the requested action. Its predictions show at once, and its
-// work starts in the background straight away, so it finishes even if dv
-// quits first: Run waits for every step. An action with a step on a row that
-// another action has yet to finish with is refused, and so is one without
-// steps; runOp returns nil for either. The pool takes turns where actions
-// share state.
+// work starts in the background straight away, under a context of its own
+// that ctrl+c cancels while dv waits to quit; quitting otherwise waits for
+// every step. An action with a step on a row that another action has yet to
+// finish with is refused, and so is one without steps; runOp returns nil for
+// either. The pool takes turns where actions share state.
 func (a *App) runOp(requested action) tea.Cmd {
 	if len(requested.steps) == 0 {
 		return nil
@@ -784,7 +887,8 @@ func (a *App) runOp(requested action) tea.Cmd {
 	}
 
 	a.actionsStarted++
-	started := &runningAction{id: a.actionsStarted, label: requested.label, done: requested.done}
+	ctx, cancel := context.WithCancel(a.ctx)
+	started := &runningAction{id: a.actionsStarted, label: requested.label, done: requested.done, cancel: cancel, reported: &workReports{}}
 	for _, planned := range requested.steps {
 		planned.statuses = maps.Clone(planned.statuses)
 		started.steps = append(started.steps, runningStep{step: planned})
@@ -793,15 +897,18 @@ func (a *App) runOp(requested action) tea.Cmd {
 	a.reshow()
 
 	finished := make(chan stepDoneMsg, len(requested.steps))
-	ctx, id, running := a.ctx, started.id, &a.running
+	id, reported, running := started.id, started.reported, &a.running
 	running.Add(1)
 	go func() {
 		defer running.Done()
+		defer cancel()
 		for i, planned := range requested.steps {
 			res := planned.work(ctx)
+			reported.add(res)
 			finalStep := i == len(requested.steps)-1
 			endsAction := res.err != nil && !planned.independent
-			last := finalStep || endsAction
+			cancelled := ctx.Err() != nil
+			last := finalStep || endsAction || cancelled
 			finished <- stepDoneMsg{actionID: id, stepIndex: i, res: res, last: last}
 			if last {
 				return
@@ -839,6 +946,9 @@ func (a *App) stepDone(msg stepDoneMsg) tea.Cmd {
 	if res.err != nil {
 		ran.edits, ran.statuses = nil, nil
 		a.notify(levelError, res.err.Error())
+		if a.quitting {
+			a.unseenFailures = append(a.unseenFailures, res.err)
+		}
 	} else {
 		ran.snapshotAfter = a.snapshotReads
 		if res.toast != "" {
@@ -860,11 +970,37 @@ func (a *App) stepDone(msg stepDoneMsg) tea.Cmd {
 	if msg.last && running.done != nil {
 		cmds = append(cmds, running.done(a, running.results))
 	}
-	if res.err == nil && res.cd != "" {
+	// Once dv is quitting, how it quits is already decided.
+	if res.err == nil && res.cd != "" && !a.quitting {
 		a.exitNote = res.toast
 		cmds = append(cmds, a.open(res.cd))
 	}
+	if a.quitting && a.working() == 0 {
+		cmds = append(cmds, tea.Quit)
+	}
 	return tea.Batch(append(cmds, msg.next)...)
+}
+
+// cancelActions cancels the work of every action still working.
+func (a *App) cancelActions() {
+	for _, running := range a.actions {
+		if !running.ended {
+			running.cancel()
+		}
+	}
+}
+
+// noteLateFailures adds the failures that actions' work reported after the
+// interface closed, which no screen showed, to those dv prints on exit. It
+// runs once the work has ended.
+func (a *App) noteLateFailures() {
+	for _, running := range a.actions {
+		for _, res := range running.reported.since(len(running.results)) {
+			if res.err != nil {
+				a.unseenFailures = append(a.unseenFailures, res.err)
+			}
+		}
+	}
 }
 
 // end marks the action's work ended, taking back the predictions of steps
