@@ -149,6 +149,9 @@ type App struct {
 	spinning  bool
 	animating bool // the gradient animation loop is scheduled
 	blurred   bool // the terminal reported losing focus
+	// darkBackground is whether the terminal's background is dark, as it
+	// reports when asked; dark until it answers.
+	darkBackground bool
 }
 
 func newApp(ctx context.Context, cfg *config.Config, repo *pool.Repo, opts Options) (*App, error) {
@@ -170,6 +173,8 @@ func newApp(ctx context.Context, cfg *config.Config, repo *pool.Repo, opts Optio
 		sessions: cache.Sessions,
 		agents:   agentRuntimeInstalled(),
 		spinner:  spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(plain)),
+
+		darkBackground: true,
 	}
 	a.observed.snap, a.observed.statuses, a.observed.passes = snap, cache.Statuses, map[string]int{}
 	a.reshow()
@@ -221,6 +226,7 @@ func (a *App) Init() tea.Cmd {
 		a.syncCmd(pool.SyncAuto),
 		tick(1),
 		a.startAnimation(),
+		tea.RequestBackgroundColor,
 	)
 }
 
@@ -235,7 +241,7 @@ func animate() tea.Cmd {
 }
 
 func (a *App) startAnimation() tea.Cmd {
-	setPalette(a.cfg.String(config.KeyPalette))
+	setPalette(a.cfg.String(config.KeyPalette), a.darkBackground)
 	if gradientStill || a.animating {
 		return nil
 	}
@@ -309,6 +315,9 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		gradientShift = math.Mod(gradientShift+gradientSpeed*animFrame.Seconds(), gradientPeriod*1000)
 		return a, animate()
+	case tea.BackgroundColorMsg:
+		a.darkBackground = msg.IsDark()
+		setPalette(a.cfg.String(config.KeyPalette), a.darkBackground)
 	case tea.BlurMsg:
 		a.blurred = true // the animation loop stops at its next frame
 	case tea.FocusMsg:

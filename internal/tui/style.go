@@ -32,28 +32,57 @@ var (
 
 // The selected entry is the one flourish in an otherwise monochrome
 // interface: a gradient that drifts right on a loop. The colors form a
-// periodic wave over a narrow band of hues, so the loop has no seam. Hues come
-// from OKLCH at constant lightness and chroma, which keeps every step equally
-// bright; lightness and chroma stay low so the selection reads as a tint
-// rather than neon.
+// periodic wave, so the loop has no seam. Most palettes are a wave over a
+// narrow band of hues, from OKLCH at constant lightness and chroma, which
+// keeps every step equally bright; lightness and chroma stay low so the
+// selection reads as a tint rather than neon. Silver is a wave of lightness
+// in near-gray instead, with a narrow sheen. Every palette takes its
+// lightness from the terminal's background, so it reads on light terminals
+// as well as dark ones.
 const (
 	gradientPeriod = 28.0 // cells per full wave
 	gradientSpeed  = 10.0 // cells per second the wave travels right
 	gradientSteps  = 96   // precomputed colors per wave
+
+	// lightOnLight is every hue palette's lightness on a light background.
+	lightOnLight = 0.52
 )
 
-// palette is one band of hues for the selection gradient.
+// palette is one wave of colors for the selection gradient.
 type palette struct {
-	hue, swing        float64 // hue varies ±swing degrees around hue
-	lightness, chroma float64
-	still             bool // no color and no motion
+	hue, swing float64 // hue varies ±swing degrees around hue
+	lightness  float64 // on a dark background
+	chroma     float64
+	sheen      bool // a wave of lightness in near-gray rather than of hues
+	still      bool // no color and no motion
 }
 
 var palettes = map[string]palette{
 	"tide":   {hue: 215, swing: 32, lightness: 0.74, chroma: 0.085}, // teal to blue
 	"ember":  {hue: 50, swing: 28, lightness: 0.74, chroma: 0.095},  // coral to amber
 	"orchid": {hue: 302, swing: 52, lightness: 0.70, chroma: 0.10},  // rose to violet
+	"silver": {hue: 250, chroma: 0.006, sheen: true},                // gray to white, or to black on light
 	"mono":   {still: true},
+}
+
+// color is the palette's color at u, a fraction of the way along its wave.
+func (p palette) color(u float64, darkBackground bool) colorful.Color {
+	wave := math.Cos(2 * math.Pi * u)
+	if p.sheen {
+		crest := (1 + wave) / 2
+		peak := crest * crest * crest
+		lightness := 0.64 + 0.34*peak
+		if !darkBackground {
+			lightness = 0.56 - 0.42*peak
+		}
+		return colorful.OkLch(lightness, p.chroma, p.hue).Clamped()
+	}
+	lightness := p.lightness
+	if !darkBackground {
+		lightness = lightOnLight
+	}
+	hue := p.hue + p.swing*wave
+	return colorful.OkLch(lightness, p.chroma, math.Mod(hue+360, 360)).Clamped()
 }
 
 var (
@@ -65,10 +94,11 @@ var (
 	gradientShift float64
 )
 
-func init() { setPalette("tide") }
+func init() { setPalette("tide", true) }
 
-// setPalette switches the selection gradient, falling back to tide.
-func setPalette(name string) {
+// setPalette switches the selection gradient, falling back to tide, with the
+// lightness that suits the terminal's background.
+func setPalette(name string, darkBackground bool) {
 	p, ok := palettes[name]
 	if !ok {
 		p = palettes["tide"]
@@ -81,9 +111,7 @@ func setPalette(name string) {
 			continue
 		}
 		u := float64(i) / gradientSteps
-		h := p.hue + p.swing*math.Cos(2*math.Pi*u)
-		c := colorful.OkLch(p.lightness, p.chroma, math.Mod(h+360, 360)).Clamped()
-		gradientStyles[i] = lipgloss.NewStyle().Bold(true).Foreground(c)
+		gradientStyles[i] = lipgloss.NewStyle().Bold(true).Foreground(p.color(u, darkBackground))
 	}
 }
 
