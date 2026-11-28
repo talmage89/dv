@@ -316,15 +316,22 @@ func TestValidRefName(t *testing.T) {
 }
 
 func TestHistoryRoundTrip(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	saveHistory(nil, "git status")
-	saveHistory(loadHistory(), "npm test")
-	saveHistory(loadHistory(), "git status")
-	got := loadHistory()
+	r := testrepo.New(t, 1)
+	path := r.Context.ExecHistoryPath()
+	saveHistory(path, nil, "git status")
+	saveHistory(path, loadHistory(path), "npm test")
+	saveHistory(path, loadHistory(path), "git status")
+	got := loadHistory(path)
 	if len(got) != 2 || got[0] != "npm test" || got[1] != "git status" {
 		t.Fatalf("history = %q", got)
 	}
-	if _, err := os.Stat(filepath.Join(os.Getenv("XDG_STATE_HOME"), "dv", "run_history")); err != nil {
-		t.Fatal(err)
+	if want := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "dv", "contexts", "app", "exec-history"); path != want {
+		t.Fatalf("history lives at %s, want %s", path, want)
+	}
+
+	// Each context keeps its own.
+	other := testrepo.Build(t, filepath.Join(r.Dir, "other"), testrepo.Beside, 0)
+	if history := loadHistory(other.Register("other").ExecHistoryPath()); len(history) != 0 {
+		t.Fatalf("another context's history = %q", history)
 	}
 }

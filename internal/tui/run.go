@@ -5,7 +5,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -80,7 +79,7 @@ type runScreen struct {
 	zoom    bool
 }
 
-func newRun() *runScreen {
+func newRun(a *App) *runScreen {
 	in := textinput.New()
 	in.Prompt = ""
 	in.Placeholder = "command to run in each worktree, e.g. git status -sb"
@@ -89,7 +88,7 @@ func newRun() *runScreen {
 	st.Focused.Text = stBold
 	in.SetStyles(st)
 	in.Focus()
-	h := loadHistory()
+	h := loadHistory(a.repo.Context.ExecHistoryPath())
 	return &runScreen{composing: true, input: in, history: h, histIdx: len(h)}
 }
 
@@ -149,8 +148,9 @@ func (s *runScreen) start(a *App, command string, only []int) tea.Cmd {
 		return nil
 	}
 	s.command = command
-	saveHistory(s.history, command)
-	s.history = loadHistory()
+	historyPath := a.repo.Context.ExecHistoryPath()
+	saveHistory(historyPath, s.history, command)
+	s.history = loadHistory(historyPath)
 	s.histIdx = len(s.history)
 	if only == nil {
 		s.jobs = nil
@@ -772,24 +772,9 @@ func joinHorizontal(left, right string) string {
 
 const maxHistory = 100
 
-func historyPath() string {
-	dir := os.Getenv("XDG_STATE_HOME")
-	if dir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return ""
-		}
-		dir = filepath.Join(home, ".local", "state")
-	}
-	return filepath.Join(dir, "dv", "run_history")
-}
-
-func loadHistory() []string {
-	p := historyPath()
-	if p == "" {
-		return nil
-	}
-	data, err := os.ReadFile(p)
+// loadHistory reads the commands run in a context, oldest first.
+func loadHistory(path string) []string {
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil
 	}
@@ -802,12 +787,10 @@ func loadHistory() []string {
 	return out
 }
 
-// saveHistory appends command, moving an earlier copy to the end.
-func saveHistory(hist []string, command string) {
-	p := historyPath()
-	if p == "" {
-		return
-	}
+// saveHistory appends command, moving an earlier copy to the end. It writes
+// into the context's existing directory and never creates it, so a context
+// forgotten while the screen was open stays forgotten.
+func saveHistory(path string, hist []string, command string) {
 	var out []string
 	for _, h := range hist {
 		if h != command {
@@ -818,10 +801,7 @@ func saveHistory(hist []string, command string) {
 	if len(out) > maxHistory {
 		out = out[len(out)-maxHistory:]
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return
-	}
-	_ = os.WriteFile(p, []byte(strings.Join(out, "\n")+"\n"), 0o644)
+	_ = os.WriteFile(path, []byte(strings.Join(out, "\n")+"\n"), 0o644)
 }
 
 func (s *runScreen) title() string { return "run" }
