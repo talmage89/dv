@@ -94,9 +94,5 @@ func rewriteRecent(change func(map[string]time.Time)) error {
 	if err != nil {
 		return err
 	}
-	staged := path + ".new"
-	if err := os.WriteFile(staged, []byte(lines.String()), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(staged, path)
+	return replaceFile(path, []byte(lines.String()))
 }

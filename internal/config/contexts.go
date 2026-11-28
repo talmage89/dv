@@ -80,12 +80,7 @@ func (c Context) EnvSuffix() (text string, changed time.Time, err error) {
 // directory and never creates it, so a context forgotten meanwhile stays
 // forgotten.
 func (c Context) SetEnvSuffix(text string) error {
-	path := c.EnvSuffixPath()
-	staged := path + ".new"
-	if err := os.WriteFile(staged, []byte(text), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(staged, path)
+	return replaceFile(c.EnvSuffixPath(), []byte(text))
 }
 
 // ActionLogPath is the context's action log, one JSON line per action.

@@ -119,6 +119,21 @@ func removeKey(ctx context.Context, path string, key Key) error {
 	return nil
 }
 
+// stagedSuffix marks a settings file being written under a temporary name
+// before it moves into place.
+const stagedSuffix = ".new"
+
+// replaceFile writes data to path under a temporary name and renames it into
+// place, so a reader sees the old file or the new one, never half of either.
+// It never creates path's directory.
+func replaceFile(path string, data []byte) error {
+	staged := path + stagedSuffix
+	if err := os.WriteFile(staged, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(staged, path)
+}
+
 // lockSettings takes dv's lock on the settings directory and returns its
 // release. Registering, forgetting and recording when a context was opened
 // hold it, so two dv processes never interleave those changes. The operating

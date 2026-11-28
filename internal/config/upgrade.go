@@ -447,7 +447,7 @@ func asContext(ctx context.Context, upgraded Context) (RepositoryAsContext, erro
 // shared file that appears meanwhile is kept as it is and nothing is
 // reported written.
 func (o olderSettings) writeShared(ctx context.Context, shared File) ([]Key, error) {
-	staged := shared.Path + ".new"
+	staged := shared.Path + stagedSuffix
 	if err := os.WriteFile(staged, nil, 0o644); err != nil {
 		return nil, err
 	}
