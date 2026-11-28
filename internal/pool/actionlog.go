@@ -12,13 +12,15 @@ import (
 )
 
 // Action is one entry of a context's action log: what dv did, to which
-// branch, and the commit the branch pointed at, so the action can be undone
-// even after the branch's name is gone. The JSON keys are the log's file
-// format, declared here so renaming a field never breaks a log already
-// written.
+// branch or worktree, and the commit the branch pointed at, so the action can
+// be undone even after the branch's name is gone. Sweep and scale change
+// several branches or worktrees at once, and each change is an entry of its
+// own whose By names them. The JSON keys are the log's file format, declared
+// here so renaming a field never breaks a log already written.
 type Action struct {
 	Time     time.Time  `json:"time"`
 	Kind     ActionKind `json:"action"`
+	By       ActionKind `json:"by,omitempty"` // ActionSweep or ActionScale, for one of their changes
 	Branch   string     `json:"branch,omitempty"`
 	Commit   string     `json:"commit,omitempty"`   // full hash the branch pointed at
 	Worktree string     `json:"worktree,omitempty"` // path of the worktree it acted in
@@ -36,6 +38,14 @@ const (
 	ActionUnpark   ActionKind = "unpark"
 	ActionDetach   ActionKind = "detach"
 	ActionRemove   ActionKind = "remove"
+	// ActionAddWorktree and ActionRemoveWorktree are a worktree added to the
+	// pool and a free one removed from it. They name no branch.
+	ActionAddWorktree    ActionKind = "add-worktree"
+	ActionRemoveWorktree ActionKind = "remove-worktree"
+	// ActionSweep and ActionScale appear only in By: sweep records each branch
+	// it detaches or removes, and scale each worktree it adds or removes.
+	ActionSweep ActionKind = "sweep"
+	ActionScale ActionKind = "scale"
 )
 
 // RecordAction appends action to the context's action log as one JSON line.

@@ -635,7 +635,8 @@ func TestActionLogReadsNewestFirst(t *testing.T) {
 	recorded := []Action{
 		{Time: at, Kind: ActionCheckout, Branch: "me/one", Commit: "2c7e9b0b3f9a1c0e27d4f6a8c1b3e5d7f9a0c2e4", Worktree: f.slot(1)},
 		{Time: at.Add(time.Minute), Kind: ActionDetach, Branch: "me/one", Commit: "2c7e9b0b3f9a1c0e27d4f6a8c1b3e5d7f9a0c2e4", Worktree: f.slot(1), Stash: "d81b3f0d81b3f0d81b3f0d81b3f0d81b3f0d81b3"},
-		{Time: at.Add(2 * time.Minute), Kind: ActionRemove, Branch: "me/one", Commit: "2c7e9b0b3f9a1c0e27d4f6a8c1b3e5d7f9a0c2e4"},
+		{Time: at.Add(2 * time.Minute), Kind: ActionRemove, By: ActionSweep, Branch: "me/one", Commit: "2c7e9b0b3f9a1c0e27d4f6a8c1b3e5d7f9a0c2e4"},
+		{Time: at.Add(3 * time.Minute), Kind: ActionAddWorktree, By: ActionScale, Worktree: f.slot(2)},
 	}
 	for _, action := range recorded {
 		if err := f.repo.RecordAction(action); err != nil {
@@ -654,10 +655,13 @@ func TestActionLogReadsNewestFirst(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(actions) != 3 || actions[0].Kind != ActionRemove || actions[2].Kind != ActionCheckout {
+	if len(actions) != 4 || actions[0].Kind != ActionAddWorktree || actions[3].Kind != ActionCheckout {
 		t.Fatalf("actions = %+v", actions)
 	}
-	detach := actions[1]
+	if swept := actions[1]; swept.Kind != ActionRemove || swept.By != ActionSweep {
+		t.Fatalf("the swept branch read back as %+v", swept)
+	}
+	detach := actions[2]
 	if !detach.Time.Equal(recorded[1].Time) {
 		t.Fatalf("detach time read back as %v", detach.Time)
 	}
@@ -667,10 +671,15 @@ func TestActionLogReadsNewestFirst(t *testing.T) {
 	}
 
 	data, _ := os.ReadFile(f.context.ActionLogPath())
-	first, _, _ := strings.Cut(string(data), "\n")
-	want := `{"time":"2026-11-25T09:58:00Z","action":"checkout","branch":"me/one","commit":"2c7e9b0b3f9a1c0e27d4f6a8c1b3e5d7f9a0c2e4","worktree":"` + f.slot(1) + `"}`
-	if first != want {
-		t.Fatalf("stored line\n%s\nwant\n%s", first, want)
+	lines := strings.Split(string(data), "\n")
+	for i, want := range map[int]string{
+		0: `{"time":"2026-11-25T09:58:00Z","action":"checkout","branch":"me/one","commit":"2c7e9b0b3f9a1c0e27d4f6a8c1b3e5d7f9a0c2e4","worktree":"` + f.slot(1) + `"}`,
+		2: `{"time":"2026-11-25T10:00:00Z","action":"remove","by":"sweep","branch":"me/one","commit":"2c7e9b0b3f9a1c0e27d4f6a8c1b3e5d7f9a0c2e4"}`,
+		3: `{"time":"2026-11-25T10:01:00Z","action":"add-worktree","by":"scale","worktree":"` + f.slot(2) + `"}`,
+	} {
+		if lines[i] != want {
+			t.Fatalf("stored line %d\n%s\nwant\n%s", i, lines[i], want)
+		}
 	}
 }
 
