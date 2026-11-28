@@ -148,12 +148,8 @@ func fail(err error) int {
 // withRepo runs fn on the repository of the context dv is in, and refuses
 // outside a context.
 func (s *session) withRepo(fn func(*pool.Repo) int) int {
-	notice, err := s.upgrade()
-	if err != nil {
-		return fail(err)
-	}
+	notice, location, basis, err := s.locate()
 	printNotice(notice)
-	location, basis, err := config.Resolve(s.ctx, "")
 	if err != nil {
 		return fail(err)
 	}
@@ -242,17 +238,13 @@ func (s *session) runTUI() int {
 		opts = append(opts, tea.WithInput(tty), tea.WithOutput(tty))
 		out = tty
 	}
-	notice, err := s.upgrade()
-	if err != nil {
-		return fail(err)
-	}
+	notice, location, _, err := s.locate()
 	// The interface shows the notice once home opens. When it fails before
 	// that, or may have, the terminal shows the notice with the error.
 	failWithNotice := func(err error) int {
 		printNotice(notice)
 		return fail(err)
 	}
-	location, _, err := config.Resolve(s.ctx, "")
 	if err != nil {
 		return failWithNotice(err)
 	}
@@ -679,12 +671,8 @@ func (s *session) scale(r *pool.Repo, args []string) int {
 // setting; outside one, only the settings for all contexts. A write goes to
 // the file the setting's scope names.
 func (s *session) config(args []string) int {
-	notice, err := s.upgrade()
-	if err != nil {
-		return fail(err)
-	}
+	notice, location, _, err := s.locate()
 	printNotice(notice)
-	location, _, err := config.Resolve(s.ctx, "")
 	if err != nil {
 		return fail(err)
 	}

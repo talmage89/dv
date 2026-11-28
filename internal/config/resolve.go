@@ -52,25 +52,39 @@ const (
 // selector or $DEV_REPO that names nothing is an error; a working directory
 // that cannot be read counts as Elsewhere.
 func Resolve(ctx context.Context, selector string) (Location, Basis, error) {
-	if selector != "" {
-		location, err := Select(ctx, selector)
-		return location, FromSelector, err
-	}
-	if selector := os.Getenv(SelectorEnvVar); selector != "" {
+	selector, basis := selection(selector)
+	switch basis {
+	case FromWorkingDirectory:
+		dir, err := os.Getwd()
+		if err != nil {
+			// A deleted working directory is in no context, which the caller
+			// explains better than this error.
+			return Elsewhere{}, basis, nil //nolint:nilerr
+		}
+		location, err := Locate(ctx, dir)
+		return location, basis, err
+	case FromEnvironment:
 		location, err := Select(ctx, selector)
 		if err != nil {
 			err = fmt.Errorf("$%s: %w", SelectorEnvVar, err)
 		}
-		return location, FromEnvironment, err
+		return location, basis, err
+	default:
+		location, err := Select(ctx, selector)
+		return location, basis, err
 	}
-	dir, err := os.Getwd()
-	if err != nil {
-		// A deleted working directory is in no context, which the caller
-		// explains better than this error.
-		return Elsewhere{}, FromWorkingDirectory, nil //nolint:nilerr
+}
+
+// selection is what decides where dv stands: the selector when one is given,
+// else $DEV_REPO, else, with both empty, the working directory.
+func selection(selector string) (string, Basis) {
+	if selector != "" {
+		return selector, FromSelector
 	}
-	location, err := Locate(ctx, dir)
-	return location, FromWorkingDirectory, err
+	if fromEnvironment := os.Getenv(SelectorEnvVar); fromEnvironment != "" {
+		return fromEnvironment, FromEnvironment
+	}
+	return "", FromWorkingDirectory
 }
 
 // Select resolves a selector: a registered context's name, else a path,
@@ -84,18 +98,28 @@ func Select(ctx context.Context, selector string) (Location, error) {
 	if found {
 		return InContext{Context: named}, nil
 	}
-	path := expandHome(selector)
-	info, err := os.Stat(path)
+	dir, err := selectedDir(selector)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("no context is named %s, and no such path exists", selector)
 	}
 	if err != nil {
 		return nil, err
 	}
-	if !info.IsDir() {
-		path = filepath.Dir(path)
+	return Locate(ctx, dir)
+}
+
+// selectedDir is the directory a selector names as a path: the path itself,
+// or a file's directory.
+func selectedDir(selector string) (string, error) {
+	path := expandHome(selector)
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
 	}
-	return Locate(ctx, path)
+	if !info.IsDir() {
+		return filepath.Dir(path), nil
+	}
+	return path, nil
 }
 
 // Locate finds where dir stands. dir is in a context when it is inside any

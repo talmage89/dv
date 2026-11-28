@@ -10,18 +10,20 @@ import (
 	"github.com/talmage89/dv/internal/config"
 )
 
-// upgrade carries an older dv's settings into the settings directory the
-// first time this version runs where it resolves a context, and returns the
-// notice saying what it wrote: nil when there was nothing to carry.
-func (s *session) upgrade() ([]string, error) {
+// locate finds where dv works, from $DEV_REPO or the working directory. The
+// first time this version runs, it carries an older dv's settings into the
+// settings directory before it looks, so a repository the older dv managed
+// is a context by then, and returns the notice saying what it wrote.
+func (s *session) locate() (notice []string, location config.Location, basis config.Basis, err error) {
 	upgraded, done, err := config.Upgrade(s.ctx, "")
 	if err != nil {
-		return nil, fmt.Errorf("carry over an older dv's settings: %w", err)
+		return nil, nil, 0, fmt.Errorf("carry over an older dv's settings: %w", err)
 	}
-	if !done {
-		return nil, nil
+	if done {
+		notice = upgradeNotice(upgraded)
 	}
-	return upgradeNotice(upgraded), nil
+	location, basis, err = config.Resolve(s.ctx, "")
+	return notice, location, basis, err
 }
 
 func printNotice(notice []string) {

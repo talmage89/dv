@@ -286,27 +286,20 @@ func olderPoolName(name, prefix string) bool {
 	return strings.Trim(number, "0123456789") == ""
 }
 
-// standingDir is where Upgrade looks for an older pool: the path the selector
-// or $DEV_REPO names, as an older dv's DEV_REPO did, else the working
-// directory. A selector that names no path, such as a context's name, gives
-// none.
+// standingDir is where Upgrade looks for an older pool: where the selector or
+// $DEV_REPO points, as an older dv's DEV_REPO did, else the working
+// directory. A selector naming a context, or nothing on disk, gives none.
 func standingDir(selector string) string {
-	if selector == "" {
-		selector = os.Getenv(SelectorEnvVar)
-	}
-	if selector == "" {
+	selector, basis := selection(selector)
+	if basis == FromWorkingDirectory {
 		dir, _ := os.Getwd()
 		return dir
 	}
-	path := expandHome(selector)
-	info, err := os.Stat(path)
-	if err != nil {
+	if _, named, _ := Lookup(selector); named {
 		return ""
 	}
-	if !info.IsDir() {
-		return filepath.Dir(path)
-	}
-	return path
+	dir, _ := selectedDir(selector)
+	return dir
 }
 
 // uncarried lists the repository settings [dev] holds, for when no context
