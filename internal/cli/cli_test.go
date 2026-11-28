@@ -166,6 +166,14 @@ func TestOutsideAContextTheCommandLineNamesTheContexts(t *testing.T) {
 		t.Fatalf("in an unregistered clone: exit %d, stderr %q", code, out)
 	}
 
+	// When DEV_REPO chose the clone, the refusal says so.
+	t.Chdir(r.Dir)
+	t.Setenv("DEV_REPO", other.Main)
+	out = captureStderr(t, func() { code = Main(context.Background(), []string{"main"}, "test") })
+	if want := "dv: not in a context: $DEV_REPO points into " + other.Main + ", a clone dv does not manage yet. Run dv there to set it up, or set DEV_REPO to one of: app\n"; code != 1 || out != want {
+		t.Fatalf("with DEV_REPO in an unregistered clone: exit %d, stderr %q, want %q", code, out, want)
+	}
+
 	// DEV_REPO picks a context from anywhere.
 	t.Setenv("DEV_REPO", "app")
 	cdPath := cdFile(t)
@@ -272,6 +280,27 @@ func TestADeletedWorkingDirectoryIsOutsideEveryContext(t *testing.T) {
 	})
 	if code != 0 || stdout != "tide  (default)\n" {
 		t.Fatalf("dv config palette: exit %d, stdout %q", code, stdout)
+	}
+}
+
+// Unsetting a shared setting from inside a context that overrides it leaves
+// the override in force there, and dv says so.
+func TestConfigUnsetNotesAContextsOverride(t *testing.T) {
+	r := testrepo.New(t, 1)
+	ctx := context.Background()
+	shared, _ := config.SharedFile()
+	for _, file := range []config.File{shared, r.Context.File()} {
+		if err := config.Set(ctx, file, config.KeyPalette, "ember"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var code int
+	out := captureStderr(t, func() {
+		captureStdout(t, func() { code = Main(ctx, []string{"config", "palette", "--unset"}, "test") })
+	})
+	want := "note: app overrides palette in " + r.Context.File().Path + ", so its own value still applies there\n"
+	if code != 0 || out != want {
+		t.Fatalf("exit %d, stderr %q, want %q", code, out, want)
 	}
 }
 

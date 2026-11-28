@@ -187,7 +187,11 @@ func notInContext(ctx context.Context, location config.Location, basis config.Ba
 	situation, recovery := "not in a context", "Run dv inside one"
 	switch place := location.(type) {
 	case config.InRepository:
-		situation += ": " + place.Main + " is a clone dv does not manage yet"
+		clone := place.Main + " is a clone dv does not manage yet"
+		if basis == config.FromEnvironment {
+			clone = "$" + config.SelectorEnvVar + " points into " + place.Main + ", a clone dv does not manage yet"
+		}
+		situation += ": " + clone
 		recovery = "Run dv there to set it up"
 	case config.Elsewhere:
 		if basis == config.FromEnvironment {
@@ -736,6 +740,9 @@ func (s *session) config(args []string) int {
 			return fail(err)
 		}
 		fmt.Printf("unset %s in %s\n", key, file.Path)
+		if spec.Scope == config.ScopeShared && cfg.Overridden(key) {
+			fmt.Fprintf(os.Stderr, "note: %s overrides %s in %s, so its own value still applies there\n", in.Context.Name(), key, in.Context.File().Path)
+		}
 	default:
 		if err := config.Set(s.ctx, file, key, args[1]); err != nil {
 			return fail(err)
