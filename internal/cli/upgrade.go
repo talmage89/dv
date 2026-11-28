@@ -3,7 +3,6 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -120,14 +119,14 @@ func envLine(location config.Location, args []string) int {
 	case len(args) == 0:
 		fmt.Println(lines)
 	case args[0] == "--unset":
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := in.Context.SetEnvSuffix(""); err != nil {
 			return fail(err)
 		}
-		fmt.Printf("removed the env suffix %s\n", path)
+		fmt.Printf("emptied the env suffix %s\n", path)
 	default:
 		line := strings.TrimSpace(args[0])
 		if line == "" {
-			return fail(errors.New("envLine needs a value; remove the env suffix with --unset"))
+			return fail(errors.New("envLine needs a value; empty the env suffix with --unset"))
 		}
 		if err := in.Context.SetEnvSuffix(line + "\n"); err != nil {
 			return fail(err)

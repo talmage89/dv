@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/talmage89/dv/internal/config"
 	"github.com/talmage89/dv/internal/testrepo"
@@ -160,8 +161,8 @@ func TestConfigEnvLineWritesTheEnvSuffix(t *testing.T) {
 	if code, _, _ := run("--unset"); code != 0 {
 		t.Fatalf("unset: exit %d", code)
 	}
-	if _, err := os.Stat(suffix); !os.IsNotExist(err) {
-		t.Fatalf("the suffix remains: %v", err)
+	if data, err := os.ReadFile(suffix); err != nil || len(data) != 0 {
+		t.Fatalf("after --unset the suffix holds %q, %v; want an empty file", data, err)
 	}
 	if code, _, _ := run("a", "b"); code != 2 {
 		t.Fatalf("two values: exit %d", code)
@@ -173,5 +174,44 @@ func TestConfigEnvLineWritesTheEnvSuffix(t *testing.T) {
 	t.Chdir(r.Dir)
 	if code, _, stderr := run("X=1"); code != 1 || !strings.Contains(stderr, "inside a context") {
 		t.Fatalf("outside a context: exit %d, stderr %q", code, stderr)
+	}
+}
+
+// Emptying the suffix is a change sync must carry into every .env, which it
+// can only see while the file is there to be dated.
+func TestEmptyingTheEnvSuffixReachesEveryEnv(t *testing.T) {
+	r := testrepo.New(t, 1)
+	ctx := context.Background()
+	silence(t)
+	twoHoursAgo, hourAgo := time.Now().Add(-2*time.Hour), time.Now().Add(-time.Hour)
+	source := filepath.Join(r.Root, ".env")
+	writeDated(t, source, "A=1\n", twoHoursAgo)
+	if code := Main(ctx, []string{"config", "envLine", "PORT={name}"}, "test"); code != 0 {
+		t.Fatalf("set envLine: exit %d", code)
+	}
+	for _, worktree := range []string{r.Main, r.Slot(1)} {
+		writeDated(t, filepath.Join(worktree, ".env"), "A=1\nPORT="+filepath.Base(worktree)+"\n", hourAgo)
+	}
+
+	if code := Main(ctx, []string{"config", "envLine", "--unset"}, "test"); code != 0 {
+		t.Fatalf("unset envLine: exit %d", code)
+	}
+	if code := Main(ctx, []string{"sync", "env"}, "test"); code != 0 {
+		t.Fatalf("sync after emptying the suffix: exit %d, want every .env rewritten", code)
+	}
+	for _, worktree := range []string{r.Main, r.Slot(1)} {
+		if data, _ := os.ReadFile(filepath.Join(worktree, ".env")); string(data) != "A=1\n" {
+			t.Fatalf("%s/.env = %q", filepath.Base(worktree), data)
+		}
+	}
+}
+
+func writeDated(t *testing.T, path, content string, modified time.Time) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, modified, modified); err != nil {
+		t.Fatal(err)
 	}
 }
