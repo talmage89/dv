@@ -773,6 +773,6 @@ func listConfig(cfg *config.Config, inContext bool) {
 		}
 	}
 	if !inContext {
-		fmt.Fprintln(os.Stderr, "Not in a context, so only the settings for all contexts are shown.")
+		fmt.Fprintln(os.Stderr, "Not in a context, so dv lists only the settings for all contexts.")
 	}
 }

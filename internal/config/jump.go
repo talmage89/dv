@@ -57,7 +57,7 @@ func parseJumpPlaces(lines string) ([]JumpPlace, error) {
 func parseJumpPlace(line string) (JumpPlace, error) {
 	fields := strings.Fields(line)
 	if len(fields) != 3 {
-		return JumpPlace{}, fmt.Errorf("jump place %q: want a key, a label, and main, base or a ref, separated by spaces", strings.TrimSpace(line))
+		return JumpPlace{}, fmt.Errorf("jump place %q: write a key, a label, and main, base or a ref, separated by spaces", strings.TrimSpace(line))
 	}
 	key, keyWidth := utf8.DecodeRuneInString(fields[0])
 	isOneLetterOrDigit := keyWidth == len(fields[0]) && (unicode.IsLetter(key) || unicode.IsDigit(key))
