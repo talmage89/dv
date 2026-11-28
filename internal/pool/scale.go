@@ -97,20 +97,40 @@ func (r *Repo) AddSlot(ctx context.Context, path string) error {
 	return nil
 }
 
-// RemoveSlot deletes a free slot. git refuses if the worktree gained changes
-// since it was judged free, so nothing unsaved is ever lost.
-func (r *Repo) RemoveSlot(ctx context.Context, s Slot) error {
-	poolChange.Lock()
-	defer poolChange.Unlock()
-	if s.Missing {
-		_, err := gitx.Run(ctx, r.Main, "worktree", "prune")
+// RemoveSlot deletes the slot a plan chose, if it is still free when its turn
+// comes. A plan is made from earlier reads, and a checkout can land in the
+// slot after it, so the slot is judged again from fresh ones: it must still
+// be detached with no agent session running, and git refuses to remove a
+// worktree that is locked or has gained changes, so nothing unsaved is ever
+// lost. A slot whose directory is gone is only pruned from git's records, and
+// one no longer in the pool needs nothing.
+func (r *Repo) RemoveSlot(ctx context.Context, planned Slot) error {
+	before, err := r.Snapshot(ctx)
+	if err != nil {
 		return err
 	}
-	if !s.Detached() {
-		return fmt.Errorf("%s holds %s", s.Name, s.Branch)
+	sessions := slotSessions(ctx, before)
+
+	poolChange.Lock()
+	defer poolChange.Unlock()
+	snap, err := r.Snapshot(ctx)
+	if err != nil {
+		return err
 	}
-	if _, err := gitx.Run(ctx, r.Main, "worktree", "remove", s.Path); err != nil {
-		return fmt.Errorf("remove %s: %s", s.Name, gitx.Message(err))
+	slot, present := snap.SlotAt(planned.Path)
+	switch {
+	case !present:
+		return nil
+	case slot.Missing:
+		_, err := gitx.Run(ctx, r.Main, "worktree", "prune")
+		return err
+	case !slot.Detached():
+		return fmt.Errorf("%s holds %s now, so it stays", slot.Name, slot.Branch)
+	case len(sessions[slot.Path]) > 0:
+		return fmt.Errorf("%s has a session running in it now, so it stays", slot.Name)
+	}
+	if _, err := gitx.Run(ctx, r.Main, "worktree", "remove", slot.Path); err != nil {
+		return fmt.Errorf("remove %s: %s", slot.Name, gitx.Message(err))
 	}
 	return nil
 }

@@ -443,6 +443,48 @@ func TestPlanScale(t *testing.T) {
 	}
 }
 
+// A scale-down plans its removals from earlier reads. A checkout that lands
+// in a planned worktree before its removal runs, or a session started there,
+// keeps it in the pool.
+func TestRemoveSlotJudgesTheSlotAgainWhenItsTurnComes(t *testing.T) {
+	f := newFixture(t, 3)
+	ctx := context.Background()
+	f.branch("me/x")
+	statuses := map[string]Status{}
+	for n := 1; n <= 3; n++ {
+		statuses[f.slot(n)] = Status{CheckedAt: time.Now()}
+	}
+	plan := f.repo.PlanScale(f.snap(), 0, statuses, nil)
+	if len(plan.Remove) != 3 {
+		t.Fatalf("plan = %+v", plan)
+	}
+
+	landed, err := f.repo.Checkout(ctx, "me/x")
+	if err != nil || landed.Path != f.slot(1) {
+		t.Fatalf("checkout = %v, %v; want dev-1", landed.Path, err)
+	}
+	f.write(f.dir, filepath.Base(testrepo.ClaudeAgentsPath(f.dir)), `[{"pid": 1, "cwd": "`+f.slot(2)+`", "kind": "interactive", "status": "busy"}]`)
+	failures := map[string]string{}
+	for _, planned := range plan.Remove {
+		if err := f.repo.RemoveSlot(ctx, planned); err != nil {
+			failures[planned.Name] = err.Error()
+		}
+	}
+
+	if !strings.Contains(failures["dev-1"], "holds me/x") {
+		t.Errorf("removing dev-1, which holds me/x since the plan, said %q", failures["dev-1"])
+	}
+	if !strings.Contains(failures["dev-2"], "session") {
+		t.Errorf("removing dev-2, where a session started since the plan, said %q", failures["dev-2"])
+	}
+	if failures["dev-3"] != "" {
+		t.Errorf("removing dev-3, still free, failed: %s", failures["dev-3"])
+	}
+	if got := slotNames(f.snap()); got != "1:dev-1:me/x 2:dev-2:" {
+		t.Fatalf("slots = %s, want dev-1 holding me/x and dev-2 kept", got)
+	}
+}
+
 // slotNames lists a snapshot's pool slots in order, each with the branch it
 // holds, if any.
 func slotNames(snap *Snapshot) string {
