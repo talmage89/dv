@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 )
@@ -112,8 +113,10 @@ func Lookup(name string) (Context, bool, error) {
 	return Context{name: name, dir: path}, info.IsDir(), nil
 }
 
-// Registration is what registering a context takes: its name and its first
-// settings, which a template or today's beside layout supplies.
+// Registration is a context's name and the settings that place it: its main
+// clone, its pool directory, and the prefix of its pooled worktrees' names. A
+// template or today's beside layout supplies one to Register, and
+// Context.Registration reads a registered context's back.
 type Registration struct {
 	Name   string
 	Main   string // any worktree of the repository; its main worktree is stored
@@ -123,7 +126,8 @@ type Registration struct {
 
 // Beside is today's layout as a registration for the clone whose main
 // worktree is main: the clone stays where it is and names the context, and
-// its pool sits beside it at <clone>-worktrees.
+// its pool sits beside it at <clone>-worktrees. It is also where an older dv
+// kept every pool it did not get a root for.
 func Beside(main string) Registration {
 	return Registration{Name: filepath.Base(main), Main: main, Root: besideRoot(main), Prefix: defaultPrefix}
 }
@@ -133,7 +137,7 @@ func Beside(main string) Registration {
 // another context uses, since dv could not tell those contexts apart. The new
 // context appears all at once: no reader sees it half written.
 func Register(ctx context.Context, registration Registration) (Context, error) {
-	first, err := registration.firstSettings(ctx)
+	normalized, err := registration.normalized(ctx)
 	if err != nil {
 		return Context{}, err
 	}
@@ -143,47 +147,64 @@ func Register(ctx context.Context, registration Registration) (Context, error) {
 		return Context{}, err
 	}
 	defer unlock()
-	if err := checkUnclaimed(ctx, registration.Name, first.main, first.root); err != nil {
+	if err := checkUnclaimed(ctx, normalized); err != nil {
 		return Context{}, err
 	}
-	return create(ctx, registration.Name, first.settings(), nil)
+	return create(normalized.Name, func(staged Context) error {
+		return writeSettings(ctx, staged.File(), normalized.settings())
+	})
 }
 
-// firstSettings are a new context's main clone, pool directory and prefix,
-// checked and normalized as Set stores them.
-type firstSettings struct {
-	main, root, prefix string
-}
-
-func (f firstSettings) settings() []setting {
-	return []setting{{KeyMain, []string{f.main}}, {KeyRoot, []string{f.root}}, {KeyPrefix, []string{f.prefix}}}
-}
-
-// firstSettings checks the registration's name and normalizes its settings.
-func (r Registration) firstSettings(ctx context.Context) (firstSettings, error) {
+// normalized checks the registration's name and returns it with its settings
+// normalized as Set stores them.
+func (r Registration) normalized(ctx context.Context) (Registration, error) {
 	if !validName(r.Name) {
-		return firstSettings{}, fmt.Errorf("%q cannot name a context: use a directory name that does not start with a dot", r.Name)
+		return Registration{}, fmt.Errorf("%q cannot name a context: use a directory name that does not start with a dot", r.Name)
 	}
 	main, err := normalizeSetting(ctx, KeyMain, r.Main)
 	if err != nil {
-		return firstSettings{}, err
+		return Registration{}, err
 	}
 	root, err := normalizeSetting(ctx, KeyRoot, r.Root)
 	if err != nil {
-		return firstSettings{}, err
+		return Registration{}, err
 	}
 	prefix, err := normalizeSetting(ctx, KeyPrefix, r.Prefix)
 	if err != nil {
-		return firstSettings{}, err
+		return Registration{}, err
 	}
-	return firstSettings{main: main.lines[0], root: root.lines[0], prefix: prefix.lines[0]}, nil
+	return Registration{Name: r.Name, Main: main.lines[0], Root: root.lines[0], Prefix: prefix.lines[0]}, nil
 }
 
-// create writes a new context's directory under a temporary name, with its
-// settings and whatever stage adds to it, then renames it into place, so no
-// reader sees the context half written. stage may be nil. The caller holds
-// the settings lock and has checked that the name is unclaimed.
-func create(ctx context.Context, name string, settings []setting, stage func(staged Context) error) (Context, error) {
+// settings are the registration's settings as a context's file stores them.
+func (r Registration) settings() []setting {
+	return []setting{{KeyMain, []string{r.Main}}, {KeyRoot, []string{r.Root}}, {KeyPrefix, []string{r.Prefix}}}
+}
+
+// Registration reads back where the context lives, from its own settings
+// file alone: a setting the file lacks takes its default, and environment
+// overrides such as DEV_ROOT do not apply. DEV_ROOT changes the pool of the
+// context dv works in, so Load applies it; showing or comparing any context's
+// directories reads them here instead.
+func (c Context) Registration(ctx context.Context) (Registration, error) {
+	own, err := readFile(ctx, c.File().Path)
+	if err != nil {
+		return Registration{}, err
+	}
+	settings := &Config{values: stored(nil, own)}
+	return Registration{
+		Name:   c.name,
+		Main:   settings.String(KeyMain),
+		Root:   settings.String(KeyRoot),
+		Prefix: settings.String(KeyPrefix),
+	}, nil
+}
+
+// create writes a new context's directory under a temporary name with fill,
+// then renames it into place, so no reader sees the context half written.
+// The caller holds the settings lock and has checked that the name is
+// unclaimed.
+func create(name string, fill func(staged Context) error) (Context, error) {
 	dir, err := contextsDir()
 	if err != nil {
 		return Context{}, err
@@ -196,16 +217,8 @@ func create(ctx context.Context, name string, settings []setting, stage func(sta
 		return Context{}, err
 	}
 	defer os.RemoveAll(staging)
-	staged := Context{name: name, dir: staging}
-	for _, setting := range settings {
-		if err := writeValues(ctx, staged.File().Path, setting.key, setting.lines); err != nil {
-			return Context{}, err
-		}
-	}
-	if stage != nil {
-		if err := stage(staged); err != nil {
-			return Context{}, err
-		}
+	if err := fill(Context{name: name, dir: staging}); err != nil {
+		return Context{}, err
 	}
 	registered := Context{name: name, dir: filepath.Join(dir, name)}
 	if err := os.Rename(staging, registered.dir); err != nil {
@@ -216,33 +229,29 @@ func create(ctx context.Context, name string, settings []setting, stage func(sta
 
 // checkUnclaimed refuses a registration whose name, repository or pool
 // directory an existing context already has.
-func checkUnclaimed(ctx context.Context, name, main, root string) error {
-	existing, err := Contexts()
+func checkUnclaimed(ctx context.Context, claim Registration) error {
+	existing, err := readRegistrations(ctx)
 	if err != nil {
 		return err
 	}
-	newRepository, err := commonDirInfo(ctx, main)
+	claimedRepository, err := commonDirInfo(ctx, claim.Main)
 	if err != nil {
 		return err
 	}
-	newRoot, rootErr := os.Stat(root)
+	claimedRoot, claimedRootErr := os.Stat(claim.Root)
 	for _, other := range existing {
-		if other.name == name {
-			return fmt.Errorf("a context named %s already exists; choose another name", name)
+		if other.Name == claim.Name {
+			return fmt.Errorf("a context named %s already exists; choose another name", claim.Name)
 		}
-		identity, err := other.identity(ctx)
-		if err != nil {
-			return err
+		if other.holdsRepository(ctx, claimedRepository) {
+			return fmt.Errorf("%s is already registered as the context %s", claim.Main, other.Name)
 		}
-		if identity.holdsRepository(ctx, newRepository) {
-			return fmt.Errorf("%s is already registered as the context %s", main, other.name)
-		}
-		sameRoot := identity.root == root
-		if otherRoot, err := os.Stat(identity.root); err == nil && rootErr == nil {
-			sameRoot = os.SameFile(newRoot, otherRoot)
+		sameRoot := other.Root == claim.Root
+		if otherRoot, err := os.Stat(other.Root); err == nil && claimedRootErr == nil {
+			sameRoot = os.SameFile(claimedRoot, otherRoot)
 		}
 		if sameRoot {
-			return fmt.Errorf("the context %s already uses %s as its pool directory", other.name, root)
+			return fmt.Errorf("the context %s already uses %s as its pool directory", other.Name, claim.Root)
 		}
 	}
 	return nil
@@ -251,7 +260,7 @@ func checkUnclaimed(ctx context.Context, name, main, root string) error {
 // contextOf returns the context registered for the repository whose main
 // worktree is main, and false when no context has that repository.
 func contextOf(ctx context.Context, main string) (Context, bool, error) {
-	registered, err := Contexts()
+	existing, err := readRegistrations(ctx)
 	if err != nil {
 		return Context{}, false, err
 	}
@@ -259,16 +268,42 @@ func contextOf(ctx context.Context, main string) (Context, bool, error) {
 	if err != nil {
 		return Context{}, false, err
 	}
-	for _, candidate := range registered {
-		identity, err := candidate.identity(ctx)
-		if err != nil {
-			return Context{}, false, err
-		}
-		if identity.holdsRepository(ctx, repository) {
-			return candidate, true, nil
+	for _, candidate := range existing {
+		if candidate.holdsRepository(ctx, repository) {
+			return candidate.context, true, nil
 		}
 	}
 	return Context{}, false, nil
+}
+
+// registeredContext is a context with its registration as read back.
+type registeredContext struct {
+	Registration
+	context Context
+}
+
+// readRegistrations reads back every registered context's registration. Each
+// read is a git process and resolving where dv stands reads them all, so they
+// run at once.
+func readRegistrations(ctx context.Context) ([]registeredContext, error) {
+	contexts, err := Contexts()
+	if err != nil {
+		return nil, err
+	}
+	all := make([]registeredContext, len(contexts))
+	failures := make([]error, len(contexts))
+	var reads sync.WaitGroup
+	for i, dvContext := range contexts {
+		reads.Go(func() {
+			all[i].context = dvContext
+			all[i].Registration, failures[i] = dvContext.Registration(ctx)
+		})
+	}
+	reads.Wait()
+	if err := errors.Join(failures...); err != nil {
+		return nil, err
+	}
+	return all, nil
 }
 
 // Forget deletes the context's directory in the settings directory, with its
@@ -297,29 +332,10 @@ func (c Context) Forget() error {
 	})
 }
 
-// contextIdentity is what tells contexts apart: their repository, by its
-// main worktree, and their pool directory.
-type contextIdentity struct {
-	main string
-	root string
-}
-
-// identity reads the context's main clone and pool directory from its own
-// file alone: environment overrides such as DEV_ROOT apply to the context dv
-// is in, never to deciding which context that is.
-func (c Context) identity(ctx context.Context) (contextIdentity, error) {
-	own, err := readFile(ctx, c.File().Path)
-	if err != nil {
-		return contextIdentity{}, err
-	}
-	settings := &Config{values: stored(nil, own)}
-	return contextIdentity{main: settings.String(KeyMain), root: settings.String(KeyRoot)}, nil
-}
-
-// holdsRepository reports whether the context's main clone belongs to the
-// repository whose shared .git directory is repository.
-func (i contextIdentity) holdsRepository(ctx context.Context, repository os.FileInfo) bool {
-	own, err := commonDirInfo(ctx, i.main)
+// holdsRepository reports whether the registration's main clone belongs to
+// the repository whose shared .git directory is repository.
+func (r Registration) holdsRepository(ctx context.Context, repository os.FileInfo) bool {
+	own, err := commonDirInfo(ctx, r.Main)
 	return err == nil && os.SameFile(repository, own)
 }
 

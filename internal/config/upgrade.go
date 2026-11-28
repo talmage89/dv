@@ -345,12 +345,11 @@ func (o olderSettings) carry(ctx context.Context, path string) (RepositoryAsCont
 		return asContext(ctx, existing)
 	}
 
-	registration := o.registration(main)
-	first, err := registration.firstSettings(ctx)
+	registration, err := o.registration(main).normalized(ctx)
 	if err != nil {
 		return RepositoryAsContext{}, refusal{err}
 	}
-	if err := checkUnclaimed(ctx, registration.Name, first.main, first.root); err != nil {
+	if err := checkUnclaimed(ctx, registration); err != nil {
 		return RepositoryAsContext{}, refusal{err}
 	}
 	settings, err := o.contextSettings(ctx)
@@ -360,7 +359,10 @@ func (o olderSettings) carry(ctx context.Context, path string) (RepositoryAsCont
 	history := readOlderExecHistory()
 	envLine, hasEnvLine := o.value(olderEnvLine)
 
-	registered, err := create(ctx, registration.Name, append(first.settings(), settings...), func(staged Context) error {
+	registered, err := create(registration.Name, func(staged Context) error {
+		if err := writeSettings(ctx, staged.File(), append(registration.settings(), settings...)); err != nil {
+			return err
+		}
 		if hasEnvLine {
 			if err := writeOlderEnvLine(staged.EnvSuffixPath(), envLine); err != nil {
 				return err
@@ -455,14 +457,14 @@ func readOlderExecHistory() []byte {
 
 // asContext reports a context as the upgraded repository, from its own file.
 func asContext(ctx context.Context, upgraded Context) (RepositoryAsContext, error) {
-	identity, err := upgraded.identity(ctx)
+	registration, err := upgraded.Registration(ctx)
 	if err != nil {
 		return RepositoryAsContext{}, err
 	}
 	return RepositoryAsContext{
 		Context:   upgraded,
-		Main:      identity.main,
-		Root:      identity.root,
+		Main:      registration.Main,
+		Root:      registration.Root,
 		EnvSuffix: exists(upgraded.EnvSuffixPath()),
 	}, nil
 }

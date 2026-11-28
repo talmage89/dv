@@ -95,6 +95,16 @@ func writeValues(ctx context.Context, path string, key Key, values []string) err
 	return nil
 }
 
+// writeSettings writes each setting into file, replacing what it held.
+func writeSettings(ctx context.Context, file File, settings []setting) error {
+	for _, setting := range settings {
+		if err := writeValues(ctx, file.Path, setting.key, setting.lines); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // removeKey deletes every value of key from the settings file at path.
 // Removing a key that is not there is not an error.
 func removeKey(ctx context.Context, path string, key Key) error {

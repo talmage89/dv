@@ -119,20 +119,16 @@ func Locate(ctx context.Context, dir string) (Location, error) {
 	if err != nil {
 		return nil, err
 	}
-	registered, err := Contexts()
+	existing, err := readRegistrations(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	var best match
-	for _, candidate := range registered {
-		identity, err := candidate.identity(ctx)
-		if err != nil {
-			return nil, err
-		}
+	for _, candidate := range existing {
 		for _, found := range []match{
-			matchRepository(ctx, candidate, identity, repositories, ancestors),
-			matchPool(candidate, identity, ancestors),
+			matchRepository(ctx, candidate, repositories, ancestors),
+			matchPool(candidate, ancestors),
 		} {
 			if found.beats(best) {
 				best = found
@@ -224,25 +220,25 @@ func depthOf(path string, ancestors []directory) (int, bool) {
 	return 0, false
 }
 
-func matchPool(candidate Context, identity contextIdentity, ancestors []directory) match {
-	if identity.root == "" {
+func matchPool(candidate registeredContext, ancestors []directory) match {
+	if candidate.Root == "" {
 		return match{}
 	}
-	depth, found := depthOf(identity.root, ancestors)
+	depth, found := depthOf(candidate.Root, ancestors)
 	if !found {
 		return match{}
 	}
-	return match{context: candidate, kind: poolMatch, depth: depth}
+	return match{context: candidate.context, kind: poolMatch, depth: depth}
 }
 
 // matchRepository matches when one of the repositories around the located
 // directory shares the context's .git directory. The innermost such
 // repository is the deepest, so it decides the depth.
-func matchRepository(ctx context.Context, candidate Context, identity contextIdentity, repositories []repository, ancestors []directory) match {
-	if identity.main == "" || len(repositories) == 0 {
+func matchRepository(ctx context.Context, candidate registeredContext, repositories []repository, ancestors []directory) match {
+	if candidate.Main == "" || len(repositories) == 0 {
 		return match{}
 	}
-	contextRepository, err := commonDirInfo(ctx, identity.main)
+	contextRepository, err := commonDirInfo(ctx, candidate.Main)
 	if err != nil {
 		return match{}
 	}
@@ -252,7 +248,7 @@ func matchRepository(ctx context.Context, candidate Context, identity contextIde
 		}
 		depth, found := depthOf(around.toplevel, ancestors)
 		if found {
-			return match{context: candidate, kind: repositoryMatch, depth: depth}
+			return match{context: candidate.context, kind: repositoryMatch, depth: depth}
 		}
 	}
 	return match{}
