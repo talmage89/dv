@@ -28,20 +28,26 @@ var (
 // change it, so operations running at once cannot both choose the same free
 // worktree, or collide on the stash list, branch config and refs that every
 // worktree shares. dv works on one repository at a time, so one lock serves.
-// Network fetches happen outside it.
+// Network fetches and questions to agent runtimes come before an operation
+// takes its turn, so neither holds up another operation's git work.
 var poolChange sync.Mutex
 
-// FreeSlot returns the lowest-numbered slot that is detached, clean, present
+// slotSessions asks the agent runtimes which pool slots have sessions
+// running in them, for an operation about to choose a free slot. It is asked
+// before the operation takes its turn: a runtime can take seconds to answer,
+// and nothing dv does starts or ends a session.
+func slotSessions(ctx context.Context, snap *Snapshot) map[string][]Session {
+	paths := make([]string, 0, len(snap.Slots))
+	for _, slot := range snap.Slots {
+		paths = append(paths, slot.Path)
+	}
+	return Sessions(ctx, paths)
+}
+
+// freeSlot returns the lowest-numbered slot that is detached, clean, present
 // on disk, and has no agent session running. Cleanliness is checked fresh:
 // the caller is about to check something out into it.
-func (r *Repo) FreeSlot(ctx context.Context, snap *Snapshot) (Slot, error) {
-	var candidates []string
-	for _, s := range snap.Slots {
-		if s.Detached() && !s.Missing {
-			candidates = append(candidates, s.Path)
-		}
-	}
-	sessions := Sessions(ctx, candidates)
+func freeSlot(ctx context.Context, snap *Snapshot, sessions map[string][]Session) (Slot, error) {
 	slot, ok := snap.firstFreeSlot(sessions, func(path string) Status { return StatusOf(ctx, path) })
 	if !ok {
 		return Slot{}, ErrNoFreeSlot
@@ -70,20 +76,29 @@ func (r *Repo) Checkout(ctx context.Context, branch string) (CheckoutResult, err
 		_, _ = gitx.Run(ctx, r.Main, "fetch", "origin", branch)
 	}
 
+	before, err := r.Snapshot(ctx)
+	if err != nil {
+		return CheckoutResult{}, err
+	}
+	if slot, held := before.SlotFor(branch); held {
+		return CheckoutResult{Path: slot.Path}, nil
+	}
+	sessions := slotSessions(ctx, before)
+
 	poolChange.Lock()
 	defer poolChange.Unlock()
 	snap, err := r.Snapshot(ctx)
 	if err != nil {
 		return CheckoutResult{}, err
 	}
-	if s, ok := snap.SlotFor(branch); ok {
-		return CheckoutResult{Path: s.Path}, nil
+	if slot, held := snap.SlotFor(branch); held {
+		return CheckoutResult{Path: slot.Path}, nil // checked out while dv waited its turn
 	}
 	local := snap.Branches[branch] != nil
 	if !local && !r.refExists(ctx, remoteRef) {
 		return CheckoutResult{}, fmt.Errorf("%s: %w", branch, ErrBranchNotFound)
 	}
-	slot, err := r.FreeSlot(ctx, snap)
+	slot, err := freeSlot(ctx, snap, sessions)
 	if err != nil {
 		return CheckoutResult{}, err
 	}
@@ -116,6 +131,11 @@ func (r *Repo) NewBranch(ctx context.Context, branch, base string) (string, erro
 	if err := r.fetchBase(ctx, base); err != nil {
 		return "", err
 	}
+	before, err := r.Snapshot(ctx)
+	if err != nil {
+		return "", err
+	}
+	sessions := slotSessions(ctx, before)
 
 	poolChange.Lock()
 	defer poolChange.Unlock()
@@ -126,7 +146,7 @@ func (r *Repo) NewBranch(ctx context.Context, branch, base string) (string, erro
 	if snap.Branches[branch] != nil {
 		return "", fmt.Errorf("%s: %w", branch, ErrBranchExists)
 	}
-	slot, err := r.FreeSlot(ctx, snap)
+	slot, err := freeSlot(ctx, snap, sessions)
 	if err != nil {
 		return "", err
 	}
@@ -143,6 +163,11 @@ func (r *Repo) Fresh(ctx context.Context) (string, error) {
 	if err := r.fetchBase(ctx, r.Base); err != nil {
 		return "", err
 	}
+	before, err := r.Snapshot(ctx)
+	if err != nil {
+		return "", err
+	}
+	sessions := slotSessions(ctx, before)
 
 	poolChange.Lock()
 	defer poolChange.Unlock()
@@ -150,7 +175,7 @@ func (r *Repo) Fresh(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	slot, err := r.FreeSlot(ctx, snap)
+	slot, err := freeSlot(ctx, snap, sessions)
 	if err != nil {
 		return "", err
 	}

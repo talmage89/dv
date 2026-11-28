@@ -186,7 +186,7 @@ func TestCheckoutUsesLowestCleanSlot(t *testing.T) {
 func TestFreeSlotIgnoresWorktreeLocks(t *testing.T) {
 	f := newFixture(t, 2)
 	f.git(f.main, "worktree", "lock", "--reason", "prune protection", f.slot(1))
-	slot, err := f.repo.FreeSlot(context.Background(), f.snap())
+	slot, err := freeSlot(context.Background(), f.snap(), nil)
 	if err != nil || slot.Path != f.slot(1) {
 		t.Fatalf("free slot = %v, %v; want dev-1, locked but detached and clean", slot.Path, err)
 	}
@@ -546,9 +546,10 @@ func TestSessionsComeFromClaudeAgents(t *testing.T) {
 			t.Fatalf("session %q names runtime %q, want claude", session.Name, session.Runtime)
 		}
 	}
-	slot, err := f.repo.FreeSlot(ctx, f.snap())
-	if err != nil || slot.Path != f.slot(3) {
-		t.Fatalf("free slot = %v, %v; want dev-3, the only one without a session", slot.Path, err)
+	f.branch("me/new")
+	res, err := f.repo.Checkout(ctx, "me/new")
+	if err != nil || res.Path != f.slot(3) {
+		t.Fatalf("checkout = %v, %v; want dev-3, the only worktree without a session", res.Path, err)
 	}
 }
 

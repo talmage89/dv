@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // changedFixture is a fixture whose dev-1 holds me/work, one commit ahead of
@@ -369,6 +370,61 @@ func TestPoolChangesRunningAtOnceTakeTurns(t *testing.T) {
 		if got := f.git(f.main, "show", "--name-only", "--format=", stashes[i]+"^3"); got != file {
 			t.Fatalf("stash %s holds %q, want %s", stashes[i], got, file)
 		}
+	}
+}
+
+// stalledRuntime is an agent runtime that does not answer until released.
+type stalledRuntime struct {
+	asked, release chan struct{}
+}
+
+func (stalledRuntime) Name() string    { return "stalled" }
+func (stalledRuntime) Installed() bool { return true }
+func (r stalledRuntime) Sessions(ctx context.Context) ([]Session, error) {
+	select {
+	case r.asked <- struct{}{}:
+	default:
+	}
+	select {
+	case <-r.release:
+	case <-ctx.Done():
+	}
+	return nil, nil
+}
+
+// A checkout asks the agent runtimes which worktrees have sessions. Asking
+// can take seconds, and other actions' git work goes on meanwhile.
+func TestASlowRuntimeHoldsUpNoOtherAction(t *testing.T) {
+	f := newFixture(t, 2)
+	ctx := context.Background()
+	f.git(f.slot(1), "checkout", "-q", "-b", "me/a", "origin/main")
+	f.branch("me/b")
+	stalled := stalledRuntime{asked: make(chan struct{}, 1), release: make(chan struct{})}
+	registerRuntimes(t, stalled)
+
+	checkout := make(chan error, 1)
+	go func() {
+		_, err := f.repo.Checkout(ctx, "me/b")
+		checkout <- err
+	}()
+	<-stalled.asked
+	detach := make(chan error, 1)
+	go func() {
+		_, err := f.repo.Detach(ctx, "me/a", RefuseChanges)
+		detach <- err
+	}()
+	select {
+	case err := <-detach:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the detach waited for the checkout's question to the runtimes")
+	}
+
+	close(stalled.release)
+	if err := <-checkout; err != nil {
+		t.Fatal(err)
 	}
 }
 

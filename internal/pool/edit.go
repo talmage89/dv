@@ -111,7 +111,7 @@ func (s *Snapshot) eachSlot(fn func(*Slot)) {
 // NextFreeSlot returns the worktree the next checkout would land in, judged
 // from the caller's latest statuses and sessions rather than fresh reads, so
 // an interface can show it before git runs; a worktree whose status is not
-// known yet counts as clean. FreeSlot decides for real, by the same rule.
+// known yet counts as clean. Checkout decides for real, by the same rule.
 func (s *Snapshot) NextFreeSlot(statuses map[string]Status, sessions map[string][]Session) (Slot, bool) {
 	return s.firstFreeSlot(sessions, func(path string) Status { return statuses[path] })
 }

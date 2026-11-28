@@ -53,7 +53,7 @@ func TestEditsShowAnActionLandedWithoutChangingTheSnapshot(t *testing.T) {
 	}
 }
 
-func TestNextFreeSlotAgreesWithFreeSlot(t *testing.T) {
+func TestNextFreeSlotAgreesWithTheSlotCheckoutChooses(t *testing.T) {
 	f := newFixture(t, 4)
 	ctx := context.Background()
 	f.git(f.slot(1), "checkout", "-q", "-b", "me/out", "origin/main")
@@ -70,7 +70,8 @@ func TestNextFreeSlotAgreesWithFreeSlot(t *testing.T) {
 	if !ok || predicted.Path != f.slot(4) {
 		t.Fatalf("predicted %v, %v; want dev-4", predicted.Path, ok)
 	}
-	if actual, err := f.repo.FreeSlot(ctx, snap); err != nil || actual.Path != predicted.Path {
-		t.Fatalf("FreeSlot chose %v, %v; the prediction said %s", actual.Path, err, predicted.Path)
+	f.branch("me/next")
+	if actual, err := f.repo.Checkout(ctx, "me/next"); err != nil || actual.Path != predicted.Path {
+		t.Fatalf("checkout chose %v, %v; the prediction said %s", actual.Path, err, predicted.Path)
 	}
 }
