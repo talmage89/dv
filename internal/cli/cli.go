@@ -155,7 +155,7 @@ func (s *session) withRepo(fn func(*pool.Repo) int) int {
 	}
 	in, ok := location.(config.InContext)
 	if !ok {
-		return fail(notInContext(location, basis))
+		return fail(notInContext(s.ctx, location, basis))
 	}
 	repo, err := s.open(in.Context)
 	if err != nil {
@@ -178,8 +178,9 @@ func (s *session) open(dvContext config.Context) (*pool.Repo, error) {
 
 // notInContext explains why the command line refuses to run where dv stands,
 // naming the contexts it could run in.
-func notInContext(location config.Location, basis config.Basis) error {
-	registered, err := config.Contexts()
+func notInContext(ctx context.Context, location config.Location, basis config.Basis) error {
+	// locate has warned about any context it left out.
+	registered, _, err := config.Contexts(ctx)
 	if err != nil {
 		return err
 	}

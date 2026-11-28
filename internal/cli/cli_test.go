@@ -175,6 +175,25 @@ func TestOutsideAContextTheCommandLineNamesTheContexts(t *testing.T) {
 	}
 }
 
+// Another context's broken settings file costs a warning naming it, not the
+// command.
+func TestAnUnreadableContextOnlyWarns(t *testing.T) {
+	r := testrepo.New(t, 1)
+	docs := testrepo.Build(t, filepath.Join(r.Dir, "docs"), testrepo.Beside, 0)
+	broken := docs.Register("docs")
+	if err := os.WriteFile(broken.File().Path, []byte("[dv\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var code int
+	out := captureStderr(t, func() {
+		captureStdout(t, func() { code = Main(context.Background(), []string{"ls"}, "test") })
+	})
+	want := "dv: left out the context docs until its settings file is fixed: read " + broken.File().Path
+	if code != 0 || !strings.HasPrefix(out, want) {
+		t.Fatalf("exit %d, stderr %q, want it to start %q", code, out, want)
+	}
+}
+
 func TestConfigWritesEachKeyInItsScope(t *testing.T) {
 	r := testrepo.New(t, 1)
 	silence(t)

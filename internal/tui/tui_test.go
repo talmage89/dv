@@ -24,7 +24,7 @@ func newTestApp(t testing.TB) *App {
 func newTestAppWith(t testing.TB, opts Options) *App {
 	t.Helper()
 	ctx := context.Background()
-	location, _, err := config.Resolve(ctx, "")
+	location, _, _, err := config.Resolve(ctx, "")
 	if err != nil {
 		t.Fatal(err)
 	}

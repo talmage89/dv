@@ -50,8 +50,9 @@ const (
 // Resolve finds where dv works: from the selector when one is given (empty
 // means none), else from $DEV_REPO, else from the working directory. A
 // selector or $DEV_REPO that names nothing is an error; a working directory
-// that cannot be read counts as Elsewhere.
-func Resolve(ctx context.Context, selector string) (Location, Basis, error) {
+// that cannot be read counts as Elsewhere. Like Locate, it reports the
+// contexts it left out because their settings files cannot be read.
+func Resolve(ctx context.Context, selector string) (Location, Basis, []UnreadableContext, error) {
 	selector, basis := selection(selector)
 	switch basis {
 	case FromWorkingDirectory:
@@ -64,19 +65,19 @@ func Resolve(ctx context.Context, selector string) (Location, Basis, error) {
 		if err != nil {
 			// A deleted working directory is in no context, which the caller
 			// explains better than this error.
-			return Elsewhere{}, basis, nil //nolint:nilerr
+			return Elsewhere{}, basis, nil, nil //nolint:nilerr
 		}
-		location, err := Locate(ctx, dir)
-		return location, basis, err
+		location, unreadable, err := Locate(ctx, dir)
+		return location, basis, unreadable, err
 	case FromEnvironment:
-		location, err := Select(ctx, selector)
+		location, unreadable, err := Select(ctx, selector)
 		if err != nil {
 			err = fmt.Errorf("$%s: %w", SelectorEnvVar, err)
 		}
-		return location, basis, err
+		return location, basis, unreadable, err
 	default:
-		location, err := Select(ctx, selector)
-		return location, basis, err
+		location, unreadable, err := Select(ctx, selector)
+		return location, basis, unreadable, err
 	}
 }
 
@@ -94,21 +95,22 @@ func selection(selector string) (string, Basis) {
 
 // Select resolves a selector: a registered context's name, else a path,
 // which resolves as Locate does from that path (or from a file's directory).
-// A selector that is neither is an error.
-func Select(ctx context.Context, selector string) (Location, error) {
+// A selector that is neither is an error. A name picks its context without
+// matching any, so it leaves none out.
+func Select(ctx context.Context, selector string) (Location, []UnreadableContext, error) {
 	named, found, err := Lookup(selector)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if found {
-		return InContext{Context: named}, nil
+		return InContext{Context: named}, nil, nil
 	}
 	dir, err := selectedDir(selector)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("no context is named %s, and no such path exists", selector)
+		return nil, nil, fmt.Errorf("no context is named %s, and no such path exists", selector)
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	return Locate(ctx, dir)
 }
@@ -133,28 +135,29 @@ func selectedDir(selector string) (string, error) {
 // pool directory. When several contexts match, the one matched at the deepest
 // directory wins; at equal depth a repository match beats a pool match, and
 // then names decide in order. Paths compare as the directories they are, so
-// symlinks and letter case cannot hide a match.
-func Locate(ctx context.Context, dir string) (Location, error) {
+// symlinks and letter case cannot hide a match. A context whose settings file
+// cannot be read is left out and reported, so it never stops dv elsewhere.
+func Locate(ctx context.Context, dir string) (Location, []UnreadableContext, error) {
 	absolute, err := filepath.Abs(dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	physical, err := filepath.EvalSymlinks(absolute)
 	if err != nil {
-		return nil, fmt.Errorf("locate %s: %w", dir, err)
+		return nil, nil, fmt.Errorf("locate %s: %w", dir, err)
 	}
 	ancestors := ancestorsOf(physical)
 	repositories, err := repositoriesAt(ctx, physical)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	existing, err := readRegistrations(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	var best match
-	for _, candidate := range existing {
+	for _, candidate := range existing.readable {
 		for _, found := range []match{
 			matchRepository(ctx, candidate, repositories, ancestors),
 			matchPool(candidate, ancestors),
@@ -167,15 +170,15 @@ func Locate(ctx context.Context, dir string) (Location, error) {
 
 	switch {
 	case best.kind != noMatch:
-		return InContext{Context: best.context}, nil
+		return InContext{Context: best.context}, existing.unreadable, nil
 	case len(repositories) > 0:
 		main, err := mainWorktree(ctx, repositories[0].toplevel)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return InRepository{Main: main}, nil
+		return InRepository{Main: main}, existing.unreadable, nil
 	default:
-		return Elsewhere{}, nil
+		return Elsewhere{}, existing.unreadable, nil
 	}
 }
 

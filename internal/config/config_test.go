@@ -306,7 +306,7 @@ func TestRecentListsMostRecentlyOpenedFirst(t *testing.T) {
 	if err := second.MarkOpened(); err != nil {
 		t.Fatal(err)
 	}
-	registered, err := Contexts()
+	registered, _, err := Contexts(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

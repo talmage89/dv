@@ -246,7 +246,7 @@ func TestUpgradeWithNoRepositoryCarriesTheSharedSettings(t *testing.T) {
 	if !slices.Equal(upgraded.Shared, []config.Key{config.KeyUser}) {
 		t.Fatalf("shared = %v", upgraded.Shared)
 	}
-	if registered, _ := config.Contexts(); len(registered) != 0 {
+	if registered, _, _ := config.Contexts(context.Background()); len(registered) != 0 {
 		t.Fatalf("contexts = %v", registered)
 	}
 }
@@ -336,7 +336,7 @@ func TestUpgradeWithoutDevResumesARunKilledMidway(t *testing.T) {
 	if repository := asContext(t, mustUpgrade(t)); repository.Context.Name() != "app" {
 		t.Fatalf("after a kill before the shared file, repository = %+v", repository)
 	}
-	if registered, _ := config.Contexts(); len(registered) != 1 {
+	if registered, _, _ := config.Contexts(context.Background()); len(registered) != 1 {
 		t.Fatalf("contexts = %v", registered)
 	}
 }
@@ -423,7 +423,7 @@ func TestUpgradeReportsARepositoryThatCannotBeAContext(t *testing.T) {
 			if !slices.Equal(upgraded.Shared, []config.Key{config.KeyUser}) {
 				t.Fatalf("shared = %v", upgraded.Shared)
 			}
-			if registered, _ := config.Contexts(); len(registered) != 0 {
+			if registered, _, _ := config.Contexts(context.Background()); len(registered) != 0 {
 				t.Fatalf("contexts = %v", registered)
 			}
 		})
@@ -458,7 +458,7 @@ func TestUpgradeCompletesARunKilledMidway(t *testing.T) {
 	if after := tree(t, first.Context.Dir()); !maps.Equal(contextFiles, after) {
 		t.Fatalf("the context written before the kill changed:\nbefore %v\nafter  %v", contextFiles, after)
 	}
-	if registered, _ := config.Contexts(); len(registered) != 1 {
+	if registered, _, _ := config.Contexts(context.Background()); len(registered) != 1 {
 		t.Fatalf("contexts = %v", registered)
 	}
 }
@@ -553,7 +553,7 @@ func TestRacingUpgradesWriteOnce(t *testing.T) {
 	if upgradedBy != 1 {
 		t.Fatalf("%d processes upgraded", upgradedBy)
 	}
-	registered, err := config.Contexts()
+	registered, _, err := config.Contexts(context.Background())
 	if err != nil || len(registered) != 1 {
 		t.Fatalf("contexts = %v, %v", registered, err)
 	}

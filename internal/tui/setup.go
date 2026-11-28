@@ -41,7 +41,8 @@ func RunSetup(ctx context.Context, suggestion string, progOpts ...tea.ProgramOpt
 	in.CursorEnd()
 	in.Focus()
 
-	registered, err := config.Contexts()
+	// dv warned about any context it left out before set-up opened.
+	registered, _, err := config.Contexts(ctx)
 	if err != nil {
 		return config.Context{}, false, err
 	}
@@ -92,7 +93,7 @@ func (m *setupModel) choose(typed string) (config.Context, error) {
 	if typed == "" {
 		return config.Context{}, errors.New("type the path of a clone")
 	}
-	location, err := config.Select(m.ctx, typed)
+	location, _, err := config.Select(m.ctx, typed)
 	if err != nil {
 		return config.Context{}, err
 	}

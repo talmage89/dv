@@ -14,7 +14,7 @@ import (
 // locateIn fails the test unless dir resolves into the context named want.
 func locateIn(t *testing.T, dir, want string) {
 	t.Helper()
-	location, err := config.Locate(context.Background(), dir)
+	location, _, err := config.Locate(context.Background(), dir)
 	if err != nil {
 		t.Fatalf("Locate(%s): %v", dir, err)
 	}
@@ -58,7 +58,7 @@ func TestLocateBeside(t *testing.T) {
 		locateIn(t, dir, "app")
 	}
 	// The directory holding both the clone and its pool is in neither.
-	if location, _ := config.Locate(context.Background(), home); location != (config.Elsewhere{}) {
+	if location, _, _ := config.Locate(context.Background(), home); location != (config.Elsewhere{}) {
 		t.Fatalf("the clone's parent resolves to %#v", location)
 	}
 }
@@ -92,7 +92,7 @@ func TestLocateUnregisteredSubmoduleOffersItsWorkingTree(t *testing.T) {
 	r.Git(r.Main, "submodule", "add", "-q", library.Main, "vendor/library")
 	submodule := filepath.Join(r.Main, "vendor", "library")
 	for _, dir := range []string{submodule, mkdir(t, filepath.Join(submodule, "docs"))} {
-		location, err := config.Locate(context.Background(), dir)
+		location, _, err := config.Locate(context.Background(), dir)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -115,7 +115,7 @@ func TestLocateUnregisteredRepository(t *testing.T) {
 	registered.Register("registered")
 	r := testrepo.Build(t, filepath.Join(home, "other"), testrepo.Beside, 1)
 	for _, dir := range []string{r.Main, r.Slot(1)} {
-		location, err := config.Locate(context.Background(), dir)
+		location, _, err := config.Locate(context.Background(), dir)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -123,7 +123,7 @@ func TestLocateUnregisteredRepository(t *testing.T) {
 			t.Fatalf("Locate(%s) = %#v, want the unregistered repository at %s", dir, location, r.Main)
 		}
 	}
-	location, err := config.Locate(context.Background(), mkdir(t, filepath.Join(home, "plain")))
+	location, _, err := config.Locate(context.Background(), mkdir(t, filepath.Join(home, "plain")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +206,7 @@ func TestSelectByNameOrPath(t *testing.T) {
 	r.Register("app")
 	ctx := context.Background()
 	for _, selector := range []string{"app", r.Slot(1), filepath.Join(r.Main, "README.md")} {
-		location, err := config.Select(ctx, selector)
+		location, _, err := config.Select(ctx, selector)
 		if err != nil {
 			t.Fatalf("Select(%s): %v", selector, err)
 		}
@@ -214,7 +214,7 @@ func TestSelectByNameOrPath(t *testing.T) {
 			t.Fatalf("Select(%s) = %#v", selector, location)
 		}
 	}
-	if _, err := config.Select(ctx, "no-such-context"); err == nil || !strings.Contains(err.Error(), "no context is named no-such-context") {
+	if _, _, err := config.Select(ctx, "no-such-context"); err == nil || !strings.Contains(err.Error(), "no context is named no-such-context") {
 		t.Fatalf("an unknown name gave %v", err)
 	}
 }
@@ -230,7 +230,7 @@ func TestResolvePrecedence(t *testing.T) {
 
 	resolved := func(selector string) (string, config.Basis) {
 		t.Helper()
-		location, basis, err := config.Resolve(ctx, selector)
+		location, basis, _, err := config.Resolve(ctx, selector)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -251,7 +251,7 @@ func TestResolvePrecedence(t *testing.T) {
 		t.Errorf("with a selector and DEV_REPO: %s, %v", name, basis)
 	}
 	t.Setenv(config.SelectorEnvVar, "nowhere")
-	if _, _, err := config.Resolve(ctx, ""); err == nil || !strings.Contains(err.Error(), "$DEV_REPO") {
+	if _, _, _, err := config.Resolve(ctx, ""); err == nil || !strings.Contains(err.Error(), "$DEV_REPO") {
 		t.Errorf("a DEV_REPO that names nothing gave %v", err)
 	}
 }
@@ -265,7 +265,7 @@ func TestResolveFromADeletedWorkingDirectory(t *testing.T) {
 	if err := os.Remove(gone); err != nil {
 		t.Fatal(err)
 	}
-	location, basis, err := config.Resolve(context.Background(), "")
+	location, basis, _, err := config.Resolve(context.Background(), "")
 	if err != nil || location != (config.Elsewhere{}) || basis != config.FromWorkingDirectory {
 		t.Fatalf("Resolve = %#v, %v, %v; want Elsewhere from the working directory", location, basis, err)
 	}
@@ -316,7 +316,7 @@ func TestRegisterRefusesWhatAnotherContextClaims(t *testing.T) {
 			t.Errorf("registered %s", what)
 		}
 	}
-	registered, err := config.Contexts()
+	registered, _, err := config.Contexts(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -348,7 +348,7 @@ func TestForgetLeavesTheRepositoryAlone(t *testing.T) {
 			t.Fatalf("forgetting touched %s: %v", dir, err)
 		}
 	}
-	location, err := config.Locate(context.Background(), r.Main)
+	location, _, err := config.Locate(context.Background(), r.Main)
 	if err != nil {
 		t.Fatal(err)
 	}

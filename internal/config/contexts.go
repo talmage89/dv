@@ -92,8 +92,38 @@ func (c Context) ExecHistoryPath() string { return filepath.Join(c.dir, "exec-hi
 func contextsDir() (string, error) { return settingsPath("contexts") }
 
 // Contexts lists every registered context, most recently opened first.
-// Contexts never opened follow, by name.
-func Contexts() ([]Context, error) {
+// Contexts never opened follow, by name. A context whose settings file cannot
+// be read is left out of the list and reported among the unreadable.
+func Contexts(ctx context.Context) ([]Context, []UnreadableContext, error) {
+	read, err := readRegistrations(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	listed := make([]Context, len(read.readable))
+	for i, registered := range read.readable {
+		listed[i] = registered.context
+	}
+	opened, err := LastOpened()
+	if err != nil {
+		return nil, nil, err
+	}
+	slices.SortStableFunc(listed, func(a, b Context) int {
+		return opened[b.name].Compare(opened[a.name])
+	})
+	return listed, read.unreadable, nil
+}
+
+// UnreadableContext is a registered context whose settings file dv cannot
+// read. dv leaves it out of matching and listing until the file is fixed, so
+// one broken file never stops dv elsewhere, and it can still be forgotten.
+type UnreadableContext struct {
+	Context Context
+	Err     error // what is wrong, naming the file
+}
+
+// registeredContexts lists every context's directory in the settings
+// directory, by name.
+func registeredContexts() ([]Context, error) {
 	dir, err := contextsDir()
 	if err != nil {
 		return nil, err
@@ -111,13 +141,6 @@ func Contexts() ([]Context, error) {
 			registered = append(registered, Context{name: entry.Name(), dir: filepath.Join(dir, entry.Name())})
 		}
 	}
-	opened, err := LastOpened()
-	if err != nil {
-		return nil, err
-	}
-	slices.SortStableFunc(registered, func(a, b Context) int {
-		return opened[b.name].Compare(opened[a.name])
-	})
 	return registered, nil
 }
 
@@ -302,15 +325,20 @@ func checkUnclaimed(ctx context.Context, claim Registration) error {
 	if err != nil {
 		return err
 	}
+	// A context whose file cannot be read still holds its name.
+	_, nameTaken, err := Lookup(claim.Name)
+	if err != nil {
+		return err
+	}
+	if nameTaken {
+		return fmt.Errorf("a context named %s already exists; choose another name", claim.Name)
+	}
 	claimedRepository, err := commonDirInfo(ctx, claim.Main)
 	if err != nil {
 		return err
 	}
 	claimedRoot, claimedRootErr := os.Stat(claim.Root)
-	for _, other := range existing {
-		if other.Name == claim.Name {
-			return fmt.Errorf("a context named %s already exists; choose another name", claim.Name)
-		}
+	for _, other := range existing.readable {
 		if other.holdsRepository(ctx, claimedRepository) {
 			return fmt.Errorf("%s is already registered as the context %s", claim.Main, other.Name)
 		}
@@ -336,7 +364,7 @@ func contextOf(ctx context.Context, main string) (Context, bool, error) {
 	if err != nil {
 		return Context{}, false, err
 	}
-	for _, candidate := range existing {
+	for _, candidate := range existing.readable {
 		if candidate.holdsRepository(ctx, repository) {
 			return candidate.context, true, nil
 		}
@@ -357,13 +385,20 @@ type registeredContext struct {
 	context Context
 }
 
+// registrations is every registered context's registration as read back,
+// apart from the contexts whose settings files could not be read.
+type registrations struct {
+	readable   []registeredContext
+	unreadable []UnreadableContext
+}
+
 // readRegistrations reads back every registered context's registration. Each
 // read is a git process and resolving where dv stands reads them all, so they
 // run at once.
-func readRegistrations(ctx context.Context) ([]registeredContext, error) {
-	contexts, err := Contexts()
+func readRegistrations(ctx context.Context) (registrations, error) {
+	contexts, err := registeredContexts()
 	if err != nil {
-		return nil, err
+		return registrations{}, err
 	}
 	all := make([]registeredContext, len(contexts))
 	failures := make([]error, len(contexts))
@@ -375,10 +410,16 @@ func readRegistrations(ctx context.Context) ([]registeredContext, error) {
 		})
 	}
 	reads.Wait()
-	if err := errors.Join(failures...); err != nil {
-		return nil, err
+
+	var read registrations
+	for i, registered := range all {
+		if failures[i] != nil {
+			read.unreadable = append(read.unreadable, UnreadableContext{Context: registered.context, Err: failures[i]})
+			continue
+		}
+		read.readable = append(read.readable, registered)
 	}
-	return all, nil
+	return read, nil
 }
 
 // Forget deletes the context's directory in the settings directory, with its

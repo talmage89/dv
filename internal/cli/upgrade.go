@@ -13,7 +13,8 @@ import (
 // locate finds where dv works, from $DEV_REPO or the working directory. The
 // first time this version runs, it carries an older dv's settings into the
 // settings directory before it looks, so a repository the older dv managed
-// is a context by then, and returns the notice saying what it wrote.
+// is a context by then, and returns the notice saying what it wrote. It warns
+// at once about any context it had to leave out.
 func (s *session) locate() (notice []string, location config.Location, basis config.Basis, err error) {
 	upgraded, done, err := config.Upgrade(s.ctx, "")
 	if err != nil {
@@ -22,8 +23,17 @@ func (s *session) locate() (notice []string, location config.Location, basis con
 	if done {
 		notice = upgradeNotice(upgraded)
 	}
-	location, basis, err = config.Resolve(s.ctx, "")
+	location, basis, unreadable, err := config.Resolve(s.ctx, "")
+	warnUnreadable(unreadable)
 	return notice, location, basis, err
+}
+
+// warnUnreadable names each context dv left out because its settings file
+// cannot be read, and says what brings it back.
+func warnUnreadable(unreadable []config.UnreadableContext) {
+	for _, left := range unreadable {
+		fmt.Fprintf(os.Stderr, "dv: left out the context %s until its settings file is fixed: %v\n", left.Context.Name(), left.Err)
+	}
 }
 
 func printNotice(notice []string) {

@@ -277,7 +277,7 @@ func TestUpgradeKeepsEnvironmentOverrides(t *testing.T) {
 	t.Setenv("DEV_ROOT", filepath.Join(home, "elsewhere"))
 	t.Setenv("DEV_USER", "sam")
 	older := resolveOlder(t)
-	location, _, err := config.Resolve(context.Background(), "")
+	location, _, _, err := config.Resolve(context.Background(), "")
 	if err != nil {
 		t.Fatal(err)
 	}

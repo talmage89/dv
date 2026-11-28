@@ -53,6 +53,50 @@ func TestUpgradeCarriesAHiddenClone(t *testing.T) {
 	}
 }
 
+// One context's broken settings file leaves that context out of matching and
+// listing, reported with its file, and stops dv nowhere else; it can still be
+// forgotten.
+func TestAnUnreadableContextIsLeftOut(t *testing.T) {
+	home := testrepo.Isolate(t)
+	app := testrepo.Build(t, filepath.Join(home, "a"), testrepo.Beside, 1)
+	app.Register("app")
+	docs := testrepo.Build(t, filepath.Join(home, "d"), testrepo.Beside, 1)
+	broken := docs.Register("docs")
+	writeFile(t, broken.File().Path, "[dv\n\tmain = "+docs.Main+"\n")
+	ctx := context.Background()
+	reportsDocs := func(unreadable []config.UnreadableContext) bool {
+		return len(unreadable) == 1 && unreadable[0].Context.Name() == "docs" &&
+			strings.Contains(unreadable[0].Err.Error(), broken.File().Path)
+	}
+
+	location, unreadable, err := config.Locate(ctx, app.Slot(1))
+	if err != nil {
+		t.Fatalf("a broken docs file stops dv in app: %v", err)
+	}
+	if in, ok := location.(config.InContext); !ok || in.Context.Name() != "app" || !reportsDocs(unreadable) {
+		t.Fatalf("Locate in app = %#v, unreadable %v", location, unreadable)
+	}
+	location, _, err = config.Locate(ctx, docs.Main)
+	if err != nil || location != (config.InRepository{Main: docs.Main}) {
+		t.Fatalf("Locate in docs = %#v, %v; want its clone left out of matching", location, err)
+	}
+	listed, unreadable, err := config.Contexts(ctx)
+	if err != nil || len(listed) != 1 || listed[0].Name() != "app" || !reportsDocs(unreadable) {
+		t.Fatalf("Contexts = %v, unreadable %v, %v", listed, unreadable, err)
+	}
+
+	held, found, err := config.Lookup("docs")
+	if err != nil || !found {
+		t.Fatalf("Lookup(docs) = %v, %v", found, err)
+	}
+	if err := held.Forget(); err != nil {
+		t.Fatalf("forgetting the unreadable context: %v", err)
+	}
+	if listed, unreadable, err := config.Contexts(ctx); err != nil || len(listed) != 1 || len(unreadable) != 0 {
+		t.Fatalf("after forgetting it, Contexts = %v, unreadable %v, %v", listed, unreadable, err)
+	}
+}
+
 // Writers of one env suffix each stage their own file, so none fails for
 // another's rename and the suffix ends as one whole write.
 func TestConcurrentEnvSuffixWritersNeverCollide(t *testing.T) {
