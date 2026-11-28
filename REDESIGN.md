@@ -98,11 +98,15 @@ Each repository dv manages is a context. Every setting lives in one directory, s
 into a repository.
 
 - **Where you stand picks the context.** dv opens a context from any worktree of its repository
-  (matched by the shared `.git` directory), from a submodule of such a worktree, or from anywhere
-  under its pool directory that is outside every git repository. With the nested template the pool
-  directory holds the clone as well, so dv opens the context from that directory itself. Inside a
-  clone that is not a context, dv is in a repository that is not a context, whatever pool directory
-  the clone sits under. When two contexts match, the deeper one wins.
+  (matched by the shared `.git` directory), from a submodule in one that no context holds, and from
+  its pool directory itself or a plain directory under it; when two pool directories hold the place,
+  the deeper one wins. Where a git repository and a pool directory both hold it, the deeper of the two
+  decides, and a repository whose top level is the pool directory counts as the deeper: a clone no
+  context holds, sitting in a context's pool directory, is not a context, while a pool directory
+  inside an enclosing repository, such as a home directory kept in git, still opens its context. With
+  the nested template the pool directory holds the clone as well, so dv opens the context from that
+  directory too. Inside the clone of a context whose settings file cannot be read, dv refuses and
+  names that file.
 - **Outside a context, the interface opens the picker.** It lists contexts most recently opened first,
   each with its pool directory, its counts (`12 checked out · 7 free`, read from `git worktree list`
   only) and when it was last opened. No session information. In a git repository that is not a context
@@ -335,5 +339,5 @@ Rulings and judgment calls made during delivery, newest last.
 - 2026-11-28, phase 1: discarding removes only files untracked under the branch's own ignore rules that are still untracked after the worktree moves, never through a symlink and never a directory; a file the branch ignores but the base tracks takes the base's copy, and copy says so.
 - 2026-11-28, phase 1: quitting while git works keeps the interface drawing and says what it waits for; a second ctrl+c cancels that work and a third closes the interface; failures that arrive after it closes print on stderr. Cancelling git sends SIGTERM and kills after two seconds.
 - 2026-11-28, phase 1: undoing a cancelled action runs to completion, and puts stashed changes back only into a clean worktree.
-- 2026-11-28, owner: the repository dv stands in wins over a pool-directory match; a clone that is not a context is never acted on as the surrounding pool's context. A broken context file is named, never fallen through.
+- 2026-11-28, owner: the repository dv stands in wins over a pool-directory match; a clone that is not a context is never acted on as the surrounding pool's context. A broken context file is named, never fallen through. Refined by the managing agent the same day: the deeper of the repository's top level and the pool directory decides, so a pool inside an enclosing repository (a home directory kept in git) still opens its context.
 - 2026-11-28, owner: phase 2 runs a trimmed chain: architecture and clean in one pass, high effort except assessment, one assessment and fix, a second assessment only where a fix touches discard, stash or remove.

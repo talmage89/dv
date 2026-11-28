@@ -127,14 +127,14 @@ func TestCheckAppliesRegistersRulesBeforeAnythingChanges(t *testing.T) {
 	}
 }
 
-// One context's broken settings file leaves that context out of matching and
-// listing, reported with its file, and stops dv nowhere else; it can still be
-// forgotten.
+// One context's broken settings file leaves that context out of listing,
+// reported with its file, and stops dv only in that context's own clone,
+// where it names the file; the context can still be forgotten.
 func TestAnUnreadableContextIsLeftOut(t *testing.T) {
 	home := testrepo.Isolate(t)
 	app := testrepo.Build(t, filepath.Join(home, "a"), testrepo.Beside, 1)
 	app.Register("app")
-	docs := testrepo.Build(t, filepath.Join(home, "d"), testrepo.Beside, 1)
+	docs := testrepo.BuildClone(t, filepath.Join(home, "d"), "docs", 1)
 	broken := docs.Register("docs")
 	writeFile(t, broken.File().Path, "[dv\n\tmain = "+docs.Main+"\n")
 	ctx := context.Background()
@@ -150,10 +150,7 @@ func TestAnUnreadableContextIsLeftOut(t *testing.T) {
 	if in, ok := location.(config.InContext); !ok || in.Context.Name() != "app" || !reportsDocs(unreadable) {
 		t.Fatalf("Locate in app = %#v, unreadable %v", location, unreadable)
 	}
-	location, _, err = config.Locate(ctx, docs.Main)
-	if err != nil || location != (config.InRepository{Main: docs.Main}) {
-		t.Fatalf("Locate in docs = %#v, %v; want its clone left out of matching", location, err)
-	}
+	refusesNamingTheBrokenFile(t, docs.Slot(1), docs.Main, broken)
 	listed, unreadable, err := config.Contexts(ctx)
 	if err != nil || len(listed) != 1 || listed[0].Name() != "app" || !reportsDocs(unreadable) {
 		t.Fatalf("Contexts = %v, unreadable %v, %v", listed, unreadable, err)
@@ -217,6 +214,37 @@ func TestNothingIsRegisteredWhileAContextIsUnreadable(t *testing.T) {
 		t.Fatal(err)
 	}
 	locateIn(t, held.Slot(1), "my-project")
+}
+
+// dv config main and root place a context, so, like registration, they wait
+// while any context's settings file cannot be read: that context may hold
+// the repository or pool directory they would give away.
+func TestNoContextIsPlacedWhileAContextIsUnreadable(t *testing.T) {
+	home := testrepo.Isolate(t)
+	ctx := context.Background()
+	app := testrepo.BuildClone(t, filepath.Join(home, "a"), "app", 0)
+	placed := app.Register("app")
+	held := testrepo.BuildClone(t, filepath.Join(home, "h"), "docs", 0)
+	broken := held.Register("docs")
+	fixed := "[dv]\n\tmain = " + held.Main + "\n\troot = " + held.Root + "\n\tprefix = dev-\n"
+	writeFile(t, broken.File().Path, "[dv\n")
+
+	for key, value := range map[config.Key]string{config.KeyMain: held.Main, config.KeyRoot: held.Root} {
+		err := config.Set(ctx, placed.File(), key, value)
+		want := "dv changes no context's " + string(key) + " while a context's settings file cannot be read: read " + broken.File().Path
+		if err == nil || !strings.HasPrefix(err.Error(), want) || !strings.HasSuffix(err.Error(), "fix that file or forget the context docs") {
+			t.Fatalf("Set %s while docs is unreadable: %v; want a refusal starting %q", key, err, want)
+		}
+	}
+	if registration, err := placed.Registration(ctx); err != nil || registration.Main != app.Main || registration.Root != app.Root {
+		t.Fatalf("app's registration = %+v, %v; want it unchanged", registration, err)
+	}
+
+	writeFile(t, broken.File().Path, fixed)
+	elsewhere := filepath.Join(home, "pools", "app")
+	if err := config.Set(ctx, placed.File(), config.KeyRoot, elsewhere); err != nil {
+		t.Fatalf("Set root once docs is fixed: %v", err)
+	}
 }
 
 // Writers of one env suffix each stage their own file, so none fails for

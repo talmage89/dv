@@ -275,8 +275,10 @@ func Set(ctx context.Context, file File, key Key, value string) error {
 
 // setPlacement writes where a context lives, its main clone or its pool
 // directory, after refusing a value another context already has, by the rule
-// Register applies: dv could not tell two such contexts apart. It holds the
-// settings lock, so no registration claims the value meanwhile.
+// Register applies: dv could not tell two such contexts apart. Like Register,
+// it refuses any value while a context's settings file cannot be read, since
+// that context may hold it. It holds the settings lock, so no registration
+// claims the value meanwhile.
 func setPlacement(ctx context.Context, file File, key Key, value string) error {
 	unlock, err := lockSettings()
 	if err != nil {
@@ -285,6 +287,9 @@ func setPlacement(ctx context.Context, file File, key Key, value string) error {
 	defer unlock()
 	existing, err := readRegistrations(ctx)
 	if err != nil {
+		return err
+	}
+	if err := existing.refuseUnreadable("dv changes no context's " + string(key)); err != nil {
 		return err
 	}
 	others := existing.except(filepath.Dir(file.Path))

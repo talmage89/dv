@@ -83,7 +83,7 @@ func specs() []Spec {
 		{Key: KeyMain, Scope: ScopeContext, Kind: KindPath, Label: "Main clone",
 			Help: "The clone's main worktree. dv opens this context from any worktree of its repository."},
 		{Key: KeyRoot, Scope: ScopeContext, Kind: KindPath, Label: "Worktree root", EnvVar: "DEV_ROOT",
-			Help: "The pool directory, holding the pooled worktrees. dv opens this context from anywhere under it.",
+			Help: "The pool directory, holding the pooled worktrees. dv opens this context from anywhere under it that is not inside a git repository deeper than it.",
 			Default: func(c *Config) string {
 				if main := c.String(KeyMain); main != "" {
 					return besideRoot(main)
