@@ -226,6 +226,10 @@ func TestPredictedStatusesWaitForAStatusReadAfterTheWork(t *testing.T) {
 	if len(a.actions) != 0 || a.statuses[r.Slot(1)].Dirty {
 		t.Fatalf("actions = %d, status = %+v; want git's clean status to take over", len(a.actions), a.statuses[r.Slot(1)])
 	}
+	a.Update(earlier)
+	if a.statuses[r.Slot(1)].Dirty {
+		t.Fatal("a status read requested before the action replaced its settled result")
+	}
 }
 
 func mustFind[T tea.Msg](t *testing.T, cmd tea.Cmd) T {

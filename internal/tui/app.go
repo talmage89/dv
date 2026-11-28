@@ -87,6 +87,7 @@ type App struct {
 		snap     *pool.Snapshot
 		read     int // the snapshot read that produced snap
 		statuses map[string]pool.Status
+		passes   map[string]int // the status pass that produced each of statuses
 	}
 	snap          *pool.Snapshot
 	statuses      map[string]pool.Status
@@ -142,7 +143,7 @@ func newApp(ctx context.Context, cfg *config.Config, repo *pool.Repo, opts Optio
 		agents:   agentRuntimeInstalled(),
 		spinner:  spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(plain)),
 	}
-	a.observed.snap, a.observed.statuses = snap, cache.Statuses
+	a.observed.snap, a.observed.statuses, a.observed.passes = snap, cache.Statuses, map[string]int{}
 	a.reshow()
 	a.pruneCache()
 	for _, warning := range keys.Warnings {
@@ -544,8 +545,14 @@ func (a *App) replaceSnapshot(snap *pool.Snapshot) {
 	a.observeSnapshot(snap, a.snapshotReads)
 }
 
+// observeStatus takes status, from status pass number pass, as what git last
+// reported for the worktree at path, unless a pass requested later already
+// reported it.
 func (a *App) observeStatus(path string, status pool.Status, pass int) {
-	a.observed.statuses[path] = status
+	if pass < a.observed.passes[path] {
+		return
+	}
+	a.observed.statuses[path], a.observed.passes[path] = status, pass
 	for _, running := range a.actions {
 		for i := range running.steps {
 			if s := &running.steps[i]; s.finished && pass >= s.statusesAfter {
