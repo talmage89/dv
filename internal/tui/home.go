@@ -225,7 +225,7 @@ func (h *homeScreen) key(a *App, msg tea.KeyPressMsg) tea.Cmd {
 	case keys.Is(k, keymap.HomeScale):
 		return a.push(newScale(a))
 	case keys.Is(k, keymap.HomeRun):
-		return a.push(newRun())
+		return a.push(newRun(a))
 	case keys.Is(k, keymap.HomeConfig):
 		return a.push(newConfigScreen())
 	case keys.Is(k, keymap.HomeLog):

@@ -1,19 +1,24 @@
-// Package config resolves dv's settings. Each setting comes from, in order:
-// an environment variable (when it has one), `git config --global dev.<key>`,
-// or a built-in default. Values are persisted with `git config --global`, the
-// same store the bash version of dv used, so existing settings carry over.
+// Package config resolves dv's settings and the contexts they belong to.
+//
+// A context is a repository dv manages. Every setting lives in the settings
+// directory (see Dir), in git's config syntax under [dv], read and written
+// with `git config --file`: the shared file holds the settings for all
+// contexts, and each context's own file holds its per-context settings and
+// can override any shared one. A setting comes from, in order: its
+// environment variable (when it has one), the context's file, the shared file
+// (shared settings only), or a built-in default.
 package config
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-
-	"github.com/talmage89/dv/internal/gitx"
 )
 
 // Source says where a resolved value came from.
@@ -21,118 +26,13 @@ type Source int
 
 const (
 	SourceDefault Source = iota
-	SourceGit
+	SourceShared         // the shared settings file
+	SourceContext        // the context's own settings file
 	SourceEnv
-	SourceDerived // computed from other settings or the environment ($PWD)
 )
 
-// Key identifies a setting.
-type Key string
-
-const (
-	KeyRepo        Key = "repo"
-	KeyRoot        Key = "root"
-	KeyUser        Key = "user"
-	KeyPrefix      Key = "prefix"
-	KeyBase        Key = "base"
-	KeyEnvSource   Key = "envSource"
-	KeyEnvLine     Key = "envLine"
-	KeySyncEnv     Key = "syncEnv"
-	KeySyncClaude  Key = "syncClaude"
-	KeyParallelism Key = "runJobs"
-	KeyPalette     Key = "palette"
-	KeyEmails      Key = "emails"
-)
-
-// Spec describes a setting for the config screen and `dv config`.
-type Spec struct {
-	Key     Key
-	Label   string
-	Help    string
-	EnvVar  string
-	Bool    bool
-	Int     bool
-	Path    bool
-	Options []string // allowed values, for a choice setting
-	Default func(c *Config) string
-}
-
-// Specs lists every setting in display order. It is assigned in init because
-// some defaults resolve other settings through Get, which reads Specs.
-var Specs []Spec
-
-func init() {
-	Specs = specs()
-}
-
-func specs() []Spec {
-	return []Spec{
-		{Key: KeyRepo, Label: "Repository", Path: true, EnvVar: "DEV_REPO",
-			Help: "Any worktree of the repo dv manages. Falls back to the repo containing $PWD."},
-		{Key: KeyRoot, Label: "Worktree root", Path: true, EnvVar: "DEV_ROOT",
-			Help: "Directory holding the pooled worktrees. Defaults to <repo>-worktrees beside the main worktree.",
-			Default: func(c *Config) string {
-				if c.MainHint != "" {
-					return c.MainHint + "-worktrees"
-				}
-				return ""
-			}},
-		{Key: KeyUser, Label: "Branch namespace", EnvVar: "DEV_USER",
-			Help:    "Your branch prefix (user/…), suggested when a new branch name has none.",
-			Default: func(*Config) string { return os.Getenv("USER") }},
-		{Key: KeyPrefix, Label: "Worktree prefix",
-			Help:    "Pooled worktrees are named <prefix><n> inside the root.",
-			Default: func(*Config) string { return "dev-" }},
-		{Key: KeyBase, Label: "New branch base",
-			Help: "Ref new branches start from. Fetched before each new branch. Defaults to origin's default branch.",
-			Default: func(c *Config) string {
-				if ref, err := gitx.Run(context.Background(), c.MainHint, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"); err == nil && ref != "" {
-					return ref
-				}
-				return "origin/main"
-			}},
-		{Key: KeyEmails, Label: "Your emails",
-			Help: "Comma-separated commit author emails that make a branch yours. dv sweep frees worktrees holding branches without a commit by any of them.",
-			Default: func(c *Config) string {
-				email, _ := gitx.Run(context.Background(), c.MainHint, "config", "user.email")
-				return email
-			}},
-		{Key: KeySyncEnv, Label: "Sync .env", Bool: true,
-			Help:    "Keep each worktree's .env equal to the shared source plus its own line.",
-			Default: func(*Config) string { return "false" }},
-		{Key: KeyEnvSource, Label: ".env source", Path: true,
-			Help: "Shared .env copied into every worktree.",
-			Default: func(c *Config) string {
-				if root := c.Get(KeyRoot).Value; root != "" {
-					return filepath.Join(root, ".env")
-				}
-				return ""
-			}},
-		{Key: KeyEnvLine, Label: ".env extra line",
-			Help: "Appended to each worktree's .env, e.g. a per-worktree database URL. {name} is the worktree directory name."},
-		{Key: KeySyncClaude, Label: "Sync .claude", Bool: true,
-			Help:    "Symlink the main worktree's gitignored .claude files into every worktree.",
-			Default: func(*Config) string { return "true" }},
-		{Key: KeyParallelism, Label: "Run parallelism", Int: true,
-			Help:    "How many worktrees the run screen executes at once.",
-			Default: func(*Config) string { return "4" }},
-		{Key: KeyPalette, Label: "Selection color", Options: []string{"tide", "ember", "orchid", "mono"},
-			Help:    "The drifting gradient on the selected row: tide (teal to blue), ember (coral to amber), orchid (rose to violet), or mono (no color, no motion).",
-			Default: func(*Config) string { return "tide" }},
-	}
-}
-
-// SpecFor returns the spec for key.
-func SpecFor(key Key) (Spec, bool) {
-	for _, s := range Specs {
-		if s.Key == key {
-			return s, true
-		}
-	}
-	return Spec{}, false
-}
-
-// Value is a resolved setting.
+// Value is a resolved setting. A setting written on several lines, such as
+// jump, resolves to its lines joined by newlines.
 type Value struct {
 	Value  string
 	Source Source
@@ -144,77 +44,143 @@ func (v Value) SourceLabel() string {
 	switch v.Source {
 	case SourceEnv:
 		return "$" + v.EnvVar
-	case SourceGit:
-		return "git config"
-	case SourceDerived:
-		return "detected"
+	case SourceContext:
+		return "this context"
+	case SourceShared:
+		return "all contexts"
 	default:
 		return "default"
 	}
 }
 
-// Config is a snapshot of every setting.
+// Config is every setting as it applies in one place: inside a context, or
+// outside every context, where only shared settings have stored values.
 type Config struct {
-	values map[Key]Value
-	// MainHint is the main worktree path, filled in by the caller once the
-	// repo resolves, so path defaults can derive from it.
-	MainHint string
-	pwd      string
+	values     map[Key]Value // each setting's value from its environment variable or a file
+	shared     map[Key]Value // the shared file's values
+	overridden map[Key]bool  // shared settings the context's own file sets
 }
 
-// Load reads every setting from the environment and global git config.
-func Load(ctx context.Context) (*Config, error) {
-	c := &Config{values: map[Key]Value{}}
-	c.pwd, _ = os.Getwd()
-	stored, err := readGitConfig(ctx)
+// Load resolves every setting as it applies inside the context. Environment
+// overrides apply, since they are meant for the context dv works in; where
+// another context lives comes from Context.Registration.
+func Load(ctx context.Context, dvContext Context) (*Config, error) {
+	shared, err := readShared(ctx)
 	if err != nil {
 		return nil, err
 	}
-	for _, s := range Specs {
-		if s.EnvVar != "" {
-			if v := os.Getenv(s.EnvVar); v != "" {
-				c.values[s.Key] = Value{Value: v, Source: SourceEnv, EnvVar: s.EnvVar}
-				continue
-			}
-		}
-		if v, ok := stored[strings.ToLower(string(s.Key))]; ok && v != "" {
-			c.values[s.Key] = Value{Value: v, Source: SourceGit}
-		}
-	}
-	if _, ok := c.values[KeyRepo]; !ok && c.pwd != "" {
-		if top, err := gitx.Run(ctx, c.pwd, "rev-parse", "--show-toplevel"); err == nil {
-			c.values[KeyRepo] = Value{Value: top, Source: SourceDerived}
-		}
-	}
-	return c, nil
-}
-
-// readGitConfig returns every dev.* key from the global git config. Git
-// lowercases variable names in --get-regexp output, so keys are lowercased.
-func readGitConfig(ctx context.Context) (map[string]string, error) {
-	out, err := gitx.Run(ctx, "", "config", "--global", "--get-regexp", `^dev\.`)
+	own, err := readFile(ctx, dvContext.File().Path)
 	if err != nil {
-		// Exit 1 means no matching keys, and a missing ~/.gitconfig is fine.
-		if gitx.ExitCode(err) == 1 {
-			return map[string]string{}, nil
-		}
 		return nil, err
 	}
-	m := map[string]string{}
-	for _, line := range strings.Split(out, "\n") {
-		k, v, _ := strings.Cut(line, " ")
-		if k = strings.TrimPrefix(k, "dev."); k != "" {
-			m[strings.ToLower(k)] = v
-		}
-	}
-	return m, nil
+	return stored(shared, own).withEnvironment(), nil
 }
 
-// Get resolves key, falling back to its default.
+// LoadShared resolves the settings for all contexts, as they apply outside
+// any context, where no file supplies per-context settings.
+func LoadShared(ctx context.Context) (*Config, error) {
+	shared, err := readShared(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return stored(shared, nil).withEnvironment(), nil
+}
+
+func readShared(ctx context.Context) (map[string][]string, error) {
+	file, err := SharedFile()
+	if err != nil {
+		return nil, err
+	}
+	return readFile(ctx, file.Path)
+}
+
+// stored resolves each setting from the files alone: a context's own file,
+// else, for a shared setting, the shared file.
+func stored(shared, own map[string][]string) *Config {
+	settings := &Config{values: map[Key]Value{}, shared: map[Key]Value{}, overridden: map[Key]bool{}}
+	for _, spec := range Specs {
+		name := strings.ToLower(string(spec.Key))
+		isShared := spec.Scope == ScopeShared
+		ownValue, inOwn := storedValue(spec, own[name])
+		// A per-context setting written into the shared file by hand never
+		// applies.
+		sharedValue, inShared := storedValue(spec, shared[name])
+		inShared = inShared && isShared
+
+		if inShared {
+			settings.shared[spec.Key] = Value{Value: sharedValue, Source: SourceShared}
+		}
+		switch {
+		case inOwn:
+			settings.values[spec.Key] = Value{Value: ownValue, Source: SourceContext}
+			settings.overridden[spec.Key] = isShared
+		case inShared:
+			settings.values[spec.Key] = settings.shared[spec.Key]
+		}
+	}
+	return settings
+}
+
+// withEnvironment puts each setting's environment variable, when it is set,
+// over the value the files give.
+func (c *Config) withEnvironment() *Config {
+	for _, spec := range Specs {
+		if spec.EnvVar == "" {
+			continue
+		}
+		if value := os.Getenv(spec.EnvVar); value != "" {
+			c.values[spec.Key] = Value{Value: value, Source: SourceEnv, EnvVar: spec.EnvVar}
+		}
+	}
+	return c
+}
+
+// storedValue turns the lines a file holds for a setting into its value. A
+// single-valued setting written twice takes the last line, as git does. An
+// empty value counts as unset.
+func storedValue(spec Spec, lines []string) (string, bool) {
+	var nonEmpty []string
+	for _, line := range lines {
+		if line != "" {
+			nonEmpty = append(nonEmpty, line)
+		}
+	}
+	switch {
+	case len(nonEmpty) == 0:
+		return "", false
+	case spec.Kind == KindPlaces:
+		return strings.Join(nonEmpty, "\n"), true
+	case spec.Kind == KindPath:
+		return expandHome(nonEmpty[len(nonEmpty)-1]), true
+	default:
+		return nonEmpty[len(nonEmpty)-1], true
+	}
+}
+
+// Get resolves key as it applies here, falling back to its default.
 func (c *Config) Get(key Key) Value {
-	if v, ok := c.values[key]; ok {
-		return v
+	if value, ok := c.values[key]; ok {
+		return value
 	}
+	return c.defaultValue(key)
+}
+
+// Shared resolves key as it applies to every context: the shared file's
+// value, else its default. Neither this context's override nor an
+// environment variable applies. A per-context setting has no shared value, so
+// it resolves to its default.
+func (c *Config) Shared(key Key) Value {
+	if value, ok := c.shared[key]; ok {
+		return value
+	}
+	return c.defaultValue(key)
+}
+
+// Overridden reports whether this context's own file sets the shared setting
+// key, so the value for all contexts does not apply here.
+func (c *Config) Overridden(key Key) bool { return c.overridden[key] }
+
+func (c *Config) defaultValue(key Key) Value {
 	spec, _ := SpecFor(key)
 	if spec.Default != nil {
 		return Value{Value: spec.Default(c), Source: SourceDefault}
@@ -245,58 +211,230 @@ func (c *Config) Int(key Key) int {
 	return max(n, 1)
 }
 
-// Set validates and persists value for key in the global git config.
-func Set(ctx context.Context, key Key, value string) error {
-	spec, ok := SpecFor(key)
-	if !ok {
-		return fmt.Errorf("unknown setting %q", key)
+// List returns the options a KindChoiceList setting turns on, in the order
+// the spec lists them. A value naming none of them counts as the default.
+func (c *Config) List(key Key) []string {
+	spec, _ := SpecFor(key)
+	if chosen, unknown := parseList(spec, c.String(key)); len(chosen) > 0 && len(unknown) == 0 {
+		return chosen
 	}
-	value = strings.TrimSpace(value)
-	switch {
-	case spec.Bool:
-		b, err := strconv.ParseBool(value)
-		if err != nil {
-			return fmt.Errorf("%s must be true or false", key)
-		}
-		value = strconv.FormatBool(b)
-	case spec.Int:
-		n, err := strconv.Atoi(value)
-		if err != nil || n < 1 {
-			return fmt.Errorf("%s must be a positive number", key)
-		}
-	case len(spec.Options) > 0:
-		if !slices.Contains(spec.Options, value) {
-			return fmt.Errorf("%s must be one of %s", key, strings.Join(spec.Options, ", "))
-		}
-	case spec.Path:
-		value = expandHome(value)
-		abs, err := filepath.Abs(value)
-		if err != nil {
-			return err
-		}
-		value = abs
-	}
-	if key == KeyRepo {
-		if _, err := gitx.Run(ctx, value, "rev-parse", "--is-inside-work-tree"); err != nil {
-			return fmt.Errorf("%s is not inside a git worktree", value)
-		}
-	}
-	_, err := gitx.Run(ctx, "", "config", "--global", "dev."+string(key), value)
-	return err
+	chosen, _ := parseList(spec, spec.Default(c))
+	return chosen
 }
 
-// Unset removes key from the global git config. Unsetting a key that is not
-// set is not an error.
-func Unset(ctx context.Context, key Key) error {
-	if _, ok := SpecFor(key); !ok {
-		return fmt.Errorf("unknown setting %q", key)
+// JumpPlaces returns the places jump mode offers. A stored value that does
+// not parse counts as the default, so a hand-edited mistake cannot leave jump
+// mode empty.
+func (c *Config) JumpPlaces() []JumpPlace {
+	if places, err := parseJumpPlaces(c.String(KeyJump)); err == nil && len(places) > 0 {
+		return places
 	}
-	_, err := gitx.Run(ctx, "", "config", "--global", "--unset", "dev."+string(key))
-	if err != nil && gitx.ExitCode(err) == 5 {
-		return nil
-	}
-	return err
+	spec, _ := SpecFor(KeyJump)
+	places, _ := parseJumpPlaces(spec.Default(c))
+	return places
 }
+
+// File is one settings file: the shared one, or a context's own.
+type File struct {
+	Path string
+	// ownedByContext is true for a context's own file, which holds
+	// per-context settings as well as overrides of shared ones.
+	ownedByContext bool
+}
+
+// SharedFile is the file holding the settings for all contexts.
+func SharedFile() (File, error) {
+	path, err := settingsPath("config")
+	if err != nil {
+		return File{}, err
+	}
+	return File{Path: path}, nil
+}
+
+// Set validates value for key and writes it to file. Writing a shared setting
+// to a context's file overrides it for that context only. A per-context
+// setting can only be written to a context's file.
+func Set(ctx context.Context, file File, key Key, value string) error {
+	spec, err := writableSpec(file, key)
+	if err != nil {
+		return err
+	}
+	values, err := spec.normalize(ctx, value)
+	if err != nil {
+		return err
+	}
+	if err := file.ready(key); err != nil {
+		return err
+	}
+	placesContext := key == KeyMain || key == KeyRoot
+	if file.ownedByContext && placesContext {
+		return setPlacement(ctx, file, key, values[0])
+	}
+	return writeValues(ctx, file.Path, key, values)
+}
+
+// setPlacement writes where a context lives, its main clone or its pool
+// directory, after refusing a value another context already has, by the rule
+// Register applies: dv could not tell two such contexts apart. It holds the
+// settings lock, so no registration claims the value meanwhile.
+func setPlacement(ctx context.Context, file File, key Key, value string) error {
+	unlock, err := lockSettings()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	existing, err := readRegistrations(ctx)
+	if err != nil {
+		return err
+	}
+	others := existing.except(filepath.Dir(file.Path))
+	switch key {
+	case KeyMain:
+		err = others.refuseRepository(ctx, value)
+	case KeyRoot:
+		err = others.refuseRoot(value)
+	}
+	if err != nil {
+		return err
+	}
+	return writeValues(ctx, file.Path, key, []string{value})
+}
+
+// ready makes sure a write of key can go into the file. The shared file's
+// directory is created as needed. A context's directory is not, so a context
+// forgotten while a screen still held it stays forgotten.
+func (f File) ready(key Key) error {
+	dir := filepath.Dir(f.Path)
+	if !f.ownedByContext {
+		return os.MkdirAll(dir, 0o755)
+	}
+	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%s is no longer a context, so dv did not save %s; set it up again to keep settings for it", filepath.Base(dir), key)
+	}
+	return nil
+}
+
+// Unset removes key from file, so the next file in its precedence decides.
+// Unsetting a key that is not set is not an error.
+func Unset(ctx context.Context, file File, key Key) error {
+	if _, err := writableSpec(file, key); err != nil {
+		return err
+	}
+	return removeKey(ctx, file.Path, key)
+}
+
+func writableSpec(file File, key Key) (Spec, error) {
+	spec, ok := SpecFor(key)
+	if !ok {
+		return Spec{}, fmt.Errorf("unknown setting %q", key)
+	}
+	if spec.Scope == ScopeContext && !file.ownedByContext {
+		return Spec{}, fmt.Errorf("%s is a per-context setting, so it belongs in a context's settings, not in %s", key, file.Path)
+	}
+	return spec, nil
+}
+
+// setting is one setting's lines, checked and normalized as Set stores them.
+type setting struct {
+	key   Key
+	lines []string
+}
+
+// normalizeSetting checks value for key as Set does.
+func normalizeSetting(ctx context.Context, key Key, value string) (setting, error) {
+	spec, ok := SpecFor(key)
+	if !ok {
+		return setting{}, fmt.Errorf("unknown setting %q", key)
+	}
+	lines, err := spec.normalize(ctx, value)
+	return setting{key: key, lines: lines}, err
+}
+
+// normalize checks value against the spec's kind and returns the lines to
+// store: one for every kind but KindPlaces, which stores one per place.
+func (s Spec) normalize(ctx context.Context, value string) ([]string, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil, fmt.Errorf("%s needs a value; unset it to use the default", s.Key)
+	}
+	switch s.Kind {
+	case KindBool:
+		parsed, err := strconv.ParseBool(value)
+		if err != nil {
+			return nil, fmt.Errorf("%s must be true or false", s.Key)
+		}
+		return []string{strconv.FormatBool(parsed)}, nil
+	case KindCount:
+		count, err := strconv.Atoi(value)
+		if err != nil || count < 1 {
+			return nil, fmt.Errorf("%s must be a positive number", s.Key)
+		}
+		return []string{strconv.Itoa(count)}, nil
+	case KindChoice:
+		if !slices.Contains(s.Options, value) {
+			return nil, fmt.Errorf("%s must be one of %s", s.Key, strings.Join(s.Options, ", "))
+		}
+		return []string{value}, nil
+	case KindChoiceList:
+		chosen, unknown := parseList(s, value)
+		if len(unknown) > 0 || len(chosen) == 0 {
+			return nil, fmt.Errorf("%s takes any of %s, comma-separated", s.Key, strings.Join(s.Options, ", "))
+		}
+		return []string{joinList(chosen)}, nil
+	case KindPlaces:
+		places, err := parseJumpPlaces(value)
+		if err != nil {
+			return nil, err
+		}
+		lines := make([]string, len(places))
+		for i, place := range places {
+			lines[i] = place.String()
+		}
+		return lines, nil
+	case KindPath:
+		return s.normalizePath(ctx, value)
+	}
+	if s.Key == KeyPrefix && strings.ContainsRune(value, filepath.Separator) {
+		return nil, fmt.Errorf("prefix names directories inside the root, so it cannot contain %c", filepath.Separator)
+	}
+	return []string{value}, nil
+}
+
+func (s Spec) normalizePath(ctx context.Context, value string) ([]string, error) {
+	path, err := filepath.Abs(expandHome(value))
+	if err != nil {
+		return nil, err
+	}
+	if s.Key == KeyMain {
+		main, err := mainWorktree(ctx, path)
+		if err != nil {
+			return nil, err
+		}
+		path = main
+	}
+	return []string{path}, nil
+}
+
+// parseList splits a comma- or space-separated list into the spec's options
+// it names, in the spec's order, and the words that name none.
+func parseList(spec Spec, value string) (chosen, unknown []string) {
+	named := map[string]bool{}
+	for _, word := range strings.FieldsFunc(value, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }) {
+		if slices.Contains(spec.Options, word) {
+			named[word] = true
+		} else {
+			unknown = append(unknown, word)
+		}
+	}
+	for _, option := range spec.Options {
+		if named[option] {
+			chosen = append(chosen, option)
+		}
+	}
+	return chosen, unknown
+}
+
+func joinList(options []string) string { return strings.Join(options, ", ") }
 
 func expandHome(p string) string {
 	if p == "~" || strings.HasPrefix(p, "~/") {

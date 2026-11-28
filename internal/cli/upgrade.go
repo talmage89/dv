@@ -1,0 +1,192 @@
+package cli
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/talmage89/dv/internal/config"
+)
+
+// locate finds where dv works, from $DEV_REPO or the working directory, and
+// carries an older dv's setup into the settings directory on the way: [dev]
+// the first time this version runs, before it looks, so a repository the
+// older dv managed is a context by then, and an older pool wherever dv
+// stands in a clone that has one. It returns the notice saying what that
+// wrote, and warns at once about any context it had to leave out.
+func (s *session) locate() (notice []string, location config.Location, basis config.Basis, err error) {
+	upgraded, fromGitConfig, err := config.Upgrade(s.ctx)
+	if err != nil {
+		return nil, nil, 0, fmt.Errorf("carry over an older dv's settings: %w", err)
+	}
+	location, basis, unreadable, err := config.Resolve(s.ctx, "")
+	warnUnreadable(unreadable)
+	if err != nil {
+		return upgradeNotice(upgraded, fromGitConfig, nil), nil, 0, err
+	}
+
+	var pool config.UpgradedRepository
+	if clone, inClone := location.(config.InRepository); inClone {
+		found, hasPool, err := config.RegisterOlderPool(s.ctx, clone.Main)
+		if err != nil {
+			return upgradeNotice(upgraded, fromGitConfig, nil), nil, 0, fmt.Errorf("carry over an older dv's pool: %w", err)
+		}
+		if hasPool {
+			pool = found
+		}
+		if registered, ok := found.(config.RepositoryAsContext); ok {
+			location = config.InContext{Context: registered.Context}
+		}
+	}
+	return upgradeNotice(upgraded, fromGitConfig, pool), location, basis, nil
+}
+
+// warnUnreadable names each context dv left out because its settings file
+// cannot be read, and says what brings it back.
+func warnUnreadable(unreadable []config.UnreadableContext) {
+	for _, left := range unreadable {
+		fmt.Fprintf(os.Stderr, "dv: left out the context %s until its settings file is fixed: %v\n", left.Context.Name(), left.Err)
+	}
+}
+
+func printNotice(notice []string) {
+	for _, line := range notice {
+		fmt.Fprintln(os.Stderr, line)
+	}
+}
+
+// upgradeNotice says what carrying an older dv's setup wrote. From [dev], it
+// is one line for what went where, one for the command that removes [dev],
+// and at most one more for repository settings left behind. An older pool
+// found where dv stands is one line of its own, or part of the first when
+// [dev] was carried in the same run. pool is nil when dv found none.
+func upgradeNotice(upgraded config.Upgraded, fromGitConfig bool, pool config.UpgradedRepository) []string {
+	home, _ := os.UserHomeDir()
+	settingsDir, _ := config.Dir()
+	shorten := func(path string) string {
+		if home != "" && (path == home || strings.HasPrefix(path, home+string(filepath.Separator))) {
+			return "~" + path[len(home):]
+		}
+		return path
+	}
+
+	if !fromGitConfig {
+		switch found := pool.(type) {
+		case config.RepositoryAsContext:
+			return []string{fmt.Sprintf("dv: found an older pool, so %s is now the context %s, with its pool at %s and its settings in %s.",
+				shorten(found.Main), found.Context.Name(), shorten(found.Root), shorten(settingsDir))}
+		case config.RepositoryRefused:
+			return []string{olderPoolRefused(found, shorten)}
+		}
+		return nil
+	}
+
+	var written []string
+	for _, repository := range []config.UpgradedRepository{upgraded.Repository, pool} {
+		if registered, ok := repository.(config.RepositoryAsContext); ok {
+			what := fmt.Sprintf("the context %s (%s, pool %s", registered.Context.Name(), shorten(registered.Main), shorten(registered.Root))
+			if registered.EnvSuffix {
+				envFile, _ := filepath.Rel(settingsDir, registered.Context.EnvSuffixPath())
+				what += ", envLine in " + envFile
+			}
+			written = append(written, what+")")
+		}
+	}
+	if len(upgraded.Shared) > 0 {
+		names := make([]string, len(upgraded.Shared))
+		for i, key := range upgraded.Shared {
+			names[i] = string(key)
+		}
+		written = append(written, strings.Join(names, ", ")+" for all contexts")
+	}
+	copied := "dv: copied [dev] from your global git config into " + shorten(settingsDir)
+	if len(written) > 0 {
+		copied += ": " + strings.Join(written, "; ")
+	}
+	notice := []string{
+		copied + ".",
+		"dv ignores [dev] from now on; once no older dv needs it, remove it with git config --global --remove-section dev",
+	}
+	if behind, ok := leftBehind(upgraded, pool, shorten); ok {
+		notice = append(notice, behind)
+	}
+	return notice
+}
+
+// leftBehind is the notice's line for what carrying [dev] could not place:
+// the repository dev.repo named when it cannot become a context, else an
+// older pool found where dv stands that cannot, else repository settings no
+// context took, which wait for each older pool.
+func leftBehind(upgraded config.Upgraded, pool config.UpgradedRepository, shorten func(string) string) (string, bool) {
+	settings := strings.Join(upgraded.RepositorySettings, ", ")
+	if refused, ok := upgraded.Repository.(config.RepositoryRefused); ok {
+		line := fmt.Sprintf("dv: %s cannot become a context: %v", shorten(refused.Path), refused.Reason)
+		if settings != "" {
+			line += "; " + settings + " stay in [dev]"
+		}
+		return line + ".", true
+	}
+	if refused, ok := pool.(config.RepositoryRefused); ok {
+		return olderPoolRefused(refused, shorten), true
+	}
+	_, namedNone := upgraded.Repository.(config.NoRepository)
+	_, poolTookThem := pool.(config.RepositoryAsContext)
+	if namedNone && settings != "" && !poolTookThem {
+		return "dv: " + settings + " from [dev] go to each clone with an older pool when dv first runs in it.", true
+	}
+	return "", false
+}
+
+func olderPoolRefused(refused config.RepositoryRefused, shorten func(string) string) string {
+	return fmt.Sprintf("dv: found an older pool, but %s cannot become a context: %v.", shorten(refused.Path), refused.Reason)
+}
+
+// repoRetired explains what replaced the stored repository, for `dv repo`
+// and `dv config repo`.
+const repoRetired = "dv finds the repository from where you stand, in any worktree of a context's repository or anywhere under its pool directory. " +
+	"Run dv inside a clone to set it up as a context, or set " + config.SelectorEnvVar + " to a context's name or path to pick one for a shell"
+
+// envLine shows or replaces a context's env suffix as one line, the way the
+// envLine setting did before the suffix became a file.
+func envLine(location config.Location, args []string) int {
+	in, ok := location.(config.InContext)
+	if !ok {
+		return fail(fmt.Errorf("envLine is a context's env suffix: run dv config inside a context, or set %s to one", config.SelectorEnvVar))
+	}
+	path := in.Context.EnvSuffixPath()
+	suffix, _, err := in.Context.EnvSuffix()
+	if err != nil {
+		return fail(err)
+	}
+	lines := strings.TrimRight(suffix, "\n")
+
+	switch {
+	case len(args) > 1:
+		fmt.Fprintln(os.Stderr, "usage: dv config envLine [<line> | --unset] (quote a line that has spaces)")
+		return 2
+	case len(args) == 0 && lines == "":
+		fmt.Fprintf(os.Stderr, "The env suffix is empty. Set it with dv config envLine <line>, or write %s.\n", path)
+	case len(args) == 0:
+		fmt.Println(lines)
+	case args[0] == "--unset":
+		if err := in.Context.SetEnvSuffix(""); err != nil {
+			return fail(err)
+		}
+		fmt.Printf("emptied the env suffix %s\n", path)
+	default:
+		line := strings.TrimSpace(args[0])
+		if line == "" {
+			return fail(errors.New("envLine needs a value; empty the env suffix with --unset"))
+		}
+		if err := in.Context.SetEnvSuffix(line + "\n"); err != nil {
+			return fail(err)
+		}
+		fmt.Printf("set the env suffix in %s\n", path)
+		if replaced := strings.Count(lines, "\n") + 1; replaced > 1 {
+			fmt.Fprintf(os.Stderr, "note: this replaced a suffix of %d lines; the file holds as many as you need, so edit it to keep several\n", replaced)
+		}
+	}
+	return 0
+}
