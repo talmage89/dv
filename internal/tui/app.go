@@ -4,11 +4,14 @@ package tui
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"charm.land/bubbles/v2/spinner"
@@ -42,10 +45,13 @@ func Run(ctx context.Context, cfg *config.Config, repo *pool.Repo, opts Options,
 	}
 	defer app.cancel()
 	p := tea.NewProgram(app, append([]tea.ProgramOption{tea.WithContext(ctx)}, progOpts...)...)
-	if _, err := p.Run(); err != nil {
+	_, err = p.Run()
+	// An action's git work must finish rather than die with the process.
+	app.running.Wait()
+	if err != nil {
 		return Result{}, err
 	}
-	app.repo.SaveCache(pool.Cache{Statuses: app.statuses, Sessions: app.sessions})
+	app.repo.SaveCache(pool.Cache{Statuses: app.observed.statuses, Sessions: app.sessions})
 	return Result{CD: app.cdTarget, Note: app.exitNote}, nil
 }
 
@@ -59,12 +65,22 @@ type App struct {
 	repo   *pool.Repo
 	home   string // $HOME, for abbreviating paths
 
-	snap     *pool.Snapshot
-	statuses map[string]pool.Status
-	fresh    map[string]bool // statuses computed during this session
-	sessions map[string][]pool.Session
-	agents   bool // an agent runtime is installed, so the home list shows the sessions column
-	issues   []pool.SyncIssue
+	// observed is the pool as git last reported it. snap and statuses are
+	// what screens show: observed with every running action's prediction
+	// applied, so an action shows as landed while git works.
+	observed struct {
+		snap     *pool.Snapshot
+		seq      int // the snapshot read that produced snap
+		statuses map[string]pool.Status
+	}
+	snap          *pool.Snapshot
+	statuses      map[string]pool.Status
+	snapshotReads int             // snapshot reads requested so far, which numbers them
+	statusPasses  int             // status passes requested so far, which numbers them
+	fresh         map[string]bool // statuses computed during this session
+	sessions      map[string][]pool.Session
+	agents        bool // an agent runtime is installed, so the home list shows the sessions column
+	issues        []pool.SyncIssue
 
 	w, h    int
 	stack   []screen
@@ -73,7 +89,10 @@ type App struct {
 	log     []logEntry
 	spinner spinner.Model
 
-	busy           string // description of the running mutating operation
+	actions        []*runningAction
+	actionsStarted int
+	running        sync.WaitGroup // action work in flight, which Run waits for
+	busy           string         // a screen's own running sequence: sweeping, scaling
 	fetching       bool
 	lastFetch      time.Time
 	fetchErr       string
@@ -103,13 +122,13 @@ func newApp(ctx context.Context, cfg *config.Config, repo *pool.Repo, opts Optio
 		cfg:      cfg,
 		repo:     repo,
 		home:     home,
-		snap:     snap,
-		statuses: cache.Statuses,
 		fresh:    map[string]bool{},
 		sessions: cache.Sessions,
 		agents:   agentRuntimeInstalled(),
 		spinner:  spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(plain)),
 	}
+	a.observed.snap, a.observed.statuses = snap, cache.Statuses
+	a.reshow()
 	a.pruneCache()
 	for _, warning := range keys.Warnings {
 		a.logf(levelWarn, "keymap: %s", warning)
@@ -206,7 +225,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // active reports whether anything shown with a spinner is in progress.
 func (a *App) active() bool {
-	if a.busy != "" || a.fetching || a.statusPending > 0 || a.syncing {
+	if a.busy != "" || a.working() > 0 || a.fetching || a.statusPending > 0 || a.syncing {
 		return true
 	}
 	if an, ok := a.top().(interface{ animating() bool }); ok {
@@ -260,10 +279,10 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			a.logf(levelError, "reload: %v", msg.err)
 		} else {
-			a.snap = msg.snap
+			a.observeSnapshot(msg.snap, msg.seq)
 		}
 	case statusMsg:
-		a.statuses[msg.path] = msg.st
+		a.observeStatus(msg.path, msg.st, msg.pass)
 		a.fresh[msg.path] = true
 		if msg.next != nil {
 			return a, tea.Batch(msg.next, a.forward(msg))
@@ -419,6 +438,10 @@ func (a *App) renderStatus(w int) string {
 	}
 	var right []string
 	switch {
+	case a.working() == 1:
+		right = append(right, a.spinner.View()+" "+a.workingLabel())
+	case a.working() > 1:
+		right = append(right, a.spinner.View()+fmt.Sprintf(" %d actions running", a.working()))
 	case a.busy != "":
 		right = append(right, a.spinner.View()+" "+a.busy)
 	case a.fetching:
@@ -462,15 +485,51 @@ func tick(n int) tea.Cmd {
 
 type snapshotMsg struct {
 	snap *pool.Snapshot
+	seq  int
 	err  error
 }
 
+// reloadSnapshot reads the pool again. Reads are numbered as they are
+// requested, so one that arrives after a later one is ignored.
 func (a *App) reloadSnapshot() tea.Cmd {
-	repo, ctx := a.repo, a.ctx
+	a.snapshotReads++
+	repo, ctx, seq := a.repo, a.ctx, a.snapshotReads
 	return func() tea.Msg {
 		s, err := repo.Snapshot(ctx)
-		return snapshotMsg{snap: s, err: err}
+		return snapshotMsg{snap: s, seq: seq, err: err}
 	}
+}
+
+// observeSnapshot takes a snapshot read seq as what git last reported,
+// unless a later read already arrived.
+func (a *App) observeSnapshot(snap *pool.Snapshot, seq int) {
+	if seq < a.observed.seq {
+		return
+	}
+	a.observed.snap, a.observed.seq = snap, seq
+	for _, act := range a.actions {
+		if act.finished && seq >= act.snapshotAfter {
+			act.edits = nil
+		}
+	}
+	a.settle()
+}
+
+// replaceSnapshot takes a snapshot read outside the numbered reloads, such
+// as after the repository changed, as newer than any read in flight.
+func (a *App) replaceSnapshot(snap *pool.Snapshot) {
+	a.snapshotReads++
+	a.observeSnapshot(snap, a.snapshotReads)
+}
+
+func (a *App) observeStatus(path string, st pool.Status, pass int) {
+	a.observed.statuses[path] = st
+	for _, act := range a.actions {
+		if act.finished && pass >= act.statusesAfter {
+			delete(act.statuses, path)
+		}
+	}
+	a.settle()
 }
 
 type sessionsMsg struct{ sessions map[string][]pool.Session }
@@ -487,6 +546,7 @@ func (a *App) loadSessions() tea.Cmd {
 type statusMsg struct {
 	path string
 	st   pool.Status
+	pass int // which status pass computed it
 	next tea.Cmd
 }
 
@@ -504,10 +564,11 @@ func (a *App) refreshStatuses(paths []string) tea.Cmd {
 		return nil
 	}
 	a.statusPending++
+	a.statusPasses++
 	ch := make(chan statusMsg, len(paths))
-	ctx := a.ctx
+	ctx, pass := a.ctx, a.statusPasses
 	go func() {
-		pool.StatusAll(ctx, paths, func(p string, st pool.Status) { ch <- statusMsg{path: p, st: st} })
+		pool.StatusAll(ctx, paths, func(p string, st pool.Status) { ch <- statusMsg{path: p, st: st, pass: pass} })
 		close(ch)
 	}()
 	var wait tea.Cmd
@@ -597,9 +658,40 @@ func (a *App) syncPaths(paths []string, mode pool.SyncMode) tea.Cmd {
 	}
 }
 
-// --- mutating operations -------------------------------------------------------
+// --- actions -------------------------------------------------------------------
 
-// opResult is what a mutating operation reports back.
+// action is a change that lands at once: the screen shows its prediction the
+// moment it starts, git does the work in the background, and a failure takes
+// the prediction back and says why. Actions on different rows run together.
+type action struct {
+	// row is the branch whose row the verb marks; empty for an action on the
+	// pool as a whole.
+	row string
+	// verb marks the row while git works, such as "parking".
+	verb string
+	// label names the work on the message line, such as "parking alex/feature".
+	label string
+	// edits show the pool as the action will leave it.
+	edits []pool.Edit
+	// statuses show worktrees as the action will leave them.
+	statuses map[string]pool.Status
+	// work does the git work in the background. It must not touch the App.
+	work func(ctx context.Context) opResult
+}
+
+// runningAction follows an action from its start until git's reads show its
+// result. Each part of the prediction stays until a read requested after the
+// work finished replaces it, so the old state never flashes back.
+type runningAction struct {
+	action
+	id       int
+	finished bool
+	// snapshotAfter and statusesAfter number the first snapshot read and
+	// status pass requested after the work finished.
+	snapshotAfter, statusesAfter int
+}
+
+// opResult is what an action's work reports back.
 type opResult struct {
 	toast   string
 	err     error
@@ -609,33 +701,62 @@ type opResult struct {
 }
 
 type opDoneMsg struct {
-	desc string
-	res  opResult
+	id  int
+	res opResult
 }
 
-// runOp runs fn as the single in-flight mutating operation. Operations are
-// serialized so two of them can never race for the same free worktree.
-func (a *App) runOp(desc string, fn func(ctx context.Context) opResult) tea.Cmd {
-	if a.busy != "" {
-		a.notify(levelWarn, "Still "+a.busy+"…")
-		return nil
+// runOp starts act. Its prediction shows at once and its work starts in the
+// background straight away, so it finishes even if dv quits first: Run waits
+// for it. An action on a row whose work is still running is refused. The
+// pool takes turns where actions running together share state.
+func (a *App) runOp(act action) tea.Cmd {
+	if act.row != "" {
+		for _, other := range a.actions {
+			if other.row == act.row && !other.finished {
+				a.notify(levelWarn, "Still "+other.label+"…")
+				return nil
+			}
+		}
 	}
-	a.busy = desc
-	ctx := a.ctx
-	return func() tea.Msg { return opDoneMsg{desc: desc, res: fn(ctx)} }
+	a.actionsStarted++
+	started := &runningAction{action: act, id: a.actionsStarted}
+	a.actions = append(a.actions, started)
+	a.reshow()
+
+	done := make(chan opResult, 1)
+	ctx, work, running := a.ctx, act.work, &a.running
+	running.Add(1)
+	go func() {
+		defer running.Done()
+		done <- work(ctx)
+	}()
+	id := started.id
+	return func() tea.Msg { return opDoneMsg{id: id, res: <-done} }
 }
 
 func (a *App) opDone(msg opDoneMsg) tea.Cmd {
-	a.busy = ""
 	res := msg.res
-	cmds := []tea.Cmd{a.reloadSnapshot(), a.loadSessions()}
-	if res.err != nil {
-		a.notify(levelError, res.err.Error())
-	} else if res.toast != "" {
-		a.notify(levelInfo, res.toast)
+	act := a.runningAction(msg.id)
+	if act == nil {
+		return nil
 	}
-	if len(res.touched) > 0 {
-		cmds = append(cmds, a.refreshStatuses(res.touched))
+	cmds := []tea.Cmd{a.loadSessions()}
+	if res.err != nil {
+		a.dropAction(act)
+		a.notify(levelError, res.err.Error())
+		cmds = append(cmds, a.reloadSnapshot())
+	} else {
+		cmds = append(cmds, a.reloadSnapshot())
+		act.finished = true
+		act.snapshotAfter = a.snapshotReads
+		if recheck := append(slices.Collect(maps.Keys(act.statuses)), res.touched...); len(recheck) > 0 {
+			cmds = append(cmds, a.refreshStatuses(recheck))
+		}
+		act.statusesAfter = a.statusPasses
+		a.settle()
+		if res.toast != "" {
+			a.notify(levelInfo, res.toast)
+		}
 	}
 	if res.after != nil {
 		cmds = append(cmds, res.after(a))
@@ -646,6 +767,77 @@ func (a *App) opDone(msg opDoneMsg) tea.Cmd {
 	}
 	cmds = append(cmds, a.forward(msg))
 	return tea.Batch(cmds...)
+}
+
+func (a *App) runningAction(id int) *runningAction {
+	for _, act := range a.actions {
+		if act.id == id {
+			return act
+		}
+	}
+	return nil
+}
+
+// dropAction takes an action's prediction back off the screen.
+func (a *App) dropAction(act *runningAction) {
+	a.actions = slices.DeleteFunc(a.actions, func(other *runningAction) bool { return other == act })
+	a.reshow()
+}
+
+// settle drops finished actions whose every prediction git's reads have
+// replaced, then shows what is left.
+func (a *App) settle() {
+	a.actions = slices.DeleteFunc(a.actions, func(act *runningAction) bool {
+		return act.finished && len(act.edits) == 0 && len(act.statuses) == 0
+	})
+	a.reshow()
+}
+
+// reshow derives what screens show from what git last reported and the
+// predictions of the actions still running. With none, they are the same.
+func (a *App) reshow() {
+	if len(a.actions) == 0 {
+		a.snap, a.statuses = a.observed.snap, a.observed.statuses
+		return
+	}
+	var edits []pool.Edit
+	statuses := maps.Clone(a.observed.statuses)
+	for _, act := range a.actions {
+		edits = append(edits, act.edits...)
+		maps.Copy(statuses, act.statuses)
+	}
+	a.snap, a.statuses = a.observed.snap.With(edits...), statuses
+}
+
+// working counts the actions whose git work is still running.
+func (a *App) working() int {
+	n := 0
+	for _, act := range a.actions {
+		if !act.finished {
+			n++
+		}
+	}
+	return n
+}
+
+// workingLabel names the one action whose work is running.
+func (a *App) workingLabel() string {
+	for _, act := range a.actions {
+		if !act.finished {
+			return act.label
+		}
+	}
+	return ""
+}
+
+// rowVerb is the verb marking row while an action's work on it runs.
+func (a *App) rowVerb(row string) (string, bool) {
+	for _, act := range a.actions {
+		if act.row == row && !act.finished {
+			return act.verb, true
+		}
+	}
+	return "", false
 }
 
 // --- shared state helpers ----------------------------------------------------

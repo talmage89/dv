@@ -146,7 +146,8 @@ func (s *configScreen) reload(a *App, toast string) tea.Cmd {
 		s.err = err.Error()
 		return nil
 	}
-	a.cfg, a.repo, a.snap = cfg, repo, snap
+	a.cfg, a.repo = cfg, repo
+	a.replaceSnapshot(snap)
 	a.notify(levelInfo, toast)
 	return tea.Batch(a.loadSessions(), a.refreshStatuses(nil), a.startAnimation())
 }

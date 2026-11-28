@@ -317,8 +317,8 @@ func (s *sweepScreen) renderItem(a *App, it sweepItem, selected bool, w int) str
 		}
 	}
 	if len(it.c.Sessions) > 0 && it.result == "" {
-		lead, others := sessionSummary(it.c.Sessions)
-		notes = append(notes, stWarn.Render(lead.Runtime+" "+string(lead.Activity)+others))
+		foremost, others := sessionSummary(it.c.Sessions)
+		notes = append(notes, stWarn.Render(foremost.Runtime+" "+string(foremost.Activity)+others))
 	}
 	if it.c.Parked {
 		notes = append(notes, stMuted.Render("parked"))

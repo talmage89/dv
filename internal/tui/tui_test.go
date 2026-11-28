@@ -13,6 +13,7 @@ import (
 	"github.com/talmage89/dv/internal/config"
 	"github.com/talmage89/dv/internal/pool"
 	"github.com/talmage89/dv/internal/testrepo"
+	"github.com/talmage89/dv/keymap"
 )
 
 func newTestApp(t testing.TB) *App {
@@ -244,8 +245,8 @@ func TestEnterChecksOutIdleBranch(t *testing.T) {
 	a := newTestApp(t)
 	typeText(a, "idle")
 	cmd := press(a, "enter")
-	if a.busy == "" || cmd == nil {
-		t.Fatal("expected a checkout operation to start")
+	if a.working() != 1 || cmd == nil {
+		t.Fatal("expected a checkout action to start")
 	}
 	done, ok := find[opDoneMsg](cmd)
 	if !ok {
@@ -272,8 +273,8 @@ func TestParkRefusesDirtyWorktreeInUI(t *testing.T) {
 	r.Checkout(1, "me/spike")
 	r.Write(r.Slot(1), "test.md", "")
 	a := newTestApp(t)
-	press(a, "Z")
-	if a.busy != "" {
+	press(a, keys.Key(keymap.HomePark))
+	if len(a.actions) != 0 {
 		t.Fatal("park started despite uncommitted changes")
 	}
 	if a.toast == nil || !strings.Contains(a.toast.text, "uncommitted") {

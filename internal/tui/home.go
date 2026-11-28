@@ -270,30 +270,33 @@ func (h *homeScreen) activate(a *App) tea.Cmd {
 	if r.kind == rowCheckedOut {
 		return a.open(r.b.Worktree)
 	}
-	name := r.name
-	desc := "checking out " + name
+	name, repo := r.name, a.repo
+	verb := "checking out"
 	if r.kind == rowRemote {
-		desc = "fetching " + name
+		verb = "fetching"
 	}
-	repo := a.repo
-	return a.runOp(desc, func(ctx context.Context) opResult {
+	checkout := action{row: name, verb: verb, label: verb + " " + name, work: func(ctx context.Context) opResult {
 		res, err := repo.Checkout(ctx, name)
 		if err != nil {
 			return opResult{err: friendly(err)}
 		}
 		return opResult{cd: res.Path, touched: []string{res.Path}, toast: "Checked out " + name}
-	})
+	}}
+	if slot, ok := a.snap.NextFreeSlot(a.statuses, a.sessions); ok {
+		checkout.edits = []pool.Edit{pool.CheckedOut(name, slot.Path)}
+	}
+	return a.runOp(checkout)
 }
 
 func (h *homeScreen) fresh(a *App) tea.Cmd {
 	repo := a.repo
-	return a.runOp("opening a fresh worktree", func(ctx context.Context) opResult {
+	return a.runOp(action{label: "opening a fresh worktree", work: func(ctx context.Context) opResult {
 		path, err := repo.Fresh(ctx)
 		if err != nil {
 			return opResult{err: friendly(err)}
 		}
 		return opResult{cd: path, touched: []string{path}, toast: "Detached " + filepath.Base(path) + " at " + repo.Base}
-	})
+	}})
 }
 
 func (h *homeScreen) park(a *App) tea.Cmd {
@@ -303,15 +306,15 @@ func (h *homeScreen) park(a *App) tea.Cmd {
 	}
 	name, repo := r.name, a.repo
 	if r.kind == rowParked {
-		return a.runOp("unparking", func(ctx context.Context) opResult {
+		return a.runOp(action{row: name, verb: "unparking", label: "unparking " + name, edits: []pool.Edit{pool.Unparked(name)}, work: func(ctx context.Context) opResult {
 			if err := repo.Unpark(ctx, name); err != nil {
 				return opResult{err: err}
 			}
 			return opResult{toast: "Unparked " + name + " (search to find it)"}
-		})
+		}})
 	}
 	do := func() tea.Cmd {
-		return a.runOp("parking "+name, func(ctx context.Context) opResult {
+		return a.runOp(action{row: name, verb: "parking", label: "parking " + name, edits: []pool.Edit{pool.Parked(name)}, work: func(ctx context.Context) opResult {
 			if _, err := repo.Park(ctx, name, pool.RefuseChanges); err != nil {
 				return opResult{err: friendly(err)}
 			}
@@ -320,7 +323,7 @@ func (h *homeScreen) park(a *App) tea.Cmd {
 				res.touched = []string{r.b.Worktree}
 			}
 			return res
-		})
+		}})
 	}
 	if r.kind == rowCheckedOut {
 		if err := h.checkReleasable(a, r); err != nil {
@@ -348,12 +351,12 @@ func (h *homeScreen) release(a *App) tea.Cmd {
 	}
 	name, repo, wt := r.name, a.repo, r.b.Worktree
 	do := func() tea.Cmd {
-		return a.runOp("detaching "+name, func(ctx context.Context) opResult {
+		return a.runOp(action{row: name, verb: "detaching", label: "detaching " + name, edits: []pool.Edit{pool.Detached(name)}, work: func(ctx context.Context) opResult {
 			if _, err := repo.Detach(ctx, name, pool.RefuseChanges); err != nil {
 				return opResult{err: friendly(err)}
 			}
 			return opResult{toast: "Freed the worktree holding " + name + "; the branch is kept", touched: []string{wt}}
-		})
+		}})
 	}
 	if len(a.sessions[wt]) > 0 {
 		a.confirm("detach", []string{stBold.Render(name), "",
@@ -408,7 +411,7 @@ func (h *homeScreen) remove(a *App) tea.Cmd {
 	}
 	wt := r.b.Worktree
 	a.confirm("delete", append([]string{stBold.Render(name), ""}, lines...), danger, "delete", func() tea.Cmd {
-		return a.runOp("deleting "+name, func(ctx context.Context) opResult {
+		return a.runOp(action{row: name, verb: "deleting", label: "deleting " + name, edits: []pool.Edit{pool.Removed(name)}, work: func(ctx context.Context) opResult {
 			if _, err := repo.Remove(ctx, name, pool.RefuseChanges); err != nil {
 				return opResult{err: friendly(err)}
 			}
@@ -417,7 +420,7 @@ func (h *homeScreen) remove(a *App) tea.Cmd {
 				res.touched = []string{wt}
 			}
 			return res
-		})
+		}})
 	})
 	return nil
 }
@@ -463,8 +466,8 @@ func sessionsWidth(a *App) int {
 	}
 	w := len(pool.ActivityWaiting)
 	for _, sessions := range a.sessions {
-		lead, others := sessionSummary(sessions)
-		w = max(w, width(string(lead.Activity)+others))
+		foremost, others := sessionSummary(sessions)
+		w = max(w, width(string(foremost.Activity)+others))
 	}
 	return w
 }
@@ -482,20 +485,20 @@ var activityRank = map[pool.Activity]int{
 
 // sessionSummary describes a worktree's sessions in a few cells: the session
 // that most wants attention, then a count of the others.
-func sessionSummary(sessions []pool.Session) (lead pool.Session, others string) {
+func sessionSummary(sessions []pool.Session) (foremost pool.Session, others string) {
 	if len(sessions) == 0 {
 		return pool.Session{}, ""
 	}
-	lead = sessions[0]
+	foremost = sessions[0]
 	for _, s := range sessions[1:] {
-		if activityRank[s.Activity] < activityRank[lead.Activity] {
-			lead = s
+		if activityRank[s.Activity] < activityRank[foremost.Activity] {
+			foremost = s
 		}
 	}
 	if len(sessions) > 1 {
 		others = fmt.Sprintf(" +%d", len(sessions)-1)
 	}
-	return lead, others
+	return foremost, others
 }
 
 func activityStyle(activity pool.Activity) lipgloss.Style {
@@ -630,6 +633,7 @@ func (h *homeScreen) renderRow(a *App, r row, selected bool, w int) string {
 		return lead + truncate(stMuted.Render("fetch ")+styled+stMuted.Render(" from origin"), w-width(lead))
 	}
 	dirty, sessions := " ", ""
+	verb, acting := a.rowVerb(r.name)
 	if r.b.Worktree != "" {
 		st := a.statuses[r.b.Worktree]
 		switch {
@@ -638,8 +642,11 @@ func (h *homeScreen) renderRow(a *App, r row, selected bool, w int) string {
 		case st.Dirty:
 			dirty = stErr.Render("*")
 		}
-		lead, others := sessionSummary(a.sessions[r.b.Worktree])
-		sessions = activityStyle(lead.Activity).Render(string(lead.Activity)) + stMuted.Render(others)
+		foremost, others := sessionSummary(a.sessions[r.b.Worktree])
+		sessions = activityStyle(foremost.Activity).Render(string(foremost.Activity)) + stMuted.Render(others)
+	}
+	if acting {
+		dirty = a.spinner.View() // in the marker's place while git works on the row
 	}
 	age := stMuted.Render(fmt.Sprintf("%*s", ageW, ago(r.b.LastActive)))
 	lead := bar + age + " " + dirty + " "
@@ -648,6 +655,9 @@ func (h *homeScreen) renderRow(a *App, r row, selected bool, w int) string {
 	}
 	if r.b.Gone {
 		styled += stWarn.Render("  gone")
+	}
+	if acting {
+		styled += stMuted.Render("  " + verb)
 	}
 	return lead + truncate(styled, w-width(lead))
 }
