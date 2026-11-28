@@ -3,10 +3,12 @@ package pool
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -35,7 +37,7 @@ func (claudeCode) Sessions(ctx context.Context) ([]Session, error) {
 func claudeAgents(ctx context.Context) ([]Session, bool) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "claude", "agents", "--json").Output()
+	out, err := runtimeOutput(ctx, "claude", "agents", "--json")
 	if err != nil {
 		return nil, false
 	}
@@ -93,7 +95,7 @@ func claudeProcesses(ctx context.Context) []Session {
 
 // claudeCwds lists the working directories of running `claude` processes.
 func claudeCwds(ctx context.Context) []string {
-	pidsOut, err := exec.CommandContext(ctx, "pgrep", "-x", "claude").Output()
+	pidsOut, err := runtimeOutput(ctx, "pgrep", "-x", "claude")
 	if err != nil {
 		return nil // exit 1: no matching processes
 	}
@@ -110,7 +112,7 @@ func claudeCwds(ctx context.Context) []string {
 		}
 		return cwds
 	}
-	out, _ := exec.CommandContext(ctx, "lsof", "-a", "-p", strings.Join(pids, ","), "-d", "cwd", "-Fn").Output()
+	out, _ := runtimeOutput(ctx, "lsof", "-a", "-p", strings.Join(pids, ","), "-d", "cwd", "-Fn")
 	var cwds []string
 	for _, line := range strings.Split(string(out), "\n") {
 		if p, ok := strings.CutPrefix(line, "n"); ok {
@@ -119,3 +121,26 @@ func claudeCwds(ctx context.Context) []string {
 	}
 	return cwds
 }
+
+// runtimeOutput runs a command that asks after Claude Code's sessions and
+// returns what it printed. As git is, a command whose context ends is sent
+// SIGTERM and killed if it is still running after runtimeGrace, and a child
+// it leaves holding its output, which would hold up the answer for as long as
+// the child lives, is waited for no longer than that.
+func runtimeOutput(ctx context.Context, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = runtimeGrace
+	out, err := cmd.Output()
+	// ErrWaitDelay means the command succeeded and only a child it left
+	// behind held its output open.
+	if errors.Is(err, exec.ErrWaitDelay) {
+		return out, nil
+	}
+	return out, err
+}
+
+// runtimeGrace is how long a command asking after sessions has to exit once
+// asked to stop, and how long dv waits for output a child of it holds open:
+// as long as git gets.
+const runtimeGrace = 2 * time.Second

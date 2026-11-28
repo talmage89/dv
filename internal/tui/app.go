@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"math"
 	"os"
@@ -54,10 +55,11 @@ const (
 )
 
 // Run starts the TUI and blocks until it exits. Asked to quit while actions
-// work, the interface stays open until they end (see holdQuit). Failures the
-// user could not read on the screen, because they came while it waited to
-// quit or after it closed, are in Result.Note, or in the error when the
-// interface itself failed.
+// work, the interface stays open until they end (see holdQuit), unless a
+// further ctrl+c after cancelling them closes it at once; Run then says on
+// stderr what it still waits for. Failures the user could not read on the
+// screen, because they came while it waited to quit or after it closed, are
+// in Result.Note, or in the error when the interface itself failed.
 func Run(ctx context.Context, cfg *config.Config, repo *pool.Repo, opts Options, progOpts ...tea.ProgramOption) (Result, error) {
 	app, err := newApp(ctx, cfg, repo, opts)
 	if err != nil {
@@ -70,7 +72,11 @@ func Run(ctx context.Context, cfg *config.Config, repo *pool.Repo, opts Options,
 		// The interface ended without waiting for its actions, as on a signal.
 		app.cancelActions()
 	}
-	// An action's git work must end rather than die with the process.
+	if app.closedEarly {
+		app.reportStillRunning()
+	}
+	// An action's git work must end rather than die with the process. With
+	// the terminal back to normal, ctrl+c ends dv without waiting.
 	app.running.Wait()
 	app.noteLateFailures()
 	if err != nil {
@@ -129,8 +135,10 @@ type App struct {
 	cdTarget string
 	exitNote string
 	// quitting is set once a request to quit is held for actions still
-	// working, and cancelling once ctrl+c has cancelled them.
-	quitting, cancelling bool
+	// working, cancelling once ctrl+c has cancelled them, and closedEarly
+	// once a further ctrl+c has closed the interface without waiting for
+	// them to end.
+	quitting, cancelling, closedEarly bool
 	// unseenFailures came while the interface waited to quit or after it
 	// closed, so dv prints them when it exits.
 	unseenFailures []error
@@ -358,9 +366,8 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 	case tea.KeyPressMsg:
 		if a.quitting {
-			if msg.String() == "ctrl+c" && !a.cancelling {
-				a.cancelling = true
-				a.cancelActions()
+			if msg.String() == "ctrl+c" {
+				return a, a.interruptQuitting()
 			}
 			return a, nil
 		}
@@ -375,6 +382,21 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 	return a, a.forward(msg)
+}
+
+// interruptQuitting answers ctrl+c while dv waits to quit for actions'
+// work. The first cancels the work. Work outside git, such as asking an
+// agent runtime for its sessions, may not end when cancelled, so a further
+// one closes the interface at once, and Run waits for the work with the
+// terminal back to normal.
+func (a *App) interruptQuitting() tea.Cmd {
+	if !a.cancelling {
+		a.cancelling = true
+		a.cancelActions()
+		return nil
+	}
+	a.closedEarly = true
+	return tea.Quit
 }
 
 // forward passes msg to the active screen.
@@ -434,7 +456,7 @@ func (a *App) frame() string {
 func (a *App) hints() []hint {
 	switch {
 	case a.cancelling:
-		return nil
+		return []hint{{"ctrl+c", "quit now"}}
 	case a.quitting:
 		return []hint{{"ctrl+c", "cancel"}}
 	case a.modal != nil:
@@ -513,12 +535,12 @@ func (a *App) renderStatus(w int) string {
 
 // quittingStatus says what quitting waits for, and how to stop waiting.
 func (a *App) quittingStatus() string {
-	work, them := a.workingLabel(), "it"
+	work, them, stops := a.workingLabel(), "it", "it stops"
 	if count := a.working(); count > 1 {
-		work, them = plural(count, "action", "actions"), "them"
+		work, them, stops = plural(count, "action", "actions"), "them", "they stop"
 	}
 	if a.cancelling {
-		return "Cancelled " + work + "; quitting once git stops…"
+		return "Cancelled " + work + "; quitting once " + stops + "…" + stMuted.Render(" · ctrl+c quits now")
 	}
 	return "Quitting after " + work + stMuted.Render(" · ctrl+c cancels "+them)
 }
@@ -552,12 +574,31 @@ type quitHeldMsg struct{}
 // holdQuit is the program's message filter. A request to quit while actions
 // work is held, from a key, a screen or a step opening a worktree alike, so
 // the screen keeps saying what dv waits for instead of going blank; the
-// interface quits once the work ends, and ctrl+c cancels it meanwhile.
+// interface quits once the work ends, ctrl+c cancels it meanwhile, and a
+// further ctrl+c quits without waiting.
 func (a *App) holdQuit(_ tea.Model, msg tea.Msg) tea.Msg {
-	if _, quit := msg.(tea.QuitMsg); quit && a.working() > 0 {
+	if _, quit := msg.(tea.QuitMsg); quit && a.working() > 0 && !a.closedEarly {
 		return quitHeldMsg{}
 	}
 	return msg
+}
+
+// stderr is where Run says what it still waits for once the interface has
+// closed without waiting. Tests replace it.
+var stderr io.Writer = os.Stderr
+
+// reportStillRunning says which actions' work dv still waits for after the
+// interface closed without waiting, and how to stop waiting.
+func (a *App) reportStillRunning() {
+	var labels []string
+	for _, running := range a.actions {
+		if !running.ended {
+			labels = append(labels, running.label)
+		}
+	}
+	if len(labels) > 0 {
+		fmt.Fprintf(stderr, "dv is waiting for %s to stop; ctrl+c quits without waiting\n", strings.Join(labels, ", "))
+	}
 }
 
 // exitNoteLines is what dv prints on stderr once the screen clears: what the

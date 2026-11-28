@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -641,6 +642,35 @@ func TestSessionsComeFromClaudeAgents(t *testing.T) {
 	res, err := f.repo.Checkout(ctx, "me/new")
 	if err != nil || res.Path != f.slot(3) {
 		t.Fatalf("checkout = %v, %v; want dev-3, the only worktree without a session", res.Path, err)
+	}
+}
+
+// Claude Code answers, then leaves a child holding its output open. The
+// answer must not wait for the child, only for the grace a command gets.
+func TestSessionsWaitForNoChildHoldingClaudeCodesOutput(t *testing.T) {
+	f := newFixture(t, 1)
+	children := filepath.Join(f.dir, "children")
+	t.Cleanup(func() {
+		recorded, _ := os.ReadFile(children)
+		for _, pid := range strings.Fields(string(recorded)) {
+			if number, err := strconv.Atoi(pid); err == nil {
+				_ = syscall.Kill(number, syscall.SIGKILL)
+			}
+		}
+	})
+	answer := `[{"pid": 1, "cwd": "` + f.slot(1) + `", "kind": "interactive", "name": "one", "status": "busy"}]`
+	script := "#!/bin/sh\n[ \"$1 $2\" = \"agents --json\" ] || exit 1\nsleep 30 &\necho $! >> '" + children + "'\necho '" + answer + "'\n"
+	if err := os.WriteFile(filepath.Join(f.dir, "bin", "claude"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	began := time.Now()
+	got := Sessions(context.Background(), []string{f.slot(1)})
+	if waited := time.Since(began); waited > runtimeGrace+2*time.Second {
+		t.Fatalf("the answer took %.1fs, waiting on the child Claude Code left", waited.Seconds())
+	}
+	if len(got[f.slot(1)]) != 1 {
+		t.Fatalf("sessions = %+v; want the one Claude Code reported", got)
 	}
 }
 

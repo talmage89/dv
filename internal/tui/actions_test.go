@@ -8,7 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -547,7 +549,7 @@ func TestQuittingWaitsForActionsAndCtrlCCancelsThem(t *testing.T) {
 	}
 
 	a.Update(ctrlC)
-	if out := assertFrame(t, a); !strings.Contains(out, "Cancelled tidying me/x; quitting once git stops") {
+	if out := assertFrame(t, a); !strings.Contains(out, "Cancelled tidying me/x; quitting once it stops… · ctrl+c quits now") {
 		t.Fatalf("the screen does not say the work is being cancelled:\n%s", out)
 	}
 	_, after := a.Update(mustFind[stepDoneMsg](t, cmd))
@@ -565,6 +567,94 @@ func TestQuittingWaitsForActionsAndCtrlCCancelsThem(t *testing.T) {
 		t.Fatalf("exit note = %q, want the cancelled work's failure", note)
 	}
 }
+
+// Work outside git may go on after it is cancelled. While it does, a further
+// ctrl+c quits without waiting for it, rather than every key being ignored.
+func TestAFurtherCtrlCQuitsWithoutWaitingForCancelledWork(t *testing.T) {
+	testrepo.New(t, 1)
+	a := newTestApp(t)
+	release := make(chan struct{})
+	defer func() {
+		close(release)
+		a.running.Wait()
+	}()
+	a.runOp(action{label: "asking me/x", steps: []step{{row: "me/x", work: func(context.Context) opResult {
+		<-release
+		return opResult{}
+	}}}})
+	a.Update(a.holdQuit(a, tea.QuitMsg{}))
+	a.Update(ctrlC)
+
+	_, cmd := a.Update(ctrlC)
+	quit, ok := find[tea.QuitMsg](cmd)
+	if !ok {
+		t.Fatal("a further ctrl+c did not quit")
+	}
+	if passed := a.holdQuit(a, quit); passed != (tea.QuitMsg{}) {
+		t.Fatalf("the quit was held as %T while the cancelled work went on", passed)
+	}
+}
+
+// The interface is closed while an agent runtime, asked which worktrees
+// have sessions, ignores the cancel. dv says on stderr, at once, what it
+// still waits for, then returns once the runtime is stopped.
+func TestQuittingWithoutWaitingSaysWhatStillRuns(t *testing.T) {
+	r := testrepo.New(t, 1)
+	children := filepath.Join(r.Dir, "children")
+	t.Cleanup(func() {
+		recorded, _ := os.ReadFile(children)
+		for _, pid := range strings.Fields(string(recorded)) {
+			if number, err := strconv.Atoi(pid); err == nil {
+				_ = syscall.Kill(number, syscall.SIGKILL)
+			}
+		}
+	})
+	stalling := "#!/bin/sh\n[ \"$1 $2\" = \"agents --json\" ] || exit 1\ntrap '' TERM\nsleep 20 &\necho $! >> '" + children + "'\nwait\n"
+	if err := os.WriteFile(filepath.Join(r.Dir, "bin", "claude"), []byte(stalling), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	reports := make(chan string, 4)
+	stderr = writerFunc(func(text []byte) (int, error) {
+		reports <- string(text)
+		return len(text), nil
+	})
+	t.Cleanup(func() { stderr = os.Stderr })
+	typeKeys, ended := startRun(t, context.Background())
+	typeKeys(keys.Key(keymap.HomeNew))
+	typeKeys("me/new")
+	typeKeys("\r")
+	typeKeys("\x03") // quit, held for the creation
+	typeKeys("\x03") // cancel it
+	typeKeys("\x03") // quit without waiting
+	closedAt := time.Now()
+
+	select {
+	case report := <-reports:
+		if waited := time.Since(closedAt); waited > time.Second {
+			t.Errorf("the report came %.1fs after the interface closed", waited.Seconds())
+		}
+		if report != "dv is waiting for creating me/new to stop; ctrl+c quits without waiting\n" {
+			t.Errorf("report = %q", report)
+		}
+	case got := <-ended:
+		t.Fatalf("Run returned without saying what it waited for: %+v, %v", got.res, got.err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the interface never closed")
+	}
+	select {
+	case got := <-ended:
+		if got.err != nil || got.res.Note != "cancelled creating me/new" {
+			t.Fatalf("result %+v, err %v; want the cancelled creation in the note", got.res, got.err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("Run never returned once the runtime was stopped")
+	}
+}
+
+// writerFunc is an io.Writer made of a function.
+type writerFunc func([]byte) (int, error)
+
+func (write writerFunc) Write(text []byte) (int, error) { return write(text) }
 
 // A step whose action is cancelled fails in the words the screen used for
 // its work, not those of whatever git command was stopped, and keeps what
