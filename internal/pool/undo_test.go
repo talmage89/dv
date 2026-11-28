@@ -1,0 +1,246 @@
+package pool
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// workEntry is the action log entry an interface records for freeing
+// me/work.
+func workEntry(kind ActionKind, freed Freed) Action {
+	return Action{Time: time.Now(), Kind: kind, Branch: "me/work", Commit: freed.Commit, Worktree: freed.Worktree, Stash: freed.Stash}
+}
+
+func TestUndoStepsFollowWhatTheActionDid(t *testing.T) {
+	cases := []struct {
+		name   string
+		action Action
+		want   []UndoStep
+		cmd    string
+	}{
+		{"detach", Action{Kind: ActionDetach, Branch: "me/x", Commit: "0123456789", Worktree: "/p/dev-1"},
+			[]UndoStep{CheckOutAgain}, "git checkout me/x"},
+		{"park with a stash", Action{Kind: ActionPark, Branch: "me/x", Worktree: "/p/dev-1", Stash: "abcdef0123"},
+			[]UndoStep{CheckOutAgain, ApplyStash}, "git checkout me/x && git stash apply --index abcdef0"},
+		{"park of a branch not checked out", Action{Kind: ActionPark, Branch: "me/x"}, nil, ""},
+		{"remove not checked out", Action{Kind: ActionRemove, Branch: "me/x", Commit: "0123456789"},
+			[]UndoStep{RestoreBranch}, "git branch me/x 0123456"},
+		{"remove by sweep with a stash", Action{Kind: ActionRemove, By: ActionSweep, Branch: "me/x", Commit: "0123456789", Worktree: "/p/dev-1", Stash: "abcdef0123"},
+			[]UndoStep{RestoreBranch, CheckOutAgain, ApplyStash}, "git branch me/x 0123456 && git checkout me/x && git stash apply --index abcdef0"},
+		{"remove without its commit", Action{Kind: ActionRemove, Branch: "me/x"}, nil, ""},
+		{"checkout", Action{Kind: ActionCheckout, Branch: "me/x", Worktree: "/p/dev-1"}, nil, ""},
+		{"unpark", Action{Kind: ActionUnpark, Branch: "me/x"}, nil, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := c.action.UndoSteps(); !equalSteps(got, c.want) {
+				t.Fatalf("steps = %v, want %v", got, c.want)
+			}
+			if got := c.action.UndoCommand(); got != c.cmd {
+				t.Fatalf("command = %q, want %q", got, c.cmd)
+			}
+		})
+	}
+}
+
+func equalSteps(got, want []UndoStep) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// Undoing a stashing detach checks the branch out again in the worktree it
+// left and brings back every change, staged state and untracked files
+// included.
+func TestUndoingADetachPutsTheBranchAndItsChangesBack(t *testing.T) {
+	f := changedFixture(t, 2)
+	ctx := context.Background()
+	freed, err := f.repo.Detach(ctx, "me/work", StashChanges)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	undone, err := f.repo.Undo(ctx, workEntry(ActionDetach, freed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if undone.Worktree != f.slot(1) {
+		t.Fatalf("checked out in %s, want dev-1, the worktree it left", undone.Worktree)
+	}
+	f.assertChanges(f.slot(1))
+}
+
+// The worktree a detach freed may hold something else by the time of the
+// undo; the branch then goes to another free worktree.
+func TestUndoingADetachUsesAnotherWorktreeWhenItsOwnIsTaken(t *testing.T) {
+	f := changedFixture(t, 2)
+	ctx := context.Background()
+	freed, err := f.repo.Detach(ctx, "me/work", StashChanges)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.git(f.slot(1), "checkout", "-q", "-b", "me/other", "origin/main")
+
+	undone, err := f.repo.Undo(ctx, workEntry(ActionDetach, freed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if undone.Worktree != f.slot(2) {
+		t.Fatalf("checked out in %s, want dev-2", undone.Worktree)
+	}
+	f.assertChanges(f.slot(2))
+}
+
+// A stash goes back only into a clean worktree. Here a post-checkout hook
+// leaves a file in the worktree the branch goes back to, so applying the
+// stash would mix its changes with that file: the undo stops, says where the
+// changes are, and running it again once the worktree is clean finishes it.
+func TestUndoNeverAppliesAStashIntoAWorktreeWithChanges(t *testing.T) {
+	f := changedFixture(t, 1)
+	ctx := context.Background()
+	freed, err := f.repo.Detach(ctx, "me/work", StashChanges)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hooks := filepath.Join(f.git(f.main, "rev-parse", "--path-format=absolute", "--git-common-dir"), "hooks")
+	f.write(hooks, "post-checkout", "#!/bin/sh\necho stray > stray.txt\n")
+	if err := os.Chmod(filepath.Join(hooks, "post-checkout"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	entry := workEntry(ActionDetach, freed)
+
+	_, err = f.repo.Undo(ctx, entry)
+	if err == nil || !strings.Contains(err.Error(), "git stash apply --index "+freed.Stash) {
+		t.Fatalf("err = %v, want it to say how to apply the stash once the worktree is clean", err)
+	}
+	if left := LeftBehind(err); len(left) != 1 || !strings.Contains(left[0], "checked me/work out in dev-1") {
+		t.Fatalf("left behind = %q, want the checkout named", left)
+	}
+	if status := f.git(f.slot(1), "status", "--porcelain"); status != "?? stray.txt" {
+		t.Fatalf("dev-1 =\n%s\nwant only the hook's file: the stash must not be applied over it", status)
+	}
+
+	os.Remove(filepath.Join(hooks, "post-checkout"))
+	os.Remove(filepath.Join(f.slot(1), "stray.txt"))
+	if _, err := f.repo.Undo(ctx, entry); err != nil {
+		t.Fatalf("undoing again: %v", err)
+	}
+	f.assertChanges(f.slot(1))
+}
+
+// Undoing a remove restores the branch at its commit, checks it out again
+// where it was, and applies its stash.
+func TestUndoingARemoveRestoresTheBranchAtItsCommit(t *testing.T) {
+	f := changedFixture(t, 1)
+	ctx := context.Background()
+	tip := f.git(f.main, "rev-parse", "me/work")
+	freed, err := f.repo.Remove(ctx, "me/work", StashChanges)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if freed.Commit != tip {
+		t.Fatalf("freed.Commit = %s, want the tip %s", freed.Commit, tip)
+	}
+
+	if _, err := f.repo.Undo(ctx, workEntry(ActionRemove, freed)); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.git(f.main, "rev-parse", "me/work"); got != tip {
+		t.Fatalf("me/work restored at %s, want %s", got, tip)
+	}
+	f.assertChanges(f.slot(1))
+}
+
+// A branch of the removed one's name made since is someone's work: the undo
+// leaves it alone.
+func TestUndoingARemoveLeavesANewBranchOfTheSameNameAlone(t *testing.T) {
+	f := newFixture(t, 1)
+	ctx := context.Background()
+	f.git(f.main, "branch", "me/x", "origin/main")
+	f.write(f.main, "other.txt", "x")
+	f.git(f.main, "add", "other.txt")
+	f.git(f.main, "commit", "-qm", "other")
+	removed := Action{Kind: ActionRemove, Branch: "me/x", Commit: f.git(f.main, "rev-parse", "HEAD")}
+
+	_, err := f.repo.Undo(ctx, removed)
+	if err == nil || !strings.Contains(err.Error(), "exists again") {
+		t.Fatalf("err = %v, want the existing branch named", err)
+	}
+	if got, want := f.git(f.main, "rev-parse", "me/x"), f.git(f.main, "rev-parse", "origin/main"); got != want {
+		t.Fatalf("me/x moved to %s", got)
+	}
+}
+
+func TestUndoingACheckoutHasNothingToDo(t *testing.T) {
+	f := newFixture(t, 1)
+	if _, err := f.repo.Undo(context.Background(), Action{Kind: ActionCheckout, Branch: "main"}); !errors.Is(err, ErrNothingToUndo) {
+		t.Fatalf("err = %v, want ErrNothingToUndo", err)
+	}
+}
+
+// The bound never undercounts: each branch's exact count is at most what the
+// snapshot bounds it by.
+func TestOnlyOnBranchAtMostBoundsTheExactCount(t *testing.T) {
+	f := newFixture(t, 3)
+	ctx := context.Background()
+	commit := func(worktree, file string) {
+		f.write(worktree, file, file)
+		f.git(worktree, "add", file)
+		f.git(worktree, "commit", "-qm", file)
+	}
+	// me/pushed: one commit, pushed. me/ahead: pushed, then one more.
+	// me/local: never pushed. me/stacked: on top of me/local, so me/local's
+	// commit is not only on me/local. me/merged: at the base.
+	f.git(f.slot(1), "checkout", "-q", "-b", "me/pushed", "origin/main")
+	commit(f.slot(1), "pushed.txt")
+	f.git(f.slot(1), "push", "-q", "-u", "origin", "me/pushed")
+	f.git(f.slot(2), "checkout", "-q", "-b", "me/ahead", "origin/main")
+	commit(f.slot(2), "ahead-1.txt")
+	f.git(f.slot(2), "push", "-q", "-u", "origin", "me/ahead")
+	commit(f.slot(2), "ahead-2.txt")
+	f.git(f.slot(3), "checkout", "-q", "-b", "me/local", "origin/main")
+	commit(f.slot(3), "local.txt")
+	f.git(f.main, "branch", "me/stacked", "me/local")
+	f.git(f.main, "branch", "me/merged", "origin/main")
+	f.git(f.main, "config", "branch.me/stacked.dvparked", "true")
+	f.git(f.main, "config", "branch.me/merged.dvparked", "true")
+	snap := f.snap()
+
+	wantBounds := map[string]int{"me/pushed": 0, "me/ahead": 1, "me/local": 1, "me/merged": 0}
+	for branch, want := range wantBounds {
+		bound, known := f.repo.OnlyOnBranchAtMost(snap, branch)
+		if !known || bound != want {
+			t.Errorf("%s bound = %d (known %v), want %d", branch, bound, known, want)
+		}
+		stake, err := f.repo.Stake(ctx, snap, branch, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stake.OnlyOnBranch > bound {
+			t.Errorf("%s: %d commits only on it, above its bound %d", branch, stake.OnlyOnBranch, bound)
+		}
+	}
+}
+
+// A branch that tracks a local branch, or a base that names one, bounds
+// nothing: removing that local branch too could lose what it holds.
+func TestOnlyOnBranchAtMostIgnoresLocalUpstreamsAndBases(t *testing.T) {
+	f := newFixture(t, 1)
+	f.git(f.main, "branch", "team/base", "origin/main")
+	f.git(f.slot(1), "checkout", "-q", "-b", "me/x", "--track", "team/base")
+	f.repo.Base = "team/base"
+	if bound, known := f.repo.OnlyOnBranchAtMost(f.snap(), "me/x"); known {
+		t.Fatalf("bound = %d, want none from a local upstream or base", bound)
+	}
+}

@@ -58,8 +58,9 @@ func freeSlot(ctx context.Context, snap *Snapshot, sessions map[string][]Session
 // CheckoutResult describes where a branch ended up.
 type CheckoutResult struct {
 	Path    string
-	Moved   bool // false when the branch was already checked out
-	Tracked bool // true when a local branch was created from origin
+	Moved   bool   // false when the branch was already checked out
+	Tracked bool   // true when a local branch was created from origin
+	Commit  string // the branch's commit once moved; empty when not moved
 }
 
 // Checkout returns the worktree holding branch, checking it out into a free
@@ -115,6 +116,7 @@ func (r *Repo) Checkout(ctx context.Context, branch string) (CheckoutResult, err
 	if b := snap.Branches[branch]; b != nil && b.Parked {
 		_ = r.unpark(ctx, branch)
 	}
+	res.Commit, _ = gitx.Run(ctx, slot.Path, "rev-parse", "HEAD")
 	return res, nil
 }
 

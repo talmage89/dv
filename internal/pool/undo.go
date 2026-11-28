@@ -1,0 +1,225 @@
+package pool
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/talmage89/dv/internal/gitx"
+)
+
+// ErrNothingToUndo means an action log entry has no undo: it changed nothing
+// that dv can put back, such as a checkout.
+var ErrNothingToUndo = errors.New("nothing to undo for this entry")
+
+// UndoStep is one thing undoing an action does. The steps run in the order
+// UndoSteps lists them, and each finds its work already done when it is, so
+// an undo that failed partway can be run again.
+type UndoStep int
+
+const (
+	// RestoreBranch creates the branch again at the commit it pointed at.
+	RestoreBranch UndoStep = iota + 1
+	// CheckOutAgain checks the branch out again: into the worktree the action
+	// freed when that worktree is free, else into any free worktree.
+	CheckOutAgain
+	// ApplyStash applies the stash the action made, into the worktree that
+	// holds the branch, and only while that worktree is clean, so stashed
+	// changes never mix with others.
+	ApplyStash
+)
+
+// UndoSteps lists what undoing action does: a detach or park that freed a
+// worktree checks the branch out again, a remove restores the branch first,
+// and either applies the stash it made. It is empty for an action dv cannot
+// undo.
+func (action Action) UndoSteps() []UndoStep {
+	var steps []UndoStep
+	switch action.Kind {
+	case ActionDetach, ActionPark:
+		if action.Worktree == "" {
+			return nil
+		}
+	case ActionRemove:
+		if action.Commit == "" {
+			return nil
+		}
+		steps = append(steps, RestoreBranch)
+	default:
+		return nil
+	}
+	if action.Worktree != "" {
+		steps = append(steps, CheckOutAgain)
+	}
+	if action.Stash != "" && action.Worktree != "" {
+		steps = append(steps, ApplyStash)
+	}
+	return steps
+}
+
+// UndoCommand is the git commands undoing action runs, as one line to show
+// beside it; empty when it cannot be undone. The checkout runs in the
+// worktree the branch goes back to.
+func (action Action) UndoCommand() string {
+	var commands []string
+	for _, step := range action.UndoSteps() {
+		switch step {
+		case RestoreBranch:
+			commands = append(commands, "git branch "+action.Branch+" "+ShortCommit(action.Commit))
+		case CheckOutAgain:
+			commands = append(commands, "git checkout "+action.Branch)
+		case ApplyStash:
+			commands = append(commands, "git stash apply --index "+ShortCommit(action.Stash))
+		}
+	}
+	return strings.Join(commands, " && ")
+}
+
+// ShortCommit abbreviates a full commit hash for showing, as git log does.
+func ShortCommit(commit string) string {
+	const shown = 7
+	if len(commit) > shown {
+		return commit[:shown]
+	}
+	return commit
+}
+
+// Undone is what undoing an action did.
+type Undone struct {
+	// Worktree holds the branch once the undo is done; empty when the undo
+	// did not check it out.
+	Worktree string
+}
+
+// Undo puts back what action did, step by step as UndoSteps lists. A step
+// that fails stops the undo; what the steps before it put back stays, and
+// the error says what that is. Running the undo again picks up where it
+// stopped.
+func (r *Repo) Undo(ctx context.Context, action Action) (Undone, error) {
+	steps := action.UndoSteps()
+	if len(steps) == 0 {
+		return Undone{}, ErrNothingToUndo
+	}
+	var undone Undone
+	var putBack []string
+	for _, step := range steps {
+		var err error
+		switch step {
+		case RestoreBranch:
+			err = r.restoreBranch(ctx, action.Branch, action.Commit)
+			if err == nil {
+				putBack = append(putBack, "restored "+action.Branch+" at "+ShortCommit(action.Commit))
+			}
+		case CheckOutAgain:
+			undone.Worktree, err = r.checkOutAgain(ctx, action.Branch, action.Worktree)
+			if err == nil {
+				putBack = append(putBack, "checked "+action.Branch+" out in "+baseName(undone.Worktree))
+			}
+		case ApplyStash:
+			err = applyStash(ctx, undone.Worktree, action.Stash)
+		}
+		if err != nil && len(putBack) > 0 {
+			return undone, &Remains{Failure: err, Left: "dv " + strings.Join(putBack, " and ") + "; undoing again tries the rest"}
+		}
+		if err != nil {
+			return Undone{}, err
+		}
+	}
+	return undone, nil
+}
+
+// restoreBranch creates branch at commit. A branch already there at that
+// commit needs nothing; one at another commit is someone else's work, which
+// dv leaves alone.
+func (r *Repo) restoreBranch(ctx context.Context, branch, commit string) error {
+	poolChange.Lock()
+	defer poolChange.Unlock()
+	existing, err := gitx.Run(ctx, r.Main, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
+	switch {
+	case err == nil && existing == commit:
+		return nil
+	case err == nil:
+		return fmt.Errorf("restore %s: a branch of that name exists again, at %s", branch, ShortCommit(existing))
+	}
+	if _, err := gitx.Run(ctx, r.Main, "branch", branch, commit); err != nil {
+		return fmt.Errorf("restore %s at %s: %s", branch, ShortCommit(commit), gitx.Message(err))
+	}
+	return nil
+}
+
+// checkOutAgain checks branch out into worktree when that is a free pool
+// worktree, else into the worktree Checkout would choose, and returns where
+// it is checked out. A branch already checked out stays where it is.
+func (r *Repo) checkOutAgain(ctx context.Context, branch, worktree string) (string, error) {
+	before, err := r.Snapshot(ctx)
+	if err != nil {
+		return "", err
+	}
+	if slot, held := before.SlotFor(branch); held {
+		return slot.Path, nil
+	}
+	sessions := slotSessions(ctx, before)
+
+	poolChange.Lock()
+	defer poolChange.Unlock()
+	snap, err := r.Snapshot(ctx)
+	if err != nil {
+		return "", err
+	}
+	local, err := localBranch(snap, branch)
+	if err != nil {
+		return "", fmt.Errorf("check %s out again: it no longer exists", branch)
+	}
+	if local.Worktree != "" {
+		return local.Worktree, nil // checked out while dv waited its turn
+	}
+	slot, err := r.slotToCheckOutAgain(ctx, snap, sessions, worktree)
+	if err != nil {
+		return "", fmt.Errorf("check %s out again: %w", branch, err)
+	}
+	if _, err := gitx.Run(ctx, slot.Path, "checkout", branch); err != nil {
+		return "", fmt.Errorf("check %s out again: %s", branch, gitx.Message(err))
+	}
+	if local.Parked {
+		if err := r.unpark(ctx, branch); err != nil {
+			return slot.Path, &Remains{
+				Failure: fmt.Errorf("unpark %s: %s", branch, gitx.Message(err)),
+				Left:    branch + " is checked out in " + slot.Name + " but still marked parked",
+			}
+		}
+	}
+	return slot.Path, nil
+}
+
+// slotToCheckOutAgain is the worktree a branch goes back to: the one the
+// action freed, when it is still a free pool worktree, else the first free
+// one. Whether a worktree is clean is read fresh.
+func (r *Repo) slotToCheckOutAgain(ctx context.Context, snap *Snapshot, sessions map[string][]Session, worktree string) (Slot, error) {
+	if freed, ok := snap.SlotAt(worktree); ok && !freed.Main && !freed.External {
+		own := &Snapshot{Slots: []Slot{freed}}
+		if slot, free := own.firstFreeSlot(sessions, func(path string) Status { return StatusOf(ctx, path) }); free {
+			return slot, nil
+		}
+	}
+	return freeSlot(ctx, snap, sessions)
+}
+
+// applyStash applies the stash entry at commit in worktree, staged changes
+// and untracked files included, leaving the entry in the stash list. It
+// applies nothing unless the worktree is clean: git would apply the stash
+// over other changes, and the two would mix.
+func applyStash(ctx context.Context, worktree, commit string) error {
+	status := StatusOf(ctx, worktree)
+	switch {
+	case status.Err != "":
+		return fmt.Errorf("apply stash %s: status of %s: %s", ShortCommit(commit), baseName(worktree), status.Err)
+	case status.Dirty:
+		return fmt.Errorf("apply stash %s: %s has other uncommitted changes, so dv left the stash alone; "+
+			"once it is clean, git stash apply --index %s brings them back", ShortCommit(commit), baseName(worktree), commit)
+	}
+	if _, err := gitx.Run(ctx, worktree, "stash", "apply", "--index", commit); err != nil {
+		return fmt.Errorf("apply stash %s in %s: %s", ShortCommit(commit), baseName(worktree), gitx.Message(err))
+	}
+	return nil
+}

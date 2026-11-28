@@ -25,6 +25,12 @@ type Action struct {
 	Commit   string     `json:"commit,omitempty"`   // full hash the branch pointed at
 	Worktree string     `json:"worktree,omitempty"` // path of the worktree it acted in
 	Stash    string     `json:"stash,omitempty"`    // commit of the stash dv made first
+	// Discarded counts the changed and untracked paths the action threw
+	// away, which no undo brings back.
+	Discarded int `json:"discarded,omitempty"`
+	// Undoes is the Time of the entry this one undid, for an action that
+	// undid another.
+	Undoes time.Time `json:"undoes,omitzero"`
 }
 
 // ActionKind names what an action did. The log keeps it as written, so a kind
@@ -38,6 +44,9 @@ const (
 	ActionUnpark   ActionKind = "unpark"
 	ActionDetach   ActionKind = "detach"
 	ActionRemove   ActionKind = "remove"
+	// ActionRestore is a removed branch created again at its commit, by
+	// undoing its removal.
+	ActionRestore ActionKind = "restore"
 	// ActionAddWorktree and ActionRemoveWorktree are a worktree added to the
 	// pool and a free one removed from it. They name no branch.
 	ActionAddWorktree    ActionKind = "add-worktree"
