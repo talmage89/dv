@@ -364,7 +364,7 @@ func (o olderSettings) carry(ctx context.Context, path string) (RepositoryAsCont
 			return err
 		}
 		if hasEnvLine {
-			if err := writeOlderEnvLine(staged.EnvSuffixPath(), envLine); err != nil {
+			if err := carryEnvLine(staged, envLine); err != nil {
 				return err
 			}
 		}
@@ -412,18 +412,19 @@ func (o olderSettings) carried(key Key) (string, bool) {
 	}
 }
 
-// olderEnvLineTime dates the env suffix file made from envLine before every
+// olderEnvLineTime dates the env suffix made from envLine before every
 // worktree .env, as if it had never changed. The older dv judged a diverged
 // .env by the shared source's time alone; a suffix dated now would make the
 // first auto sync overwrite every .env edited by hand.
 var olderEnvLineTime = time.Unix(0, 0)
 
-// writeOlderEnvLine writes envLine as an env suffix file of one line.
-func writeOlderEnvLine(path, envLine string) error {
-	if err := os.WriteFile(path, []byte(envLine+"\n"), 0o644); err != nil {
+// carryEnvLine makes envLine the context's env suffix, one line long and
+// dated olderEnvLineTime.
+func carryEnvLine(dvContext Context, envLine string) error {
+	if err := dvContext.SetEnvSuffix(envLine + "\n"); err != nil {
 		return err
 	}
-	return os.Chtimes(path, olderEnvLineTime, olderEnvLineTime)
+	return os.Chtimes(dvContext.EnvSuffixPath(), olderEnvLineTime, olderEnvLineTime)
 }
 
 // olderExecHistoryPath is where an older dv kept the run screen's history,

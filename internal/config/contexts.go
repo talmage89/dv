@@ -50,9 +50,41 @@ func (c Context) FileFor(key Key) (File, error) {
 	return SharedFile()
 }
 
-// EnvSuffixPath is the file dv appends to every worktree's .env, with {name}
-// replaced by the worktree's directory name. It may not exist.
+// EnvSuffixPath is the file holding the context's env suffix, for an editor
+// to open. It may not exist.
 func (c Context) EnvSuffixPath() string { return filepath.Join(c.dir, "env") }
+
+// EnvSuffix reads the context's env suffix: the lines sync appends to every
+// worktree's .env, and when they last changed, which sync weighs against
+// each .env. A context without the file has an empty suffix that never
+// changed. A suffix Upgrade made from an older dv's envLine is dated at the
+// Unix epoch, so it never counts as newer than a .env.
+func (c Context) EnvSuffix() (text string, changed time.Time, err error) {
+	path := c.EnvSuffixPath()
+	info, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", time.Time{}, nil
+	}
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	data, err := os.ReadFile(path)
+	return string(data), info.ModTime(), err
+}
+
+// SetEnvSuffix replaces the env suffix with text in one rename. An empty text
+// leaves an empty file rather than none, so the next sync sees the change and
+// takes the old lines out of every .env. It writes into the context's
+// directory and never creates it, so a context forgotten meanwhile stays
+// forgotten.
+func (c Context) SetEnvSuffix(text string) error {
+	path := c.EnvSuffixPath()
+	staged := path + ".new"
+	if err := os.WriteFile(staged, []byte(text), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(staged, path)
+}
 
 // ActionLogPath is the context's action log, one JSON line per action.
 func (c Context) ActionLogPath() string { return filepath.Join(c.dir, "actions.log") }

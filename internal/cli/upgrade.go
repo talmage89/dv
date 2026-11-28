@@ -105,11 +105,11 @@ func envLine(location config.Location, args []string) int {
 		return fail(fmt.Errorf("envLine is a context's env suffix: run dv config inside a context, or set %s to one", config.SelectorEnvVar))
 	}
 	path := in.Context.EnvSuffixPath()
-	suffix, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	suffix, _, err := in.Context.EnvSuffix()
+	if err != nil {
 		return fail(err)
 	}
-	lines := strings.TrimRight(string(suffix), "\n")
+	lines := strings.TrimRight(suffix, "\n")
 
 	switch {
 	case len(args) > 1:
@@ -129,11 +129,7 @@ func envLine(location config.Location, args []string) int {
 		if line == "" {
 			return fail(errors.New("envLine needs a value; remove the env suffix with --unset"))
 		}
-		staged := path + ".new"
-		if err := os.WriteFile(staged, []byte(line+"\n"), 0o644); err != nil {
-			return fail(err)
-		}
-		if err := os.Rename(staged, path); err != nil {
+		if err := in.Context.SetEnvSuffix(line + "\n"); err != nil {
 			return fail(err)
 		}
 		fmt.Printf("set the env suffix in %s\n", path)

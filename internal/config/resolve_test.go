@@ -313,6 +313,13 @@ func TestForgetLeavesTheRepositoryAlone(t *testing.T) {
 	if location != (config.InRepository{Main: r.Main}) {
 		t.Fatalf("after forgetting, the clone resolves to %#v", location)
 	}
+	// A screen still holding the context cannot bring it back.
+	if err := r.Context.SetEnvSuffix("PORT={name}\n"); err == nil {
+		t.Fatal("wrote the env suffix of a forgotten context")
+	}
+	if _, found, _ := config.Lookup("app"); found {
+		t.Fatal("writing the env suffix registered the context again")
+	}
 }
 
 // Each goroutine opens the lock file itself, so they contend for the lock as
