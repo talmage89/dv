@@ -387,8 +387,23 @@ func TestPlanProblems(t *testing.T) {
 		}
 	}
 
+	// Until the pool is named, the plan keeps the placeholder in its paths.
+	unnamed := nestedRequest(r.Main)
+	unnamed.PoolName = ""
+	plan := PlanSetup(context.Background(), unnamed)
+	if want := "{pool} pool new\n{pool}/api clone new\n{pool}/dev-1 worktree new\n{pool}/dev-2 worktree new\n{pool}/dev-3 worktree new"; listing(plan) != want || len(plan.Problems) != 1 || !plan.Moved() {
+		t.Fatalf("without a pool name: directories:\n%s\nproblems %+v", listing(plan), plan.Problems)
+	}
+
+	// A recognized layout ignores the template asked for, so a bad one is
+	// no problem.
+	besideClone := testrepo.BuildClone(t, r.Dir, "web", 1)
+	recognized := nestedRequest(besideClone.Main)
+	recognized.Template = "shrot"
+	readyPlan(t, recognized)
+
 	r.Register("api")
-	plan := PlanSetup(context.Background(), nestedRequest(r.Main))
+	plan = PlanSetup(context.Background(), nestedRequest(r.Main))
 	if plan.Ready() || !strings.Contains(plan.Problems[0].Message, "is in the context api already") {
 		t.Fatalf("a context's clone: %+v", plan.Problems)
 	}

@@ -50,9 +50,11 @@ type SetupRequest struct {
 }
 
 // SetupPlan is everything a set-up would do, worked out without changing
-// anything. A plan with problems cannot run; until then the paths it lists
-// are as far as its input allowed, and none when the clone or the pool name
-// is still missing.
+// anything. A plan with problems cannot run. Its paths are as far as its
+// input allows: none while the clone or the template is missing or wrong,
+// and, while the pool name is still empty, paths that keep the {pool}
+// placeholder, so a screen can draw where everything goes before it is
+// named.
 type SetupPlan struct {
 	Request SetupRequest
 	Source  SetupSource // the request's source, resolved: the clone's main worktree, or an absolute Into
@@ -193,11 +195,6 @@ func PlanSetup(ctx context.Context, request SetupRequest) SetupPlan {
 	if request.Worktrees < 0 || request.Worktrees > MaxSlots {
 		plan.refuse(FieldWorktrees, "A context starts with 0 to %d worktrees.", MaxSlots)
 	}
-	template, err := config.LookupTemplate(request.Template)
-	if err != nil {
-		plan.refuse(FieldTemplate, "%v", err)
-	}
-
 	var worktrees []gitx.Worktree
 	found := false
 	switch source := request.Source.(type) {
@@ -208,17 +205,22 @@ func PlanSetup(ctx context.Context, request SetupRequest) SetupPlan {
 	default:
 		plan.refuse(FieldSource, "Choose a clone to set up.")
 	}
-	if !found || err != nil {
+	if !found {
 		return plan
 	}
 
+	templateName, poolName := request.Template, request.PoolName
 	if clone, existing := plan.Source.(ExistingClone); existing && config.Beside(clone.Path).LaidOut(ctx) {
 		plan.Recognized = true
-		template, _ = config.LookupTemplate(config.TemplateBeside)
-		request.PoolName = filepath.Base(config.Beside(clone.Path).Root)
+		templateName, poolName = config.TemplateBeside, filepath.Base(config.Beside(clone.Path).Root)
+	}
+	template, err := config.LookupTemplate(templateName)
+	if err != nil {
+		plan.refuse(FieldTemplate, "%v", err)
+		return plan
 	}
 	plan.Template = template
-	if !plan.place(request.PoolName) {
+	if !plan.place(poolName) {
 		return plan
 	}
 
@@ -333,8 +335,9 @@ func repositoryName(url string) string {
 }
 
 // place fills the template in with the pool name and the clone's name, and
-// sets where the clone, the pool directory and the worktrees go. It reports
-// false when the pool name is missing or the result cannot be a layout.
+// sets where the clone, the pool directory and the worktrees go. An empty
+// pool name is incomplete and leaves the {pool} placeholder in the paths.
+// It reports false when the result cannot be a layout.
 func (p *SetupPlan) place(poolName string) bool {
 	poolName = strings.TrimSpace(poolName)
 	if p.Template.UsesPool() {
@@ -343,7 +346,7 @@ func (p *SetupPlan) place(poolName string) bool {
 		switch {
 		case poolName == "":
 			p.incomplete(FieldPoolName, "Name the pool directory to see where everything goes.")
-			return false
+			poolName = config.PoolPlaceholder
 		case badName:
 			p.refuse(FieldPoolName, "The pool name is one directory name, with no slashes or spaces.")
 			return false
