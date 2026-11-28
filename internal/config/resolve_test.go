@@ -330,7 +330,7 @@ func TestForgetLeavesTheRepositoryAlone(t *testing.T) {
 	if err := r.Context.MarkOpened(); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Context.Forget(); err != nil {
+	if err := r.Context.Forget(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if _, found, _ := config.Lookup("app"); found {

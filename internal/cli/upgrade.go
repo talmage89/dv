@@ -10,22 +10,37 @@ import (
 	"github.com/talmage89/dv/internal/config"
 )
 
-// locate finds where dv works, from $DEV_REPO or the working directory. The
-// first time this version runs, it carries an older dv's settings into the
-// settings directory before it looks, so a repository the older dv managed
-// is a context by then, and returns the notice saying what it wrote. It warns
-// at once about any context it had to leave out.
+// locate finds where dv works, from $DEV_REPO or the working directory, and
+// carries an older dv's setup into the settings directory on the way: [dev]
+// the first time this version runs, before it looks, so a repository the
+// older dv managed is a context by then, and an older pool wherever dv
+// stands in a clone that has one. It returns the notice saying what that
+// wrote, and warns at once about any context it had to leave out.
 func (s *session) locate() (notice []string, location config.Location, basis config.Basis, err error) {
-	upgraded, done, err := config.Upgrade(s.ctx, "")
+	upgraded, fromGitConfig, err := config.Upgrade(s.ctx)
 	if err != nil {
 		return nil, nil, 0, fmt.Errorf("carry over an older dv's settings: %w", err)
 	}
-	if done {
-		notice = upgradeNotice(upgraded)
-	}
 	location, basis, unreadable, err := config.Resolve(s.ctx, "")
 	warnUnreadable(unreadable)
-	return notice, location, basis, err
+	if err != nil {
+		return upgradeNotice(upgraded, fromGitConfig, nil), nil, 0, err
+	}
+
+	var pool config.UpgradedRepository
+	if clone, inClone := location.(config.InRepository); inClone {
+		found, hasPool, err := config.RegisterOlderPool(s.ctx, clone.Main)
+		if err != nil {
+			return upgradeNotice(upgraded, fromGitConfig, nil), nil, 0, fmt.Errorf("carry over an older dv's pool: %w", err)
+		}
+		if hasPool {
+			pool = found
+		}
+		if registered, ok := found.(config.RepositoryAsContext); ok {
+			location = config.InContext{Context: registered.Context}
+		}
+	}
+	return upgradeNotice(upgraded, fromGitConfig, pool), location, basis, nil
 }
 
 // warnUnreadable names each context dv left out because its settings file
@@ -42,9 +57,12 @@ func printNotice(notice []string) {
 	}
 }
 
-// upgradeNotice says what an upgrade wrote and, when it came from [dev], how
-// to remove [dev] once nothing needs it.
-func upgradeNotice(upgraded config.Upgraded) []string {
+// upgradeNotice says what carrying an older dv's setup wrote. From [dev], it
+// is one line for what went where, one for the command that removes [dev],
+// and at most one more for repository settings left behind. An older pool
+// found where dv stands is one line of its own, or part of the first when
+// [dev] was carried in the same run. pool is nil when dv found none.
+func upgradeNotice(upgraded config.Upgraded, fromGitConfig bool, pool config.UpgradedRepository) []string {
 	home, _ := os.UserHomeDir()
 	settingsDir, _ := config.Dir()
 	shorten := func(path string) string {
@@ -54,32 +72,26 @@ func upgradeNotice(upgraded config.Upgraded) []string {
 		return path
 	}
 
-	if !upgraded.FromGitConfig {
-		switch repository := upgraded.Repository.(type) {
+	if !fromGitConfig {
+		switch found := pool.(type) {
 		case config.RepositoryAsContext:
 			return []string{fmt.Sprintf("dv: found an older pool, so %s is now the context %s, with its pool at %s and its settings in %s.",
-				shorten(repository.Main), repository.Context.Name(), shorten(repository.Root), shorten(settingsDir))}
+				shorten(found.Main), found.Context.Name(), shorten(found.Root), shorten(settingsDir))}
 		case config.RepositoryRefused:
-			return []string{fmt.Sprintf("dv: found an older pool, but %s cannot become a context: %v.", shorten(repository.Path), repository.Reason)}
+			return []string{olderPoolRefused(found, shorten)}
 		}
 		return nil
 	}
 
-	type noticeRow struct{ label, text string }
-	var rows []noticeRow
-	switch repository := upgraded.Repository.(type) {
-	case config.RepositoryAsContext:
-		text := shorten(repository.Main) + ", pool " + shorten(repository.Root)
-		if repository.EnvSuffix {
-			envFile, _ := filepath.Rel(settingsDir, repository.Context.EnvSuffixPath())
-			text += ", env file " + envFile + " (was envLine)"
-		}
-		rows = append(rows, noticeRow{"context " + repository.Context.Name(), text})
-	case config.RepositoryRefused:
-		rows = append(rows, noticeRow{"no context", fmt.Sprintf("%s cannot become one: %v. Run dv inside it to set it up, then copy its settings from [dev] with dv config.", shorten(repository.Path), repository.Reason)})
-	case config.NoRepository:
-		if len(repository.Uncarried) > 0 {
-			rows = append(rows, noticeRow{"no context", strings.Join(repository.Uncarried, ", ") + " stay in [dev]: it names no repository. Run dv inside your clone to set it up, then set them with dv config."})
+	var written []string
+	for _, repository := range []config.UpgradedRepository{upgraded.Repository, pool} {
+		if registered, ok := repository.(config.RepositoryAsContext); ok {
+			what := fmt.Sprintf("the context %s (%s, pool %s", registered.Context.Name(), shorten(registered.Main), shorten(registered.Root))
+			if registered.EnvSuffix {
+				envFile, _ := filepath.Rel(settingsDir, registered.Context.EnvSuffixPath())
+				what += ", envLine in " + envFile
+			}
+			written = append(written, what+")")
 		}
 	}
 	if len(upgraded.Shared) > 0 {
@@ -87,20 +99,48 @@ func upgradeNotice(upgraded config.Upgraded) []string {
 		for i, key := range upgraded.Shared {
 			names[i] = string(key)
 		}
-		rows = append(rows, noticeRow{"all contexts", strings.Join(names, ", ")})
+		written = append(written, strings.Join(names, ", ")+" for all contexts")
 	}
+	copied := "dv: copied [dev] from your global git config into " + shorten(settingsDir)
+	if len(written) > 0 {
+		copied += ": " + strings.Join(written, "; ")
+	}
+	notice := []string{
+		copied + ".",
+		"dv ignores [dev] from now on; once no older dv needs it, remove it with git config --global --remove-section dev",
+	}
+	if behind, ok := leftBehind(upgraded, pool, shorten); ok {
+		notice = append(notice, behind)
+	}
+	return notice
+}
 
-	labelWidth := 0
-	for _, row := range rows {
-		labelWidth = max(labelWidth, len(row.label))
+// leftBehind is the notice's line for what carrying [dev] could not place:
+// the repository dev.repo named when it cannot become a context, else an
+// older pool found where dv stands that cannot, else repository settings no
+// context took, which wait for each older pool.
+func leftBehind(upgraded config.Upgraded, pool config.UpgradedRepository, shorten func(string) string) (string, bool) {
+	settings := strings.Join(upgraded.RepositorySettings, ", ")
+	if refused, ok := upgraded.Repository.(config.RepositoryRefused); ok {
+		line := fmt.Sprintf("dv: %s cannot become a context: %v", shorten(refused.Path), refused.Reason)
+		if settings != "" {
+			line += "; " + settings + " stay in [dev]"
+		}
+		return line + ".", true
 	}
-	notice := []string{"dv: copied your settings from [dev] in your global git config into " + shorten(settingsDir) + ":"}
-	for _, row := range rows {
-		notice = append(notice, fmt.Sprintf("  %-*s  %s", labelWidth, row.label, row.text))
+	if refused, ok := pool.(config.RepositoryRefused); ok {
+		return olderPoolRefused(refused, shorten), true
 	}
-	return append(notice,
-		"dv ignores [dev] from now on. Once no older dv needs it, remove it with:",
-		"  git config --global --remove-section dev")
+	_, namedNone := upgraded.Repository.(config.NoRepository)
+	_, poolTookThem := pool.(config.RepositoryAsContext)
+	if namedNone && settings != "" && !poolTookThem {
+		return "dv: " + settings + " from [dev] go to each clone with an older pool when dv first runs in it.", true
+	}
+	return "", false
+}
+
+func olderPoolRefused(refused config.RepositoryRefused, shorten func(string) string) string {
+	return fmt.Sprintf("dv: found an older pool, but %s cannot become a context: %v.", shorten(refused.Path), refused.Reason)
 }
 
 // repoRetired explains what replaced the stored repository, for `dv repo`

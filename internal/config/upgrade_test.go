@@ -29,7 +29,7 @@ func setOlder(t *testing.T, pairs ...string) {
 
 func upgrade(t *testing.T) (config.Upgraded, bool) {
 	t.Helper()
-	upgraded, done, err := config.Upgrade(context.Background(), "")
+	upgraded, done, err := config.Upgrade(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,11 +112,38 @@ func settingsDir(t *testing.T) string {
 
 func asContext(t *testing.T, upgraded config.Upgraded) config.RepositoryAsContext {
 	t.Helper()
-	repository, ok := upgraded.Repository.(config.RepositoryAsContext)
+	return registeredAs(t, upgraded.Repository)
+}
+
+func registeredAs(t *testing.T, repository config.UpgradedRepository) config.RepositoryAsContext {
+	t.Helper()
+	registered, ok := repository.(config.RepositoryAsContext)
 	if !ok {
-		t.Fatalf("the repository became %#v, not a context", upgraded.Repository)
+		t.Fatalf("the repository became %#v, not a context", repository)
+	}
+	return registered
+}
+
+// registerOlderPool runs RegisterOlderPool for the clone at main and returns
+// what became of it, failing the test unless dv found an older pool there.
+func registerOlderPool(t *testing.T, main string) config.UpgradedRepository {
+	t.Helper()
+	repository, found, err := config.RegisterOlderPool(context.Background(), main)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !found {
+		t.Fatalf("found no older pool for %s", main)
 	}
 	return repository
+}
+
+func noOlderPool(t *testing.T, main string) {
+	t.Helper()
+	repository, found, err := config.RegisterOlderPool(context.Background(), main)
+	if err != nil || found {
+		t.Fatalf("RegisterOlderPool(%s) = %#v, %v, %v; want no older pool", main, repository, found, err)
+	}
 }
 
 func TestUpgradeCarriesTheStoredRepository(t *testing.T) {
@@ -130,7 +157,7 @@ func TestUpgradeCarriesTheStoredRepository(t *testing.T) {
 	gitconfig := readFile(t, filepath.Join(home, "gitconfig"))
 
 	upgraded, done := upgrade(t)
-	if !done || !upgraded.FromGitConfig {
+	if !done || !slices.Equal(upgraded.RepositorySettings, []string{"syncEnv", "envLine"}) {
 		t.Fatalf("Upgrade = %+v, %v", upgraded, done)
 	}
 	repository := asContext(t, upgraded)
@@ -209,28 +236,21 @@ func TestUpgradeRunsOnce(t *testing.T) {
 	}
 }
 
-func TestUpgradeFindsAnOlderPoolWhereDvStands(t *testing.T) {
+func TestRegisterOlderPoolUsesTheRootDevKept(t *testing.T) {
 	home := testrepo.Isolate(t)
 	// A nested pool: the root [dev] holds is the directory holding the clone.
 	r := testrepo.Build(t, home, testrepo.Nested, 2)
 	setOlder(t, "root", r.Root, "envLine", "PORT={name}")
 	t.Chdir(r.Slot(1))
+	if _, isNone := mustUpgrade(t).Repository.(config.NoRepository); !isNone {
+		t.Fatal("[dev] names no repository, yet Upgrade carried one")
+	}
 
-	repository := asContext(t, mustUpgrade(t))
-	if repository.Context.Name() != "app" || repository.Main != r.Main || repository.Root != r.Root {
+	repository := registeredAs(t, registerOlderPool(t, r.Main))
+	if repository.Context.Name() != "app" || repository.Main != r.Main || repository.Root != r.Root || !repository.EnvSuffix {
 		t.Fatalf("repository = %+v", repository)
 	}
 	locateIn(t, r.Root, "app")
-}
-
-func TestUpgradeFindsAnOlderPoolThroughDevRepo(t *testing.T) {
-	home := testrepo.Isolate(t)
-	r := testrepo.Build(t, home, testrepo.Beside, 1)
-	setOlder(t, "user", "alex")
-	t.Setenv(config.SelectorEnvVar, r.Main)
-	if repository := asContext(t, mustUpgrade(t)); repository.Main != r.Main {
-		t.Fatalf("repository = %+v", repository)
-	}
 }
 
 func TestUpgradeWithNoRepositoryCarriesTheSharedSettings(t *testing.T) {
@@ -240,8 +260,8 @@ func TestUpgradeWithNoRepositoryCarriesTheSharedSettings(t *testing.T) {
 	t.Chdir(home)
 
 	upgraded := mustUpgrade(t)
-	if repository, ok := upgraded.Repository.(config.NoRepository); !ok || !slices.Equal(repository.Uncarried, []string{"prefix", "envLine"}) {
-		t.Fatalf("repository = %#v", upgraded.Repository)
+	if _, ok := upgraded.Repository.(config.NoRepository); !ok || !slices.Equal(upgraded.RepositorySettings, []string{"prefix", "envLine"}) {
+		t.Fatalf("Upgrade = %#v", upgraded)
 	}
 	if !slices.Equal(upgraded.Shared, []config.Key{config.KeyUser}) {
 		t.Fatalf("shared = %v", upgraded.Shared)
@@ -253,88 +273,156 @@ func TestUpgradeWithNoRepositoryCarriesTheSharedSettings(t *testing.T) {
 
 // A clone whose worktrees sit elsewhere, or under other names, is not an
 // older pool, so dv does not register it without asking.
-func TestUpgradeIgnoresAClonePooledOtherwise(t *testing.T) {
+func TestRegisterOlderPoolIgnoresAClonePooledOtherwise(t *testing.T) {
 	home := testrepo.Isolate(t)
 	r := testrepo.Build(t, home, testrepo.Beside, 0)
 	r.Git(r.Main, "worktree", "add", "-q", "--detach", filepath.Join(r.Root, "feature"), "origin/main")
 	r.Git(r.Main, "worktree", "add", "-q", "--detach", filepath.Join(home, "elsewhere", "dev-1"), "origin/main")
 	r.Git(r.Main, "worktree", "add", "-q", "--detach", filepath.Join(r.Root, "dev-01"), "origin/main")
 	setOlder(t, "user", "alex")
-	t.Chdir(r.Main)
-	upgraded := mustUpgrade(t)
-	if repository, ok := upgraded.Repository.(config.NoRepository); !ok || len(repository.Uncarried) != 0 {
-		t.Fatalf("repository = %#v", upgraded.Repository)
-	}
+	mustUpgrade(t)
+	noOlderPool(t, r.Main)
 }
 
-// A user who never changed a setting has no [dev], only a pool.
-func TestUpgradeFindsAnOlderPoolWithoutDev(t *testing.T) {
+// A user who never changed a setting has no [dev], only a pool, and nothing
+// for Upgrade to carry.
+func TestRegisterOlderPoolWithoutDev(t *testing.T) {
 	home := testrepo.Isolate(t)
 	r := testrepo.Build(t, home, testrepo.Beside, 2)
 	writeFile(t, filepath.Join(home, "state", "dv", "run_history"), "make lint\n")
 	t.Chdir(r.Main)
+	if _, done := upgrade(t); done {
+		t.Fatal("upgraded with no [dev]")
+	}
+	if _, err := os.Stat(settingsDir(t)); !os.IsNotExist(err) {
+		t.Fatalf("the settings directory was created with nothing to carry: %v", err)
+	}
 
-	upgraded := mustUpgrade(t)
-	repository := asContext(t, upgraded)
-	if upgraded.FromGitConfig || len(upgraded.Shared) != 0 || repository.Root != r.Root || repository.EnvSuffix {
-		t.Fatalf("Upgrade = %+v", upgraded)
+	repository := registeredAs(t, registerOlderPool(t, r.Main))
+	if repository.Root != r.Root || repository.EnvSuffix {
+		t.Fatalf("repository = %+v", repository)
+	}
+	want := []string{"dv.main=" + r.Main, "dv.root=" + r.Root, "dv.prefix=dev-", "dv.syncenv=false", "dv.syncclaude=true"}
+	if got := settingsIn(t, repository.Context.File().Path); !slices.Equal(got, want) {
+		t.Fatalf("context settings = %v, want %v", got, want)
 	}
 	if got := readFile(t, repository.Context.ExecHistoryPath()); got != "make lint\n" {
 		t.Fatalf("exec history = %q", got)
 	}
-	shared, _ := config.SharedFile()
-	if got := readFile(t, shared.Path); got != "" {
-		t.Fatalf("shared file = %q, want it empty", got)
-	}
 }
 
-// Without [dev], a pool is only an older setup until this version opens a
-// context: after that, a forgotten context stays forgotten.
-func TestUpgradeWithoutDevStopsOnceAContextIsOpened(t *testing.T) {
+// Every clone with an older pool is found, whenever dv stands in it, however
+// many contexts dv has opened or settings it has written before.
+func TestEveryOlderPoolIsFound(t *testing.T) {
 	home := testrepo.Isolate(t)
-	t.Chdir(home)
-	if _, done := upgrade(t); done {
-		t.Fatal("upgraded with nothing older")
-	}
-	if _, err := os.Stat(settingsDir(t)); !os.IsNotExist(err) {
-		t.Fatalf("the settings directory was created: %v", err)
-	}
-
-	r := testrepo.Build(t, home, testrepo.Beside, 1)
-	r.Register("app")
-	if err := r.Context.Forget(); err != nil {
+	app := testrepo.BuildClone(t, home, "app", 1).Main
+	docs := testrepo.BuildClone(t, home, "docs", 2).Main
+	if _, err := config.Register(context.Background(), config.Beside(testrepo.BuildClone(t, home, "site", 0).Main)); err != nil {
 		t.Fatal(err)
 	}
-	t.Chdir(r.Main)
-	if upgraded, done := upgrade(t); done {
-		t.Fatalf("upgraded after a context was opened and forgotten: %+v", upgraded)
+	writeFile(t, filepath.Join(settingsDir(t), "config"), "[dv]\n\tpalette = ember\n")
+	if _, done := upgrade(t); done {
+		t.Fatal("upgraded with no [dev]")
 	}
-	// Nothing can be carried any more, so the upgrade is marked done.
-	shared, _ := config.SharedFile()
-	if got := readFile(t, shared.Path); got != "" {
-		t.Fatalf("shared file = %q, want it empty", got)
+
+	for _, clone := range []string{app, docs} {
+		repository := registeredAs(t, registerOlderPool(t, clone))
+		if repository.Main != clone || repository.Root != clone+"-worktrees" {
+			t.Fatalf("repository = %+v", repository)
+		}
+		locateIn(t, clone+"-worktrees", filepath.Base(clone))
 	}
 }
 
-// A run killed after it took the settings lock leaves the settings directory
-// behind, and one killed later leaves the context too; neither stops the
-// next run from finishing.
-func TestUpgradeWithoutDevResumesARunKilledMidway(t *testing.T) {
+// The repository settings [dev] held without naming a repository applied to
+// every clone the older dv ran in, so each older pool takes them, as the
+// upgrade carries them, even after [dev] is removed as the notice suggests.
+func TestOlderPoolsTakeTheRepositorySettingsDevKept(t *testing.T) {
+	home := testrepo.Isolate(t)
+	app := testrepo.BuildClone(t, home, "app", 1).Main
+	docs := testrepo.BuildClone(t, home, "docs", 1).Main
+	setOlder(t, "syncEnv", "true", "envLine", "DB=app_{name}", "user", "alex")
+	t.Chdir(home)
+	mustUpgrade(t)
+	if out, err := exec.Command("git", "config", "--global", "--remove-section", "dev").CombinedOutput(); err != nil {
+		t.Fatalf("remove [dev]: %v\n%s", err, out)
+	}
+
+	for _, clone := range []string{app, docs} {
+		repository := registeredAs(t, registerOlderPool(t, clone))
+		settings := settingsIn(t, repository.Context.File().Path)
+		if !slices.Contains(settings, "dv.syncenv=true") || !repository.EnvSuffix {
+			t.Fatalf("%s: settings %v, env suffix %v", filepath.Base(clone), settings, repository.EnvSuffix)
+		}
+		if got := readFile(t, repository.Context.EnvSuffixPath()); got != "DB=app_{name}\n" {
+			t.Fatalf("%s: env suffix = %q", filepath.Base(clone), got)
+		}
+		if _, changed, _ := repository.Context.EnvSuffix(); !changed.Equal(time.Unix(0, 0)) {
+			t.Fatalf("%s: the env suffix is dated %v, not before every .env", filepath.Base(clone), changed)
+		}
+	}
+}
+
+// The repository settings [dev] held for the repository it named were that
+// repository's alone, so another clone's older pool keeps the defaults.
+func TestAnotherOlderPoolKeepsTheDefaultsWhenDevNamedARepository(t *testing.T) {
+	home := testrepo.Isolate(t)
+	app := testrepo.BuildClone(t, home, "app", 1).Main
+	docs := testrepo.BuildClone(t, home, "docs", 1).Main
+	setOlder(t, "repo", app, "syncEnv", "true", "envLine", "DB=app_{name}")
+	if repository := asContext(t, mustUpgrade(t)); repository.Main != app || !repository.EnvSuffix {
+		t.Fatalf("repository = %+v", repository)
+	}
+
+	repository := registeredAs(t, registerOlderPool(t, docs))
+	if settings := settingsIn(t, repository.Context.File().Path); !slices.Contains(settings, "dv.syncenv=false") || repository.EnvSuffix {
+		t.Fatalf("docs: settings %v, env suffix %v", settings, repository.EnvSuffix)
+	}
+}
+
+// A context the user forgets stays forgotten: its older pool is never
+// registered again, unless set-up is asked to, after which forgetting it
+// again is remembered again.
+func TestAForgottenOlderPoolStaysForgotten(t *testing.T) {
+	home := testrepo.Isolate(t)
+	app := testrepo.BuildClone(t, home, "app", 1).Main
+	ctx := context.Background()
+	repository := registeredAs(t, registerOlderPool(t, app))
+	if err := repository.Context.Forget(ctx); err != nil {
+		t.Fatal(err)
+	}
+	noOlderPool(t, app)
+	if forgotten := readFile(t, filepath.Join(settingsDir(t), "forgotten")); forgotten != filepath.Join(app, ".git")+"\n" {
+		t.Fatalf("forgotten = %q", forgotten)
+	}
+
+	registered, err := config.Register(ctx, config.Beside(app))
+	if err != nil {
+		t.Fatalf("set-up of a forgotten clone: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(settingsDir(t), "forgotten")); !os.IsNotExist(err) {
+		t.Fatalf("set-up left the repository forgotten: %v", err)
+	}
+	if err := registered.Forget(ctx); err != nil {
+		t.Fatal(err)
+	}
+	noOlderPool(t, app)
+}
+
+// A run killed while registering an older pool leaves staging and a lock
+// file behind, and two runs can race to register one; neither stops the pool
+// becoming one context.
+func TestRegisterOlderPoolSurvivesKillsAndRaces(t *testing.T) {
 	home := testrepo.Isolate(t)
 	r := testrepo.Build(t, home, testrepo.Beside, 1)
 	writeFile(t, filepath.Join(settingsDir(t), ".lock"), "")
 	writeFile(t, filepath.Join(settingsDir(t), "contexts", ".new-123", "config"), "[dv]\n")
-	t.Chdir(r.Main)
-	if repository := asContext(t, mustUpgrade(t)); repository.Context.Name() != "app" {
+	if repository := registeredAs(t, registerOlderPool(t, r.Main)); repository.Context.Name() != "app" {
 		t.Fatalf("repository = %+v", repository)
 	}
-
-	shared, _ := config.SharedFile()
-	if err := os.Remove(shared.Path); err != nil {
-		t.Fatal(err)
-	}
-	if repository := asContext(t, mustUpgrade(t)); repository.Context.Name() != "app" {
-		t.Fatalf("after a kill before the shared file, repository = %+v", repository)
+	// The run that lost the race finds the context the winner made.
+	if repository := registeredAs(t, registerOlderPool(t, r.Main)); repository.Context.Name() != "app" {
+		t.Fatalf("the second run's repository = %+v", repository)
 	}
 	if registered, _, _ := config.Contexts(context.Background()); len(registered) != 1 {
 		t.Fatalf("contexts = %v", registered)
@@ -343,7 +431,7 @@ func TestUpgradeWithoutDevResumesARunKilledMidway(t *testing.T) {
 
 // The older dv took the pool directory from DEV_ROOT before [dev], so a pool
 // there is an older pool too. DEV_ROOT stays an override, not a setting.
-func TestUpgradeFindsAnOlderPoolWhereDevRootPutsIt(t *testing.T) {
+func TestRegisterOlderPoolFindsItWhereDevRootPutsIt(t *testing.T) {
 	home := testrepo.Isolate(t)
 	r := testrepo.Build(t, home, testrepo.Beside, 0)
 	pool := filepath.Join(home, "pool")
@@ -351,8 +439,9 @@ func TestUpgradeFindsAnOlderPoolWhereDevRootPutsIt(t *testing.T) {
 	setOlder(t, "syncEnv", "true", "envLine", "PORT={name}")
 	t.Setenv("DEV_ROOT", pool)
 	t.Chdir(r.Main)
+	mustUpgrade(t)
 
-	repository := asContext(t, mustUpgrade(t))
+	repository := registeredAs(t, registerOlderPool(t, r.Main))
 	if repository.Main != r.Main || repository.Root != r.Root || !repository.EnvSuffix {
 		t.Fatalf("repository = %+v", repository)
 	}
@@ -505,7 +594,7 @@ func TestUpgradeProcess(t *testing.T) {
 	if os.Getenv("DV_TEST_UPGRADE_PROCESS") == "" {
 		return
 	}
-	_, done, err := config.Upgrade(context.Background(), "")
+	_, done, err := config.Upgrade(context.Background())
 	switch {
 	case err != nil:
 		os.Stdout.WriteString("error: " + err.Error())

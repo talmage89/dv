@@ -209,9 +209,16 @@ func Register(ctx context.Context, registration Registration) (Context, error) {
 	if err := normalized.refuseClaimed(ctx, normalized.Main); err != nil {
 		return Context{}, err
 	}
-	return create(normalized.Name, func(staged Context) error {
+	registered, err := create(normalized.Name, func(staged Context) error {
 		return writeSettings(ctx, staged.File(), normalized.settings())
 	})
+	if err != nil {
+		return Context{}, err
+	}
+	// Registering is asking for the repository, so it is forgotten no more.
+	// Failing to note that costs nothing while it is a context.
+	_ = unforget(ctx, normalized.Main)
+	return registered, nil
 }
 
 // Check applies Register's rules to a registration before anything changes
@@ -427,13 +434,8 @@ func (existing registrations) refuseRepository(ctx context.Context, main string)
 // refuseRoot refuses a pool directory one of the contexts already uses. A
 // directory that does not exist yet compares by its path.
 func (existing registrations) refuseRoot(root string) error {
-	claimed, claimedErr := os.Stat(root)
 	for _, other := range existing.readable {
-		sameRoot := other.Root == root
-		if otherRoot, err := os.Stat(other.Root); err == nil && claimedErr == nil {
-			sameRoot = os.SameFile(claimed, otherRoot)
-		}
-		if sameRoot {
+		if sameDirectory(other.Root, root) {
 			return fmt.Errorf("the context %s already uses %s as its pool directory", other.Name, root)
 		}
 	}
@@ -523,13 +525,21 @@ func readRegistrations(ctx context.Context) (registrations, error) {
 
 // Forget deletes the context's directory in the settings directory, with its
 // settings, env suffix, action log and history, and its recent entry. The
-// repository, its worktrees and the pool directory stay as they are.
-func (c Context) Forget() error {
+// repository, its worktrees and the pool directory stay as they are. dv
+// remembers the repository, so it never registers it again unless set-up or
+// dv init is asked to. A context whose settings cannot be read, or whose
+// clone is gone, leaves no repository to remember.
+func (c Context) Forget(ctx context.Context) error {
 	unlock, err := lockSettings()
 	if err != nil {
 		return err
 	}
 	defer unlock()
+	if repository, ok := c.repository(ctx); ok {
+		if err := rememberForgotten(repository); err != nil {
+			return fmt.Errorf("forget %s: %w", c.name, err)
+		}
+	}
 	// Moving the directory aside first makes the context vanish at once, even
 	// if deleting its files is slow or fails partway.
 	doomed := filepath.Join(filepath.Dir(c.dir), forgettingPrefix+c.name)
@@ -545,6 +555,18 @@ func (c Context) Forget() error {
 	return rewriteRecent(func(opened map[string]time.Time) {
 		delete(opened, c.name)
 	})
+}
+
+// repository is the .git directory every worktree of the context's
+// repository shares, and false when its settings cannot be read or name no
+// clone that is there.
+func (c Context) repository(ctx context.Context) (string, bool) {
+	registration, err := c.Registration(ctx)
+	if err != nil || registration.Main == "" {
+		return "", false
+	}
+	repository, err := commonDirPath(ctx, registration.Main)
+	return repository, err == nil
 }
 
 // validName reports whether name can be a context's name: one directory name

@@ -333,17 +333,28 @@ func repositoriesAt(ctx context.Context, dir string) ([]repository, error) {
 }
 
 // commonDirInfo returns the .git directory every worktree of the repository
-// at path shares. A main worktree's own .git directory is that directory, so
-// the common case needs no git.
+// at path shares.
 func commonDirInfo(ctx context.Context, path string) (os.FileInfo, error) {
-	if info, err := os.Stat(filepath.Join(path, ".git")); err == nil && info.IsDir() {
-		return info, nil
+	commonDir, err := commonDirPath(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	return os.Stat(commonDir)
+}
+
+// commonDirPath is the path of the .git directory every worktree of the
+// repository at path shares. A main worktree's own .git directory is that
+// directory, so the common case needs no git.
+func commonDirPath(ctx context.Context, path string) (string, error) {
+	own := filepath.Join(path, ".git")
+	if info, err := os.Stat(own); err == nil && info.IsDir() {
+		return own, nil
 	}
 	commonDir, err := gitx.Run(ctx, path, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
-		return nil, fmt.Errorf("%s is not a git repository: %s", path, gitx.Message(err))
+		return "", fmt.Errorf("%s is not a git repository: %s", path, gitx.Message(err))
 	}
-	return os.Stat(commonDir)
+	return commonDir, nil
 }
 
 // mainWorktree returns the main worktree of the repository holding path.

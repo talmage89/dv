@@ -35,19 +35,20 @@ var (
 	olderPalettes = []string{"tide", "ember", "orchid", "mono"}
 )
 
-// Upgraded is what Upgrade wrote into the settings directory.
+// Upgraded is what Upgrade carried from [dev] into the settings directory.
 type Upgraded struct {
-	// FromGitConfig is true when [dev] held an older dv's settings, and false
-	// when dv found only an older pool, kept with the older defaults.
-	FromGitConfig bool
-	// Repository is what became of the repository the older dv managed.
+	// Repository is what became of the repository dev.repo named.
 	Repository UpgradedRepository
 	// Shared lists the settings for all contexts written to the shared file,
 	// in the order Specs lists them.
 	Shared []Key
+	// RepositorySettings names the repository settings [dev] held, by their
+	// names there. They went with the repository dev.repo named; when it named
+	// none, each older pool dv finds takes them.
+	RepositorySettings []string
 }
 
-// UpgradedRepository is what became of the repository an older dv managed:
+// UpgradedRepository is what became of a repository an older dv managed:
 // RepositoryAsContext, RepositoryRefused or NoRepository.
 type UpgradedRepository interface{ upgradedRepository() }
 
@@ -64,43 +65,39 @@ type RepositoryAsContext struct {
 }
 
 // RepositoryRefused is a repository that could not become a context. Its
-// settings stay in [dev] only.
+// settings stay in [dev].
 type RepositoryRefused struct {
-	Path   string // what dev.repo named, or the clone dv stood in
+	Path   string // what dev.repo named, or the clone with an older pool
 	Reason error
 }
 
-// NoRepository means [dev] named no repository and dv stood in no clone with
-// an older pool, so the repository settings [dev] holds apply to no context.
-type NoRepository struct {
-	Uncarried []string // their names under [dev], empty when it holds none
-}
+// NoRepository means [dev] named no repository.
+type NoRepository struct{}
 
 func (RepositoryAsContext) upgradedRepository() {}
 func (RepositoryRefused) upgradedRepository()   {}
 func (NoRepository) upgradedRepository()        {}
 
-// Upgrade carries an older dv's settings into the settings directory, once:
-// it does nothing once the shared settings file exists, and it reports false
-// when there was nothing to carry.
+// Upgrade carries an older dv's settings from [dev] in the global git config
+// into the settings directory, once: it does nothing once the shared settings
+// file exists, and it reports false when there was nothing to carry.
 //
-// An older setup is [dev] in the global git config, or, before this version
-// has opened a context, a clone whose worktrees follow the older layout where
-// dv stands. Upgrade registers the older dv's repository as a context named
-// after its clone, the one dev.repo names or else that clone. It writes the
-// root and prefix explicitly, so no worktree or pool directory moves, and
-// syncEnv and syncClaude as the older dv resolved them. envLine becomes the
-// context's env suffix file and the older exec history becomes its own; user,
-// emails, palette and runJobs go to the shared file. A setting the older dv
-// derived by a rule this version keeps, envSource from the root and base from
-// origin's default branch, stays a default, so it keeps following the same
-// things, $DEV_ROOT included.
+// It registers the repository dev.repo names as a context named after its
+// clone. It writes the root and prefix explicitly, so no worktree or pool
+// directory moves, and syncEnv and syncClaude as the older dv resolved them.
+// envLine becomes the context's env suffix file and the older exec history
+// becomes its own; user, emails, palette and runJobs go to the shared file. A
+// setting the older dv derived by a rule this version keeps, envSource from
+// the root and base from origin's default branch, stays a default, so it
+// keeps following the same things, $DEV_ROOT included. It keeps the
+// repository settings for RegisterOlderPool too, so dv never needs [dev]
+// again.
 //
-// selector picks where dv stands as it does for Resolve. Writing the shared
-// file is the last step, under the settings lock, so a run killed midway is
-// completed by the next, and racing runs upgrade once. [dev] stays as it was,
-// so an older dv keeps working, and dv ignores it from then on.
-func Upgrade(ctx context.Context, selector string) (Upgraded, bool, error) {
+// Writing the shared file is the last step, under the settings lock, so a run
+// killed midway is completed by the next, and racing runs upgrade once. [dev]
+// stays as it was, so an older dv keeps working, and dv ignores it from then
+// on.
+func Upgrade(ctx context.Context) (Upgraded, bool, error) {
 	shared, err := SharedFile()
 	if err != nil {
 		return Upgraded{}, false, err
@@ -113,24 +110,12 @@ func Upgrade(ctx context.Context, selector string) (Upgraded, bool, error) {
 	if err != nil {
 		return Upgraded{}, false, err
 	}
-	recent, err := recentPath()
-	if err != nil {
-		return Upgraded{}, false, err
-	}
-	fromGitConfig := len(older) > 0
-	// Without [dev], only an older pool shows an older setup, and only until
-	// this version first opens a context: after that, a forgotten context
-	// stays forgotten.
-	contextOpened := exists(recent)
-	if !fromGitConfig && contextOpened {
-		// Nothing older can be carried from now on, so an empty shared file
-		// marks the upgrade done and later runs skip reading the global git
-		// config. Failing to write it only costs them that read.
+	if len(older) == 0 {
+		// Older pools need nothing from [dev], so nothing is left to carry,
+		// and an empty shared file marks the upgrade done: later runs skip
+		// reading the global git config. Failing to write it, as before the
+		// settings directory exists, only costs them that read.
 		_ = createEmpty(shared.Path)
-		return Upgraded{}, false, nil
-	}
-	repository, found := older.repository(ctx, standingDir(selector))
-	if !fromGitConfig && !found {
 		return Upgraded{}, false, nil
 	}
 
@@ -142,17 +127,14 @@ func Upgrade(ctx context.Context, selector string) (Upgraded, bool, error) {
 	if exists(shared.Path) {
 		return Upgraded{}, false, nil
 	}
-	upgraded := Upgraded{FromGitConfig: fromGitConfig, Repository: older.uncarried()}
-	if found {
-		carried, err := older.carry(ctx, repository)
-		var refused refusal
-		switch {
-		case errors.As(err, &refused):
-			upgraded.Repository = RepositoryRefused{Path: repository, Reason: refused.reason}
-		case err != nil:
+	if err := older.keepForPools(ctx); err != nil {
+		return Upgraded{}, false, err
+	}
+	upgraded := Upgraded{Repository: NoRepository{}, RepositorySettings: older.repositorySettings()}
+	if stored, ok := older.value(olderRepo); ok {
+		upgraded.Repository, err = older.carryOrRefuse(ctx, expandHome(stored))
+		if err != nil {
 			return Upgraded{}, false, err
-		default:
-			upgraded.Repository = carried
 		}
 	}
 	upgraded.Shared, err = older.writeShared(ctx, shared)
@@ -162,6 +144,37 @@ func Upgrade(ctx context.Context, selector string) (Upgraded, bool, error) {
 	return upgraded, true, nil
 }
 
+// RegisterOlderPool registers the clone whose main worktree is main as a
+// beside context when an older dv pooled its worktrees: when at least one of
+// them is <root>/<prefix>N, with the root and prefix the older dv used for
+// it. It carries the repository settings Upgrade kept from [dev] when they
+// were for this clone, as Upgrade carries them, and the older exec history. A
+// repository whose context was forgotten is never registered this way again.
+// It reports false when the clone has no older pool or was forgotten. Run
+// Upgrade first, so the settings it keeps are there.
+func RegisterOlderPool(ctx context.Context, main string) (UpgradedRepository, bool, error) {
+	kept, err := readOlderPools(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	older := kept.forClone(ctx, main)
+	forgotten, err := isForgotten(ctx, main)
+	if err != nil || forgotten || !older.pooled(ctx, main) {
+		return nil, false, err
+	}
+
+	unlock, err := lockSettings()
+	if err != nil {
+		return nil, false, err
+	}
+	defer unlock()
+	carried, err := older.carryOrRefuse(ctx, main)
+	if err != nil {
+		return nil, false, err
+	}
+	return carried, true, nil
+}
+
 // olderSettings are the settings an older dv read from [dev], by lowercased
 // name: only the names it knew, with non-empty values.
 type olderSettings map[string]string
@@ -169,13 +182,24 @@ type olderSettings map[string]string
 // readOlderSettings reads [dev] from the global git config exactly as an
 // older dv did, so a value means here what it meant there.
 func readOlderSettings(ctx context.Context) (olderSettings, error) {
-	out, err := gitx.Run(ctx, configCommandDir, "config", "--global", "--get-regexp", `^dev\.`)
+	older, err := readDevSection(ctx, "--global")
+	if err != nil {
+		return nil, fmt.Errorf("read [dev] in your global git config: %w", err)
+	}
+	return older, nil
+}
+
+// readDevSection reads the [dev] section of the git config file the option
+// where picks, as an older dv read it: only the names it knew, the last
+// value of each, and an empty value as none.
+func readDevSection(ctx context.Context, where string) (olderSettings, error) {
+	out, err := gitx.Run(ctx, configCommandDir, "config", where, "--get-regexp", `^dev\.`)
 	const noKeyMatched = 1
 	if gitx.ExitCode(err) == noKeyMatched {
 		return olderSettings{}, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read [dev] in your global git config: %s", gitx.Message(err))
+		return nil, errors.New(gitx.Message(err))
 	}
 
 	known := map[string]bool{strings.ToLower(olderRepo): true}
@@ -231,26 +255,95 @@ func (o olderSettings) registration(main string) Registration {
 	return registration
 }
 
-// repository finds the repository the older dv managed: the path dev.repo
-// names, else the main worktree of the clone holding standing when its
-// worktrees follow the older layout.
-func (o olderSettings) repository(ctx context.Context, standing string) (string, bool) {
-	if stored, ok := o.value(olderRepo); ok {
-		return expandHome(stored), true
+// repositorySettings names the repository settings among o, by their older
+// names.
+func (o olderSettings) repositorySettings() []string {
+	var names []string
+	for _, name := range olderRepositorySettings {
+		if _, ok := o.value(name); ok {
+			names = append(names, name)
+		}
 	}
-	return o.pooledCloneAt(ctx, standing)
+	return names
 }
 
-// pooledCloneAt returns the main worktree of the clone holding dir when it
-// keeps its worktrees where the older dv put them.
-func (o olderSettings) pooledCloneAt(ctx context.Context, dir string) (string, bool) {
-	if dir == "" {
-		return "", false
-	}
-	main, err := mainWorktree(ctx, dir)
+// olderPoolsPath is the file holding the repository settings Upgrade kept
+// from [dev] for older pools, under [dev] and by their older names.
+func olderPoolsPath() (string, error) { return settingsPath("older-pools") }
+
+// keepForPools copies the repository settings among o, with the repository
+// dev.repo named, into the older-pools file, where RegisterOlderPool finds
+// them for each older pool, since dv reads [dev] only once. The caller holds
+// the settings lock.
+func (o olderSettings) keepForPools(ctx context.Context) error {
+	path, err := olderPoolsPath()
 	if err != nil {
-		return "", false
+		return err
 	}
+	staged := path + stagedSuffix
+	if err := os.Remove(staged); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	kept := false
+	for _, name := range append([]string{olderRepo}, olderRepositorySettings...) {
+		value, ok := o.value(name)
+		if !ok {
+			continue
+		}
+		if _, err := gitx.Run(ctx, configCommandDir, "config", "--file", staged, "dev."+name, value); err != nil {
+			return fmt.Errorf("write %s: %s", staged, gitx.Message(err))
+		}
+		kept = true
+	}
+	if !kept {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	return os.Rename(staged, path)
+}
+
+// readOlderPools reads the settings keepForPools kept, or none when it kept
+// none.
+func readOlderPools(ctx context.Context) (olderSettings, error) {
+	path, err := olderPoolsPath()
+	if err != nil {
+		return nil, err
+	}
+	if !exists(path) {
+		return olderSettings{}, nil
+	}
+	kept, err := readDevSection(ctx, "--file="+path)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	return kept, nil
+}
+
+// forClone returns the settings the older dv applied to the clone at main:
+// all of them when dev.repo named no repository or named this one, since it
+// applied them to the repository it managed, and none for any other clone.
+func (o olderSettings) forClone(ctx context.Context, main string) olderSettings {
+	stored, named := o.value(olderRepo)
+	if !named {
+		return o
+	}
+	storedMain, err := mainWorktree(ctx, expandHome(stored))
+	if err != nil {
+		return olderSettings{}
+	}
+	storedRepository, storedErr := commonDirInfo(ctx, storedMain)
+	repository, err := commonDirInfo(ctx, main)
+	if storedErr == nil && err == nil && os.SameFile(storedRepository, repository) {
+		return o
+	}
+	return olderSettings{}
+}
+
+// pooled reports whether the clone at main keeps worktrees where the older
+// dv put them, with the root and prefix o gives or the beside layout's.
+func (o olderSettings) pooled(ctx context.Context, main string) bool {
 	pool := o.registration(main)
 	// The older dv took the pool directory from DEV_ROOT first, as this
 	// version still does, so the pool it used may be there.
@@ -258,35 +351,27 @@ func (o olderSettings) pooledCloneAt(ctx context.Context, dir string) (string, b
 	if overridden := os.Getenv(rootSpec.EnvVar); overridden != "" {
 		pool.Root = overridden
 	}
-	return main, pool.LaidOut(ctx)
+	return pool.LaidOut(ctx)
 }
 
-// standingDir is where Upgrade looks for an older pool: where the selector or
-// $DEV_REPO points, as an older dv's DEV_REPO did, else the working
-// directory. A selector naming a context, or nothing on disk, gives none.
-func standingDir(selector string) string {
-	selector, basis := selection(selector)
-	if basis == FromWorkingDirectory {
-		dir, _ := os.Getwd()
-		return dir
+// carryOrRefuse carries the repository holding path as carry does, and
+// reports a refusal as the repository refused rather than an error. A
+// repository whose context was forgotten is refused too: a dv forgetting it
+// holds the settings lock to record it, as the caller does now.
+func (o olderSettings) carryOrRefuse(ctx context.Context, path string) (UpgradedRepository, error) {
+	forgotten, err := isForgotten(ctx, path)
+	if err == nil && forgotten {
+		return RepositoryRefused{Path: path, Reason: errors.New("its context was forgotten; set it up to register it again")}, nil
 	}
-	if _, named, _ := Lookup(selector); named {
-		return ""
+	carried, err := o.carry(ctx, path)
+	var refused refusal
+	switch {
+	case errors.As(err, &refused):
+		return RepositoryRefused{Path: path, Reason: refused.reason}, nil
+	case err != nil:
+		return nil, err
 	}
-	dir, _ := selectedDir(selector)
-	return dir
-}
-
-// uncarried lists the repository settings [dev] holds, for when no context
-// can take them.
-func (o olderSettings) uncarried() NoRepository {
-	var names []string
-	for _, name := range olderRepositorySettings {
-		if _, ok := o.value(name); ok {
-			names = append(names, name)
-		}
-	}
-	return NoRepository{Uncarried: names}
+	return carried, nil
 }
 
 // refusal is why the older dv's repository cannot become a context. Upgrade

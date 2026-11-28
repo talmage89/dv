@@ -193,13 +193,27 @@ func TestUpgradeChangesNothingAUserSees(t *testing.T) {
 			wrote[r.Slot(2)] = []byte("SECRET=mine\n")
 			writeAt(t, filepath.Join(r.Slot(2), ".env"), wrote[r.Slot(2)], halfHourAgo)
 
-			upgraded, done, err := config.Upgrade(context.Background(), "")
+			upgraded, done, err := config.Upgrade(context.Background())
 			if err != nil || !done {
 				t.Fatalf("Upgrade = %+v, %v, %v", upgraded, done, err)
 			}
-			upgradedContext, ok := upgraded.Repository.(config.RepositoryAsContext)
+			repository := upgraded.Repository
+			if _, namedNone := repository.(config.NoRepository); namedNone {
+				// Without dev.repo, dv registers the older pool where it stands.
+				location, _, _, err := config.Resolve(context.Background(), "")
+				clone, inClone := location.(config.InRepository)
+				if err != nil || !inClone {
+					t.Fatalf("where the older dv ran resolves to %#v, %v", location, err)
+				}
+				found, hasPool, err := config.RegisterOlderPool(context.Background(), clone.Main)
+				if err != nil || !hasPool {
+					t.Fatalf("RegisterOlderPool = %#v, %v, %v", found, hasPool, err)
+				}
+				repository = found
+			}
+			upgradedContext, ok := repository.(config.RepositoryAsContext)
 			if !ok {
-				t.Fatalf("the repository became %#v", upgraded.Repository)
+				t.Fatalf("the repository became %#v", repository)
 			}
 			repo, err := Open(context.Background(), upgradedContext.Context)
 			if err != nil {
@@ -269,7 +283,7 @@ func TestUpgradeKeepsEnvironmentOverrides(t *testing.T) {
 	r := testrepo.Build(t, home, testrepo.Beside, 1)
 	setOlder(t, "repo", r.Main, "user", "alex", "syncEnv", "true")
 	t.Chdir(r.Main)
-	upgraded, done, err := config.Upgrade(context.Background(), "")
+	upgraded, done, err := config.Upgrade(context.Background())
 	if err != nil || !done {
 		t.Fatalf("Upgrade = %+v, %v, %v", upgraded, done, err)
 	}

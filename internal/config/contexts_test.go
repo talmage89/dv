@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -16,22 +15,9 @@ import (
 	"github.com/talmage89/dv/internal/testrepo"
 )
 
-// hiddenClone clones a fresh repository's origin into dir/.dotfiles with
-// slots worktrees beside it, as an older dv pooled it, and returns the clone.
-func hiddenClone(t *testing.T, dir string, slots int) string {
-	t.Helper()
-	r := testrepo.Build(t, filepath.Join(dir, "source"), testrepo.Beside, 0)
-	clone := filepath.Join(dir, ".dotfiles")
-	r.Git(dir, "clone", "-q", filepath.Join(r.Dir, "origin.git"), clone)
-	for i := 1; i <= slots; i++ {
-		r.Git(clone, "worktree", "add", "-q", "--detach", filepath.Join(clone+"-worktrees", "dev-"+strconv.Itoa(i)), "origin/main")
-	}
-	return clone
-}
-
 func TestAHiddenCloneNamesItsContextWithoutTheDots(t *testing.T) {
 	home := testrepo.Isolate(t)
-	clone := hiddenClone(t, home, 0)
+	clone := testrepo.BuildClone(t, home, ".dotfiles", 0).Main
 	registered, err := config.Register(context.Background(), config.Beside(clone))
 	if err != nil {
 		t.Fatal(err)
@@ -46,7 +32,7 @@ func TestAHiddenCloneNamesItsContextWithoutTheDots(t *testing.T) {
 // pool kept for a hidden clone carries over rather than being refused.
 func TestUpgradeCarriesAHiddenClone(t *testing.T) {
 	home := testrepo.Isolate(t)
-	clone := hiddenClone(t, home, 2)
+	clone := testrepo.BuildClone(t, home, ".dotfiles", 2).Main
 	setOlder(t, "repo", "~/.dotfiles", "syncEnv", "true")
 	repository := asContext(t, mustUpgrade(t))
 	if repository.Context.Name() != "dotfiles" || repository.Main != clone || repository.Root != clone+"-worktrees" {
@@ -177,7 +163,7 @@ func TestAnUnreadableContextIsLeftOut(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("Lookup(docs) = %v, %v", found, err)
 	}
-	if err := held.Forget(); err != nil {
+	if err := held.Forget(ctx); err != nil {
 		t.Fatalf("forgetting the unreadable context: %v", err)
 	}
 	if listed, unreadable, err := config.Contexts(ctx); err != nil || len(listed) != 1 || len(unreadable) != 0 {

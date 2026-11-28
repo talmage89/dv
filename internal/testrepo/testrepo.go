@@ -95,12 +95,29 @@ func Build(t testing.TB, dir string, layout Layout, slots int) *Repo {
 		r.Main = filepath.Join(dir, "app")
 		r.Root = r.Main + "-worktrees"
 	}
-	origin := filepath.Join(dir, "origin.git")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
+	r.build(filepath.Join(dir, "origin.git"), slots)
+	return r
+}
+
+// BuildClone creates a repository in the Beside layout whose clone is
+// dir/name, with its own origin, so several can share dir. Call it after
+// Isolate.
+func BuildClone(t testing.TB, dir, name string, slots int) *Repo {
+	t.Helper()
+	r := &Repo{T: t, Dir: dir, Main: filepath.Join(dir, name)}
+	r.Root = r.Main + "-worktrees"
+	r.build(filepath.Join(dir, name+"-origin.git"), slots)
+	return r
+}
+
+// build makes r's bare origin, its clone at r.Main, and slots pool slots.
+func (r *Repo) build(origin string, slots int) {
+	r.T.Helper()
+	if err := os.MkdirAll(r.Dir, 0o755); err != nil {
+		r.T.Fatal(err)
 	}
-	r.Git(dir, "init", "--bare", "-q", origin)
-	r.Git(dir, "clone", "-q", origin, r.Main)
+	r.Git(r.Dir, "init", "--bare", "-q", origin)
+	r.Git(r.Dir, "clone", "-q", origin, r.Main)
 	r.Write(r.Main, "README.md", "hello\n")
 	r.Write(r.Main, ".gitignore", ".env\n")
 	r.Git(r.Main, "add", ".")
@@ -109,7 +126,6 @@ func Build(t testing.TB, dir string, layout Layout, slots int) *Repo {
 	for i := 1; i <= slots; i++ {
 		r.Git(r.Main, "worktree", "add", "-q", "--detach", r.Slot(i), "origin/main")
 	}
-	return r
 }
 
 // Register registers the repository as a context named name, with its main

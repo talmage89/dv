@@ -29,6 +29,8 @@ const section = "dv"
 //	contexts/<name>/actions.log   its action log
 //	contexts/<name>/exec-history  its exec history
 //	recent                        when each context was last opened
+//	forgotten                     the repositories of contexts forgotten
+//	older-pools                   [dev]'s repository settings, for older pools
 func Dir() (string, error) {
 	if xdg := os.Getenv("XDG_CONFIG_HOME"); filepath.IsAbs(xdg) {
 		return filepath.Join(xdg, "dv"), nil

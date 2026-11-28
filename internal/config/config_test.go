@@ -393,7 +393,7 @@ func TestSettingsWorkFromADeletedWorkingDirectory(t *testing.T) {
 	if err := Unset(ctx, app.File(), KeyPrefix); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := Upgrade(ctx, ""); err != nil {
+	if _, _, err := Upgrade(ctx); err != nil {
 		t.Fatal(err)
 	}
 }
