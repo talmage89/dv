@@ -1,0 +1,765 @@
+package pool
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"unicode"
+
+	"github.com/talmage89/dv/internal/config"
+	"github.com/talmage89/dv/internal/gitx"
+)
+
+// Setting up turns a clone into a context: it plans first, changing nothing,
+// and the plan says everything a front end shows before the user agrees.
+// Then Setup carries the plan out as steps a front end can show progress
+// for. Moving a clone is the one change that could misplace someone's work,
+// so the plan refuses a move that could, and a failure after the move puts
+// the clone back or says exactly where it is.
+
+// SetupSource is the clone a set-up starts from: ExistingClone or NewClone.
+type SetupSource interface{ setupSource() }
+
+// ExistingClone is a clone already on disk. In a request, Path is anywhere
+// inside any worktree of it, and a leading ~ expands; in a plan, it is the
+// clone's main worktree.
+type ExistingClone struct {
+	Path string
+}
+
+// NewClone is a repository set-up clones from URL into the directory Into.
+// In a plan, Into is absolute.
+type NewClone struct {
+	URL  string
+	Into string
+}
+
+func (ExistingClone) setupSource() {}
+func (NewClone) setupSource()      {}
+
+// SetupRequest is what a set-up is asked to do.
+type SetupRequest struct {
+	Source    SetupSource
+	Template  string // the template's name
+	PoolName  string // what replaces {pool} in the template
+	Worktrees int    // how many pooled worktrees the context starts with
+}
+
+// SetupPlan is everything a set-up would do, worked out without changing
+// anything. A plan with problems cannot run; until then the paths it lists
+// are as far as its input allowed, and none when the clone or the pool name
+// is still missing.
+type SetupPlan struct {
+	Request SetupRequest
+	Source  SetupSource // the request's source, resolved: the clone's main worktree, or an absolute Into
+	// Template is the template applied: the one requested, or beside when
+	// the clone is Recognized.
+	Template config.Template
+	// Recognized is true when the clone already keeps worktrees in a pool
+	// beside it, as an older dv laid them out. Set-up then keeps that layout
+	// and moves nothing, whatever template was asked for.
+	Recognized bool
+
+	Name    string // the context's name
+	Repo    string // the clone's directory name, which replaces {repo}
+	Base    string // the directory the template places the clone and the pool in
+	Main    string // where the clone ends up
+	Root    string // the pool directory
+	Prefix  string // the pooled worktrees' directory prefix
+	BaseRef string // what new worktrees are detached at; empty for a NewClone, whose refs are unknown until it is cloned
+
+	// Directories are the directories the set-up leaves, from Base down,
+	// each once, in the order a tree of them reads: the clone and the pool
+	// directory with every directory on the way to them, then the pool's
+	// worktrees by number.
+	Directories []PlannedDirectory
+	// Moves are the directories that move: the clone first, then each of its
+	// worktrees inside it, which moves along. None unless the clone moves.
+	Moves []Move
+	// Reconnected are the clone's worktrees outside it, which stay where they
+	// are; git worktree repair reconnects them to the moved clone.
+	Reconnected []string
+	// OpensFrom are the places dv will open the context from: the pool
+	// directory, and the clone too when the pool directory does not hold it.
+	OpensFrom []string
+	// ChangeInto is where the shell changes into when set-up finishes: the
+	// new clone, or the clone's new place when it moves out from under the
+	// shell. It is empty when the shell stays where it is.
+	ChangeInto string
+
+	Problems []SetupProblem
+}
+
+// PathRole says what a directory in a plan is.
+type PathRole int
+
+const (
+	RoleDirectory PathRole = iota // a directory on the way to the others
+	RoleClone                     // where the clone ends up
+	RolePool                      // the pool directory
+	RoleWorktree                  // a pooled worktree
+)
+
+// PlannedDirectory is one directory a set-up leaves.
+type PlannedDirectory struct {
+	Path string
+	Role PathRole
+	// Exists is true when the directory is on disk before set-up runs. The
+	// clone's new place never exists; the clone where it stays always does.
+	Exists bool
+}
+
+// Move is a directory a set-up moves.
+type Move struct {
+	From, To string
+}
+
+// SetupField is the input a problem is about, so a screen can point at it.
+type SetupField int
+
+const (
+	FieldNone SetupField = iota // the plan as a whole
+	FieldSource
+	FieldTemplate
+	FieldPoolName
+	FieldWorktrees
+)
+
+// ProblemKind says whether a problem is input still to give or a refusal.
+type ProblemKind int
+
+const (
+	// ProblemIncomplete is input not given yet, such as an empty pool name: a
+	// hint rather than an error.
+	ProblemIncomplete ProblemKind = iota
+	// ProblemRefused is a reason the plan cannot run as asked.
+	ProblemRefused
+)
+
+// SetupProblem is one reason a plan cannot run.
+type SetupProblem struct {
+	Field   SetupField
+	Kind    ProblemKind
+	Message string
+}
+
+// Ready reports whether the plan can run.
+func (p SetupPlan) Ready() bool { return len(p.Problems) == 0 }
+
+// Moved reports whether the plan moves the clone.
+func (p SetupPlan) Moved() bool { return len(p.Moves) > 0 }
+
+// NewWorktrees are the pooled worktrees the plan adds, by number.
+func (p SetupPlan) NewWorktrees() []string {
+	var added []string
+	for _, directory := range p.Directories {
+		if directory.Role == RoleWorktree && !directory.Exists {
+			added = append(added, directory.Path)
+		}
+	}
+	return added
+}
+
+// pooledCount is how many pooled worktrees the context has once the plan
+// has run.
+func (p SetupPlan) pooledCount() int {
+	count := 0
+	for _, directory := range p.Directories {
+		if directory.Role == RoleWorktree {
+			count++
+		}
+	}
+	return count
+}
+
+func (p *SetupPlan) refuse(field SetupField, format string, args ...any) {
+	p.Problems = append(p.Problems, SetupProblem{Field: field, Kind: ProblemRefused, Message: fmt.Sprintf(format, args...)})
+}
+
+func (p *SetupPlan) incomplete(field SetupField, message string) {
+	p.Problems = append(p.Problems, SetupProblem{Field: field, Kind: ProblemIncomplete, Message: message})
+}
+
+// PlanSetup works out what setting up the request would do, changing
+// nothing on disk. Every reason it cannot run is among the plan's problems,
+// including Register's refusals, checked through Registration.Check or
+// CheckNew.
+func PlanSetup(ctx context.Context, request SetupRequest) SetupPlan {
+	plan := SetupPlan{Request: request}
+	if request.Worktrees < 0 || request.Worktrees > MaxSlots {
+		plan.refuse(FieldWorktrees, "A context starts with 0 to %d worktrees.", MaxSlots)
+	}
+	template, err := config.LookupTemplate(request.Template)
+	if err != nil {
+		plan.refuse(FieldTemplate, "%v", err)
+	}
+
+	var worktrees []gitx.Worktree
+	found := false
+	switch source := request.Source.(type) {
+	case ExistingClone:
+		worktrees, found = plan.findClone(ctx, source.Path)
+	case NewClone:
+		found = plan.findRepository(source)
+	default:
+		plan.refuse(FieldSource, "Choose a clone to set up.")
+	}
+	if !found || err != nil {
+		return plan
+	}
+
+	if clone, existing := plan.Source.(ExistingClone); existing && config.Beside(clone.Path).LaidOut(ctx) {
+		plan.Recognized = true
+		template, _ = config.LookupTemplate(config.TemplateBeside)
+		request.PoolName = filepath.Base(config.Beside(clone.Path).Root)
+	}
+	plan.Template = template
+	if !plan.place(request.PoolName) {
+		return plan
+	}
+
+	switch source := plan.Source.(type) {
+	case ExistingClone:
+		plan.checkMove(ctx, source.Path, worktrees)
+		plan.checkRoot()
+		registration := config.Registration{Name: plan.Name, Main: plan.Main, Root: plan.Root, Prefix: plan.Prefix}
+		if err := registration.Check(ctx, source.Path); err != nil {
+			plan.refuse(FieldNone, "%v", err)
+		}
+		plan.BaseRef = detachTarget(ctx, source.Path, config.DefaultBase(ctx, source.Path))
+	case NewClone:
+		if exists(plan.Main) {
+			plan.refuse(plan.placingField(), "%s already exists. Pick another pool name or template.", plan.Main)
+		}
+		plan.checkRoot()
+		registration := config.Registration{Name: plan.Name, Main: plan.Main, Root: plan.Root, Prefix: plan.Prefix}
+		if err := registration.CheckNew(ctx); err != nil {
+			plan.refuse(FieldNone, "%v", err)
+		}
+		plan.ChangeInto = plan.Main
+	}
+	plan.listDirectories(worktrees)
+	if strings.HasPrefix(plan.Main, plan.Root+string(filepath.Separator)) {
+		plan.OpensFrom = []string{plan.Root}
+	} else {
+		plan.OpensFrom = []string{plan.Main, plan.Root}
+	}
+	return plan
+}
+
+// findClone resolves the clone a request names by any path inside it, and
+// lists its worktrees. It refuses a path in no clone, and a clone that is a
+// context already.
+func (p *SetupPlan) findClone(ctx context.Context, path string) ([]gitx.Worktree, bool) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		p.incomplete(FieldSource, "Enter the path of the clone.")
+		return nil, false
+	}
+	path = config.ExpandHome(path)
+	if info, err := os.Stat(path); err != nil || !info.IsDir() {
+		p.refuse(FieldSource, "%s is not a directory.", path)
+		return nil, false
+	}
+	location, _, err := config.Locate(ctx, path)
+	if err != nil {
+		p.refuse(FieldSource, "%v", err)
+		return nil, false
+	}
+	var main string
+	switch place := location.(type) {
+	case config.InContext:
+		p.refuse(FieldSource, "%s is in the context %s already.", path, place.Context.Name())
+		return nil, false
+	case config.Elsewhere:
+		p.refuse(FieldSource, "%s is not inside a git clone.", path)
+		return nil, false
+	case config.InRepository:
+		main = place.Main
+	}
+
+	out, err := gitx.Run(ctx, main, "worktree", "list", "--porcelain")
+	if err != nil {
+		p.refuse(FieldSource, "read the worktrees of %s: %s", main, gitx.Message(err))
+		return nil, false
+	}
+	p.Source = ExistingClone{Path: main}
+	p.Repo = filepath.Base(main)
+	p.Name = config.ContextName(main)
+	p.Base = filepath.Dir(main)
+	return gitx.ParseWorktrees(out), true
+}
+
+// findRepository works out the name of the repository a request clones, and
+// where it goes.
+func (p *SetupPlan) findRepository(source NewClone) bool {
+	url := strings.TrimSpace(source.URL)
+	if url == "" {
+		p.incomplete(FieldSource, "Enter the URL to clone.")
+		return false
+	}
+	repo := repositoryName(url)
+	if config.ContextName(repo) == "" || repo == "." || repo == ".." {
+		p.refuse(FieldSource, "dv cannot tell the repository's name from %s.", url)
+		return false
+	}
+	into, err := filepath.Abs(config.ExpandHome(source.Into))
+	if err == nil {
+		into, err = filepath.EvalSymlinks(into)
+	}
+	if err != nil {
+		p.refuse(FieldSource, "%s is not a directory to clone into.", source.Into)
+		return false
+	}
+	p.Source = NewClone{URL: url, Into: into}
+	p.Repo = repo
+	p.Name = config.ContextName(repo)
+	p.Base = into
+	return true
+}
+
+// repositoryName is the directory git clone would make for url: its last
+// path segment without .git.
+func repositoryName(url string) string {
+	trimmed := strings.TrimRight(url, "/")
+	if cut := strings.LastIndexAny(trimmed, "/:"); cut >= 0 {
+		trimmed = trimmed[cut+1:]
+	}
+	return strings.TrimSuffix(trimmed, ".git")
+}
+
+// place fills the template in with the pool name and the clone's name, and
+// sets where the clone, the pool directory and the worktrees go. It reports
+// false when the pool name is missing or the result cannot be a layout.
+func (p *SetupPlan) place(poolName string) bool {
+	poolName = strings.TrimSpace(poolName)
+	if p.Template.UsesPool() {
+		badName := strings.ContainsFunc(poolName, unicode.IsSpace) || strings.ContainsRune(poolName, filepath.Separator) ||
+			poolName == "." || poolName == ".."
+		switch {
+		case poolName == "":
+			p.incomplete(FieldPoolName, "Name the pool directory to see where everything goes.")
+			return false
+		case badName:
+			p.refuse(FieldPoolName, "The pool name is one directory name, with no slashes or spaces.")
+			return false
+		}
+	}
+	main, root, prefix := p.Template.Filled(poolName, p.Repo)
+	if err := config.CheckLayout(main, root); err != nil {
+		p.refuse(p.placingField(), "With this pool name, %v. Pick another name.", err)
+		return false
+	}
+	if strings.ContainsRune(prefix, filepath.Separator) {
+		p.refuse(FieldTemplate, "The template's prefix %q cannot contain %c.", prefix, filepath.Separator)
+		return false
+	}
+	p.Main = filepath.Join(p.Base, main)
+	p.Root = filepath.Join(p.Base, root)
+	p.Prefix = prefix
+	return true
+}
+
+// placingField is the input that changes where things go: the pool name,
+// unless the template does not use one.
+func (p *SetupPlan) placingField() SetupField {
+	if p.Template.UsesPool() {
+		return FieldPoolName
+	}
+	return FieldTemplate
+}
+
+// checkMove plans the clone's move, when the template moves it, and
+// refuses a move that could misplace work: onto anything already there,
+// into the clone itself, out of a superproject, or away from a session
+// running in it, whose files would land in the old place.
+func (p *SetupPlan) checkMove(ctx context.Context, clone string, worktrees []gitx.Worktree) {
+	if p.Main == clone {
+		return
+	}
+	switch {
+	case strings.HasPrefix(p.Main, clone+string(filepath.Separator)):
+		p.refuse(FieldTemplate, "The template would move %s into itself.", clone)
+		return
+	case exists(p.Main):
+		p.refuse(p.placingField(), "%s already exists. Pick another pool name or template.", p.Main)
+		return
+	}
+	if superproject, _ := gitx.Run(ctx, clone, "rev-parse", "--show-superproject-working-tree"); superproject != "" {
+		p.refuse(FieldTemplate, "%s is a submodule of %s, and moving it would break %s. Pick the beside template, which leaves it where it is.",
+			clone, superproject, superproject)
+		return
+	}
+
+	p.Moves = []Move{{From: clone, To: p.Main}}
+	moving := []string{clone}
+	for _, worktree := range worktrees[1:] {
+		if worktree.Prunable {
+			continue
+		}
+		inside, err := filepath.Rel(clone, worktree.Path)
+		if err == nil && inside != ".." && !strings.HasPrefix(inside, ".."+string(filepath.Separator)) {
+			p.Moves = append(p.Moves, Move{From: worktree.Path, To: filepath.Join(p.Main, inside)})
+			moving = append(moving, worktree.Path)
+		} else {
+			p.Reconnected = append(p.Reconnected, worktree.Path)
+		}
+	}
+
+	for worktree, sessions := range Sessions(ctx, moving) {
+		if len(sessions) > 0 {
+			p.refuse(FieldNone, "A %s session runs in %s. End it before set-up moves the clone, or pick the beside template, which leaves the clone where it is.",
+				sessions[0].Runtime, worktree)
+			return
+		}
+	}
+
+	if working, err := os.Getwd(); err == nil {
+		if physical, err := filepath.EvalSymlinks(working); err == nil {
+			if inside, err := filepath.Rel(clone, physical); err == nil && inside != ".." && !strings.HasPrefix(inside, ".."+string(filepath.Separator)) {
+				p.ChangeInto = filepath.Join(p.Main, inside)
+			}
+		}
+	}
+}
+
+// checkRoot refuses a pool directory that exists already, unless it is the
+// one a recognized clone keeps its worktrees in.
+func (p *SetupPlan) checkRoot() {
+	if exists(p.Root) && !p.Recognized {
+		p.refuse(p.placingField(), "%s already exists. Pick another pool name.", p.Root)
+	}
+}
+
+// listDirectories lists the directories the set-up leaves, and picks the
+// worktrees it adds: the lowest free numbers, until the pool holds as many
+// as asked. A recognized pool's worktrees count toward them.
+func (p *SetupPlan) listDirectories(worktrees []gitx.Worktree) {
+	listed := map[string]int{}
+	add := func(path string, role PathRole, exists bool) {
+		if at, seen := listed[path]; seen {
+			p.Directories[at].Role = role
+			return
+		}
+		listed[path] = len(p.Directories)
+		p.Directories = append(p.Directories, PlannedDirectory{Path: path, Role: role, Exists: exists})
+	}
+	addWithParents := func(path string, role PathRole, exists bool) {
+		relative, _ := filepath.Rel(p.Base, path)
+		segments := strings.Split(relative, string(filepath.Separator))
+		for depth := 1; depth < len(segments); depth++ {
+			between := filepath.Join(append([]string{p.Base}, segments[:depth]...)...)
+			add(between, RoleDirectory, isDirectory(between))
+		}
+		add(path, role, exists)
+	}
+	clone, existing := p.Source.(ExistingClone)
+	addWithParents(p.Main, RoleClone, existing && clone.Path == p.Main)
+	addWithParents(p.Root, RolePool, isDirectory(p.Root))
+
+	used := map[int]bool{}
+	var pooled []int
+	rootReal := realPath(p.Root)
+	for _, worktree := range worktrees {
+		if number := slotNumber(worktree.Path, p.Root, rootReal, p.Prefix); number >= 0 {
+			used[number] = true
+			if !worktree.Prunable {
+				pooled = append(pooled, number)
+			}
+		}
+	}
+	slices.Sort(pooled)
+	for _, number := range pooled {
+		add(filepath.Join(p.Root, p.Prefix+fmt.Sprint(number)), RoleWorktree, true)
+	}
+	for number, count := 1, len(pooled); count < p.Request.Worktrees && number <= 2*MaxSlots; number++ {
+		path := filepath.Join(p.Root, p.Prefix+fmt.Sprint(number))
+		if used[number] || path == p.Main || exists(path) {
+			continue
+		}
+		add(path, RoleWorktree, false)
+		count++
+	}
+}
+
+func isDirectory(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
+// Setup carries out a plan, one step after another. A step that fails says
+// what it left behind, and no step after it may run.
+type Setup struct {
+	plan     SetupPlan
+	moved    bool     // the clone is at plan.Main, away from where it was
+	created  []string // directories made for the clone, outermost first
+	context  config.Context
+	repo     *Repo
+	added    []string
+	warnings []string
+}
+
+// SetupStep is one step of a set-up, for a front end to show as it runs.
+type SetupStep struct {
+	Label string // what the step does, as progress shows it: "moving /a/api to /a/services/api"
+	Do    func(ctx context.Context) error
+}
+
+// Start readies the plan to be carried out. It refuses a plan with
+// problems.
+func (p SetupPlan) Start() (*Setup, error) {
+	if !p.Ready() {
+		return nil, errors.New(p.Problems[0].Message)
+	}
+	return &Setup{plan: p}, nil
+}
+
+// Steps are the set-up's steps, to run in order, each only once the one
+// before it succeeded: clone or move the clone and repair its worktrees,
+// register the context and mark it opened, create the pool directory, add
+// each worktree, and sync .env and .claude into the new worktrees. The
+// first step plans again before it changes anything, and refuses when the
+// plan no longer holds.
+//
+// Until the context is registered, a failure puts back what the set-up
+// changed: the clone moves back to where it was, and directories made for
+// it go. Once it is registered, the context stays and the failure says what
+// is missing.
+func (s *Setup) Steps() []SetupStep {
+	var steps []SetupStep
+	switch source := s.plan.Source.(type) {
+	case NewClone:
+		steps = append(steps, SetupStep{Label: "cloning " + source.URL + " into " + s.plan.Main, Do: s.cloneRepository})
+	case ExistingClone:
+		if s.plan.Moved() {
+			steps = append(steps,
+				SetupStep{Label: "moving " + source.Path + " to " + s.plan.Main, Do: s.moveClone},
+				SetupStep{Label: "repairing the clone's worktrees", Do: s.repairWorktrees})
+		}
+	}
+	steps = append(steps, SetupStep{Label: "registering the context " + s.plan.Name, Do: s.register})
+	if !isDirectory(s.plan.Root) {
+		steps = append(steps, SetupStep{Label: "creating " + s.plan.Root, Do: s.createPool})
+	}
+	added := s.plan.NewWorktrees()
+	for _, path := range added {
+		steps = append(steps, SetupStep{Label: "adding " + filepath.Base(path), Do: func(ctx context.Context) error { return s.addWorktree(ctx, path) }})
+	}
+	if len(added) > 0 {
+		steps = append(steps, SetupStep{Label: "syncing .env and .claude", Do: s.syncWorktrees})
+	}
+
+	first := steps[0].Do
+	steps[0].Do = func(ctx context.Context) error {
+		if err := s.recheck(ctx); err != nil {
+			return err
+		}
+		return first(ctx)
+	}
+	return steps
+}
+
+// Run runs every step in order, telling progress about each as it starts,
+// and stops at the first that fails.
+func (s *Setup) Run(ctx context.Context, progress func(SetupStep)) error {
+	for _, step := range s.Steps() {
+		progress(step)
+		if err := step.Do(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Context is the context the set-up registered, and false until it has.
+func (s *Setup) Context() (config.Context, bool) {
+	return s.context, s.context.Name() != ""
+}
+
+// Added are the worktrees the set-up has added so far.
+func (s *Setup) Added() []string { return s.added }
+
+// Warnings are what syncing the new worktrees could not do. None of them
+// fails the set-up.
+func (s *Setup) Warnings() []string { return s.warnings }
+
+// recheck plans the request again and refuses when the plan no longer holds
+// or would now do something else, such as when a directory appeared where
+// the clone was to go.
+func (s *Setup) recheck(ctx context.Context) error {
+	fresh := PlanSetup(ctx, s.plan.Request)
+	if !fresh.Ready() {
+		return fmt.Errorf("%s Nothing changed on disk", fresh.Problems[0].Message)
+	}
+	same := fresh.Main == s.plan.Main && fresh.Root == s.plan.Root && fresh.Prefix == s.plan.Prefix && fresh.Name == s.plan.Name &&
+		slices.Equal(fresh.Moves, s.plan.Moves) && slices.Equal(fresh.Directories, s.plan.Directories)
+	if !same {
+		return errors.New("what set-up would do changed since it was planned, so look at the plan again. Nothing changed on disk")
+	}
+	return nil
+}
+
+func (s *Setup) cloneRepository(ctx context.Context) error {
+	source := s.plan.Source.(NewClone)
+	if err := s.makeDirectories(filepath.Dir(s.plan.Main)); err != nil {
+		return err
+	}
+	// git removes what it cloned when it fails or is stopped.
+	if _, err := gitx.Run(ctx, source.Into, "clone", "--quiet", "--", source.URL, s.plan.Main); err != nil {
+		s.removeCreated()
+		return fmt.Errorf("clone %s: %s. Nothing changed on disk", source.URL, gitx.Message(err))
+	}
+	return nil
+}
+
+func (s *Setup) moveClone(context.Context) error {
+	clone := s.plan.Source.(ExistingClone).Path
+	if err := s.makeDirectories(filepath.Dir(s.plan.Main)); err != nil {
+		return err
+	}
+	// A rename replaces an empty directory, so make sure none appeared since
+	// the plan was checked.
+	if exists(s.plan.Main) {
+		s.removeCreated()
+		return fmt.Errorf("%s appeared since set-up was planned, so the clone stays at %s. Nothing changed on disk", s.plan.Main, clone)
+	}
+	if err := os.Rename(clone, s.plan.Main); err != nil {
+		s.removeCreated()
+		return fmt.Errorf("move the clone to %s: %w. It is still at %s, and nothing changed on disk", s.plan.Main, err, clone)
+	}
+	s.moved = true
+	return nil
+}
+
+func (s *Setup) repairWorktrees(ctx context.Context) error {
+	if err := repairWorktrees(ctx, s.plan.Main, s.plan.Moves[1:], func(move Move) string { return move.To }); err != nil {
+		return s.moveBack(ctx, err)
+	}
+	return nil
+}
+
+// repairWorktrees runs git worktree repair in the main worktree at main,
+// passing where each worktree that moved with the clone is now.
+func repairWorktrees(ctx context.Context, main string, moved []Move, now func(Move) string) error {
+	args := []string{"worktree", "repair"}
+	for _, move := range moved {
+		args = append(args, now(move))
+	}
+	if _, err := gitx.Run(ctx, main, args...); err != nil {
+		return fmt.Errorf("git worktree repair in %s: %s", main, gitx.Message(err))
+	}
+	return nil
+}
+
+// moveBack puts a moved clone back where it was after cause stopped the
+// set-up, repairs its worktrees there, and returns cause with where the
+// clone is now. It finishes even when the set-up was cancelled.
+func (s *Setup) moveBack(ctx context.Context, cause error) error {
+	ctx = context.WithoutCancel(ctx)
+	clone := s.plan.Source.(ExistingClone).Path
+	if err := os.Rename(s.plan.Main, clone); err != nil {
+		return fmt.Errorf("%w. Moving the clone back failed too (%w), so it is at %s; run git worktree repair there", cause, err, s.plan.Main)
+	}
+	s.moved = false
+	s.removeCreated()
+	if err := repairWorktrees(ctx, clone, s.plan.Moves[1:], func(move Move) string { return move.From }); err != nil {
+		return fmt.Errorf("%w. dv moved the clone back to %s, but then %w; run git worktree repair there", cause, clone, err)
+	}
+	return fmt.Errorf("%w. dv moved the clone back to %s, and nothing else changed", cause, clone)
+}
+
+func (s *Setup) register(ctx context.Context) error {
+	registration := config.Registration{Name: s.plan.Name, Main: s.plan.Main, Root: s.plan.Root, Prefix: s.plan.Prefix}
+	registered, err := config.Register(ctx, registration)
+	if err != nil {
+		err = fmt.Errorf("register %s: %w", s.plan.Name, err)
+		if s.moved {
+			return s.moveBack(ctx, err)
+		}
+		if _, cloned := s.plan.Source.(NewClone); cloned {
+			return fmt.Errorf("%w. The new clone is at %s; nothing else changed", err, s.plan.Main)
+		}
+		return err
+	}
+	s.context = registered
+	// Recency only orders the contexts dv lists, so failing to record it
+	// fails nothing.
+	_ = registered.MarkOpened()
+	return nil
+}
+
+func (s *Setup) createPool(context.Context) error {
+	if err := os.MkdirAll(s.plan.Root, 0o755); err != nil {
+		return fmt.Errorf("create the pool directory: %w. %s is a context now, without worktrees; once that is fixed, dv scale %d adds them",
+			err, s.plan.Name, s.plan.pooledCount())
+	}
+	return nil
+}
+
+func (s *Setup) addWorktree(ctx context.Context, path string) error {
+	if s.repo == nil {
+		repo, err := Open(ctx, s.context)
+		if err != nil {
+			return s.missingWorktrees(err)
+		}
+		s.repo = repo
+	}
+	if err := s.repo.AddSlot(ctx, path); err != nil {
+		return s.missingWorktrees(err)
+	}
+	s.added = append(s.added, path)
+	return nil
+}
+
+// missingWorktrees is cause with what adding worktrees left: a context with
+// fewer than planned.
+func (s *Setup) missingWorktrees(cause error) error {
+	return fmt.Errorf("%w. %s is a context now, with %d of its %d new worktrees; dv scale %d adds the rest",
+		cause, s.plan.Name, len(s.added), len(s.plan.NewWorktrees()), s.plan.pooledCount())
+}
+
+func (s *Setup) syncWorktrees(ctx context.Context) error {
+	report := s.repo.Sync(ctx, s.added, SyncAuto)
+	for _, issue := range report.Issues {
+		s.warnings = append(s.warnings, issue.String())
+	}
+	return nil
+}
+
+// makeDirectories makes path and any directory above it that is missing,
+// remembering each it made so a failure can remove them again.
+func (s *Setup) makeDirectories(path string) error {
+	var missing []string
+	for dir := path; !exists(dir); dir = filepath.Dir(dir) {
+		missing = append(missing, dir)
+		if filepath.Dir(dir) == dir {
+			break
+		}
+	}
+	for _, dir := range slices.Backward(missing) {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			s.removeCreated()
+			return fmt.Errorf("create %s: %w. Nothing changed on disk", dir, err)
+		}
+		s.created = append(s.created, dir)
+	}
+	return nil
+}
+
+// removeCreated removes the directories made for the clone, innermost
+// first, as long as they are empty.
+func (s *Setup) removeCreated() {
+	for _, dir := range slices.Backward(s.created) {
+		os.Remove(dir)
+	}
+	s.created = nil
+}

@@ -2,12 +2,15 @@ package pool
 
 import (
 	"context"
+	"fmt"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/talmage89/dv/internal/config"
 	"github.com/talmage89/dv/internal/gitx"
 )
 
@@ -302,4 +305,34 @@ func baseName(p string) string {
 		return p[i+1:]
 	}
 	return p
+}
+
+// WorktreeCounts are how many of a context's worktrees hold a branch, and
+// how many pooled ones are free, as git worktree list shows them.
+type WorktreeCounts struct {
+	CheckedOut int // linked worktrees holding a branch, pooled or not
+	Free       int // pooled worktrees at no branch
+}
+
+// CountWorktrees counts the worktrees of the context a registration places,
+// reading only git worktree list, so listing contexts never opens one.
+func CountWorktrees(ctx context.Context, registration config.Registration) (WorktreeCounts, error) {
+	out, err := gitx.Run(ctx, registration.Main, "worktree", "list", "--porcelain")
+	if err != nil {
+		return WorktreeCounts{}, fmt.Errorf("read the worktrees of %s: %s", registration.Main, gitx.Message(err))
+	}
+	root := filepath.Clean(registration.Root)
+	rootReal := realPath(root)
+	var counts WorktreeCounts
+	for i, worktree := range gitx.ParseWorktrees(out) {
+		pooled := slotNumber(worktree.Path, root, rootReal, registration.Prefix) >= 0
+		switch {
+		case i == 0 || worktree.Prunable:
+		case worktree.Branch != "":
+			counts.CheckedOut++
+		case pooled:
+			counts.Free++
+		}
+	}
+	return counts, nil
 }

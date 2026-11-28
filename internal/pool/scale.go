@@ -84,17 +84,23 @@ func (r *Repo) PrepareAdd(ctx context.Context) error {
 func (r *Repo) AddSlot(ctx context.Context, path string) error {
 	poolChange.Lock()
 	defer poolChange.Unlock()
-	target := r.Base
-	if !r.refExists(ctx, target) {
-		target = "HEAD"
-	}
 	if err := os.MkdirAll(r.Root, 0o755); err != nil {
 		return err
 	}
-	if _, err := gitx.Run(ctx, r.Main, "worktree", "add", "--detach", path, target); err != nil {
+	if _, err := gitx.Run(ctx, r.Main, "worktree", "add", "--detach", path, detachTarget(ctx, r.Main, r.Base)); err != nil {
 		return fmt.Errorf("create %s: %s", baseName(path), gitx.Message(err))
 	}
 	return nil
+}
+
+// detachTarget is what a new slot of the repository at main is detached at:
+// the base ref, or the main worktree's HEAD while the base ref does not
+// resolve.
+func detachTarget(ctx context.Context, main, base string) string {
+	if !refExistsIn(ctx, main, base) {
+		return "HEAD"
+	}
+	return base
 }
 
 // RemoveSlot deletes the slot a plan chose, if it is still free when its turn

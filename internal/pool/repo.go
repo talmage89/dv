@@ -76,11 +76,17 @@ func (r *Repo) Name() string { return r.Context.Name() }
 
 // slotNum parses the slot number from a directory path, or returns -1 if the
 // path is not a pool slot.
-func (r *Repo) slotNum(path string) int {
-	if dir := filepath.Dir(path); dir != r.Root && realPath(dir) != r.rootReal {
+func (r *Repo) slotNum(path string) int { return slotNumber(path, r.Root, r.rootReal, r.Prefix) }
+
+// slotNumber parses the number of the pooled worktree at path, in a pool
+// directory root (rootReal with its symlinks resolved) whose worktrees are
+// named prefix and a number with no leading zero. It returns -1 for a path
+// that is not one.
+func slotNumber(path, root, rootReal, prefix string) int {
+	if dir := filepath.Dir(path); dir != root && realPath(dir) != rootReal {
 		return -1
 	}
-	rest, ok := strings.CutPrefix(filepath.Base(path), r.Prefix)
+	rest, ok := strings.CutPrefix(filepath.Base(path), prefix)
 	if !ok || rest == "" || (len(rest) > 1 && rest[0] == '0') {
 		return -1
 	}
@@ -100,8 +106,12 @@ func (r *Repo) SlotPath(n int) string {
 }
 
 // refExists reports whether ref resolves to a commit.
-func (r *Repo) refExists(ctx context.Context, ref string) bool {
-	_, err := gitx.Run(ctx, r.Main, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
+func (r *Repo) refExists(ctx context.Context, ref string) bool { return refExistsIn(ctx, r.Main, ref) }
+
+// refExistsIn reports whether ref resolves to a commit in the repository at
+// dir.
+func refExistsIn(ctx context.Context, dir, ref string) bool {
+	_, err := gitx.Run(ctx, dir, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
 	return err == nil
 }
 

@@ -1,0 +1,419 @@
+package pool
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/talmage89/dv/internal/config"
+	"github.com/talmage89/dv/internal/testrepo"
+)
+
+// cloneToSetUp builds the clone ~/code/api, not yet a context, with slots
+// worktrees beside it as an older dv laid them out.
+func cloneToSetUp(t *testing.T, slots int) *testrepo.Repo {
+	t.Helper()
+	home := testrepo.Isolate(t)
+	return testrepo.BuildClone(t, filepath.Join(home, "code"), "api", slots)
+}
+
+func nestedRequest(path string) SetupRequest {
+	return SetupRequest{Source: ExistingClone{Path: path}, Template: config.TemplateNested, PoolName: "services", Worktrees: 3}
+}
+
+func readyPlan(t *testing.T, request SetupRequest) SetupPlan {
+	t.Helper()
+	plan := PlanSetup(context.Background(), request)
+	if !plan.Ready() {
+		t.Fatalf("plan has problems: %+v", plan.Problems)
+	}
+	return plan
+}
+
+func runPlan(t *testing.T, plan SetupPlan) *Setup {
+	t.Helper()
+	setup, err := plan.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := setup.Run(context.Background(), func(SetupStep) {}); err != nil {
+		t.Fatal(err)
+	}
+	return setup
+}
+
+// listing renders a plan's directories relative to its base, with their
+// roles and whether they exist, one per line.
+func listing(plan SetupPlan) string {
+	roles := map[PathRole]string{RoleDirectory: "dir", RoleClone: "clone", RolePool: "pool", RoleWorktree: "worktree"}
+	var lines []string
+	for _, directory := range plan.Directories {
+		relative, _ := filepath.Rel(plan.Base, directory.Path)
+		state := "new"
+		if directory.Exists {
+			state = "exists"
+		}
+		lines = append(lines, relative+" "+roles[directory.Role]+" "+state)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func TestANestedPlanMovesTheCloneIntoItsPool(t *testing.T) {
+	r := cloneToSetUp(t, 0)
+	code := r.Dir
+	t.Chdir(r.Main)
+	plan := readyPlan(t, nestedRequest(r.Main))
+
+	want := "services pool new\nservices/api clone new\nservices/dev-1 worktree new\nservices/dev-2 worktree new\nservices/dev-3 worktree new"
+	if got := listing(plan); got != want {
+		t.Fatalf("directories:\n%s\nwant:\n%s", got, want)
+	}
+	newMain := filepath.Join(code, "services", "api")
+	if plan.Name != "api" || plan.Main != newMain || plan.Root != filepath.Join(code, "services") || plan.Prefix != "dev-" || plan.Base != code {
+		t.Fatalf("plan: %+v", plan)
+	}
+	if !slices.Equal(plan.Moves, []Move{{From: r.Main, To: newMain}}) || plan.BaseRef != "origin/main" {
+		t.Fatalf("moves %v, base ref %q", plan.Moves, plan.BaseRef)
+	}
+	if !slices.Equal(plan.OpensFrom, []string{plan.Root}) || plan.ChangeInto != newMain {
+		t.Fatalf("opens from %v, changes into %q", plan.OpensFrom, plan.ChangeInto)
+	}
+
+	setup := runPlan(t, plan)
+	registered, ok := setup.Context()
+	if !ok || registered.Name() != "api" {
+		t.Fatalf("context %v, %v", registered, ok)
+	}
+	stored, err := registered.Registration(context.Background())
+	if err != nil || stored.Main != newMain || stored.Root != plan.Root {
+		t.Fatalf("registration %+v, %v", stored, err)
+	}
+	if exists(r.Main) {
+		t.Fatalf("%s is still there", r.Main)
+	}
+	for _, path := range plan.NewWorktrees() {
+		if head := r.Git(path, "rev-parse", "HEAD"); head != r.Git(newMain, "rev-parse", "origin/main") {
+			t.Fatalf("%s is at %s", path, head)
+		}
+	}
+	if opened, _ := config.LastOpened(); opened["api"].IsZero() {
+		t.Fatal("the context was not marked opened")
+	}
+}
+
+// Moving a clone keeps every worktree it already has working, inside the
+// clone or out, with their uncommitted changes, and keeps the clone's own.
+func TestMovingACloneKeepsItsWorktreesWorking(t *testing.T) {
+	r := cloneToSetUp(t, 0)
+	outside := filepath.Join(r.Dir, "elsewhere")
+	inside := filepath.Join(r.Main, ".worktrees", "fix")
+	r.Git(r.Main, "worktree", "add", "-q", "-b", "me/outside", outside, "origin/main")
+	r.Git(r.Main, "worktree", "add", "-q", "-b", "me/inside", inside, "origin/main")
+	r.Write(r.Main, "README.md", "edited in the clone\n")
+	r.Write(outside, "README.md", "edited outside\n")
+	r.Write(inside, "notes.txt", "untracked inside\n")
+	t.Chdir(inside)
+
+	plan := readyPlan(t, nestedRequest(r.Main))
+	newMain := filepath.Join(r.Dir, "services", "api")
+	newInside := filepath.Join(newMain, ".worktrees", "fix")
+	if !slices.Equal(plan.Moves, []Move{{From: r.Main, To: newMain}, {From: inside, To: newInside}}) {
+		t.Fatalf("moves %v", plan.Moves)
+	}
+	if !slices.Equal(plan.Reconnected, []string{outside}) || plan.ChangeInto != newInside {
+		t.Fatalf("reconnected %v, changes into %q", plan.Reconnected, plan.ChangeInto)
+	}
+	runPlan(t, plan)
+
+	for dir, want := range map[string]string{newMain: "M README.md\n?? .worktrees/", outside: "M README.md", newInside: "?? notes.txt"} {
+		if status := r.Git(dir, "status", "--porcelain"); status != want {
+			t.Errorf("status in %s: %q, want %q", dir, status, want)
+		}
+	}
+	listed := r.Git(newMain, "worktree", "list", "--porcelain")
+	for _, path := range []string{newMain, outside, newInside} {
+		if !strings.Contains(listed, "worktree "+path+"\n") {
+			t.Errorf("git worktree list lacks %s:\n%s", path, listed)
+		}
+	}
+	if strings.Contains(listed, "prunable") {
+		t.Errorf("a worktree lost its clone:\n%s", listed)
+	}
+}
+
+// A plan that cannot run changes nothing, and Start refuses it.
+func TestARefusedPlanChangesNothing(t *testing.T) {
+	r := cloneToSetUp(t, 0)
+	taken := filepath.Join(r.Dir, "services")
+	if err := os.Mkdir(taken, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plan := PlanSetup(context.Background(), nestedRequest(r.Main))
+	if plan.Ready() || plan.Problems[0].Field != FieldPoolName || !strings.Contains(plan.Problems[0].Message, taken+" already exists") {
+		t.Fatalf("problems %+v", plan.Problems)
+	}
+	if _, err := plan.Start(); err == nil {
+		t.Fatal("started a plan with problems")
+	}
+	if !isDirectory(r.Main) || exists(filepath.Join(taken, "api")) {
+		t.Fatal("the clone moved")
+	}
+	if contexts, _, _ := config.Contexts(context.Background()); len(contexts) != 0 {
+		t.Fatalf("registered %v", contexts)
+	}
+}
+
+// A directory that appears where the clone was to go after the plan was
+// made stops the set-up before it moves anything.
+func TestADirectoryThatAppearsAfterPlanningStopsTheMove(t *testing.T) {
+	r := cloneToSetUp(t, 0)
+	plan := readyPlan(t, nestedRequest(r.Main))
+	setup, err := plan.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(plan.Main, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err = setup.Run(context.Background(), func(SetupStep) {})
+	if err == nil || !strings.Contains(err.Error(), "Nothing changed on disk") {
+		t.Fatalf("run: %v", err)
+	}
+	if !isDirectory(filepath.Join(r.Main, ".git")) || exists(filepath.Join(plan.Main, ".git")) {
+		t.Fatal("the clone moved")
+	}
+}
+
+// The first step plans again, so a session that started in the clone after
+// the plan was made keeps the clone where it is.
+func TestASessionStartedAfterPlanningStopsTheMove(t *testing.T) {
+	r := cloneToSetUp(t, 0)
+	plan := readyPlan(t, nestedRequest(r.Main))
+	setup, err := plan.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.ClaudeAgents(`[{"pid": 1, "cwd": "` + r.Main + `", "kind": "interactive", "status": "busy"}]`)
+	err = setup.Run(context.Background(), func(SetupStep) {})
+	if err == nil || !strings.Contains(err.Error(), "A claude session runs in "+r.Main) {
+		t.Fatalf("run: %v", err)
+	}
+	if !isDirectory(filepath.Join(r.Main, ".git")) || exists(plan.Main) {
+		t.Fatal("the clone moved")
+	}
+}
+
+// When registering fails after the clone moved, the clone goes back where
+// it was, and its worktrees follow it back.
+func TestAFailedRegistrationMovesTheCloneBack(t *testing.T) {
+	r := cloneToSetUp(t, 0)
+	outside := filepath.Join(r.Dir, "elsewhere")
+	r.Git(r.Main, "worktree", "add", "-q", "-b", "me/outside", outside, "origin/main")
+	plan := readyPlan(t, nestedRequest(r.Main))
+
+	contexts := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "dv", "contexts")
+	if err := os.MkdirAll(contexts, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(contexts, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(contexts, 0o755) })
+	setup, err := plan.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ran []string
+	err = setup.Run(context.Background(), func(step SetupStep) { ran = append(ran, step.Label) })
+	if err == nil || !strings.Contains(err.Error(), "dv moved the clone back to "+r.Main+", and nothing else changed") {
+		t.Fatalf("run: %v", err)
+	}
+	if len(ran) != 3 || !strings.HasPrefix(ran[2], "registering") {
+		t.Fatalf("steps that ran: %q", ran)
+	}
+	if !isDirectory(filepath.Join(r.Main, ".git")) || exists(filepath.Join(r.Dir, "services")) {
+		t.Fatal("the clone or the directory made for it is not as it was")
+	}
+	if status := r.Git(outside, "status", "--porcelain", "--branch"); !strings.HasPrefix(status, "## me/outside") {
+		t.Fatalf("the outside worktree: %q", status)
+	}
+	if listed := r.Git(r.Main, "worktree", "list"); strings.Contains(listed, "prunable") || strings.Contains(listed, "services") {
+		t.Fatalf("worktrees:\n%s", listed)
+	}
+}
+
+// Once the context is registered, a worktree that cannot be added leaves
+// the context in place and says what is missing.
+func TestAWorktreeThatCannotBeAddedLeavesTheContext(t *testing.T) {
+	r := cloneToSetUp(t, 0)
+	plan := readyPlan(t, nestedRequest(r.Main))
+	setup, err := plan.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, step := range setup.Steps() {
+		if strings.HasPrefix(step.Label, "adding dev-2") {
+			if err := os.Chmod(plan.Root, 0o555); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(plan.Root, 0o755) })
+		}
+		if err = step.Do(ctx); err != nil {
+			break
+		}
+	}
+	if err == nil || !strings.Contains(err.Error(), "api is a context now, with 1 of its 3 new worktrees; dv scale 3 adds the rest") {
+		t.Fatalf("run: %v", err)
+	}
+	if registered, ok := setup.Context(); !ok || registered.Name() != "api" {
+		t.Fatal("the context went")
+	}
+	if !isDirectory(filepath.Join(plan.Main, ".git")) {
+		t.Fatal("the clone is not at its new place")
+	}
+}
+
+// A clone an older dv pooled beside itself is set up as it is, whatever
+// template was asked for, and its worktrees count toward the pool.
+func TestABesideLayoutIsRecognizedAndKept(t *testing.T) {
+	r := cloneToSetUp(t, 2)
+	plan := readyPlan(t, nestedRequest(r.Main))
+	if !plan.Recognized || plan.Template.Name != config.TemplateBeside || plan.Moved() || plan.Main != r.Main || plan.Root != r.Root {
+		t.Fatalf("plan: %+v", plan)
+	}
+	want := "api clone exists\napi-worktrees pool exists\napi-worktrees/dev-1 worktree exists\napi-worktrees/dev-2 worktree exists\napi-worktrees/dev-3 worktree new"
+	if got := listing(plan); got != want {
+		t.Fatalf("directories:\n%s\nwant:\n%s", got, want)
+	}
+	if !slices.Equal(plan.OpensFrom, []string{r.Main, r.Root}) || plan.ChangeInto != "" {
+		t.Fatalf("opens from %v, changes into %q", plan.OpensFrom, plan.ChangeInto)
+	}
+	runPlan(t, plan)
+	if !isDirectory(r.Slot(3)) || !isDirectory(r.Slot(1)) {
+		t.Fatal("worktrees are not as planned")
+	}
+}
+
+// A session running in the clone keeps set-up from moving it, since what
+// the session writes would land where the clone was.
+func TestASessionInTheCloneRefusesAMove(t *testing.T) {
+	r := cloneToSetUp(t, 0)
+	r.ClaudeAgents(`[{"pid": 1, "cwd": "` + filepath.Join(r.Main, "web") + `", "kind": "interactive", "status": "busy"}]`)
+	plan := PlanSetup(context.Background(), nestedRequest(r.Main))
+	if plan.Ready() || !strings.Contains(plan.Problems[0].Message, "A claude session runs in "+r.Main) {
+		t.Fatalf("problems %+v", plan.Problems)
+	}
+
+	beside := nestedRequest(r.Main)
+	beside.Template = config.TemplateBeside
+	readyPlan(t, beside)
+}
+
+func TestASubmoduleIsNeverMoved(t *testing.T) {
+	r := cloneToSetUp(t, 0)
+	library := testrepo.BuildClone(t, filepath.Join(r.Dir, "libs"), "library", 0)
+	r.Git(r.Main, "submodule", "add", "-q", filepath.Join(library.Dir, "library-origin.git"), "library")
+	submodule := filepath.Join(r.Main, "library")
+
+	plan := PlanSetup(context.Background(), nestedRequest(submodule))
+	if plan.Ready() || !strings.Contains(plan.Problems[0].Message, submodule+" is a submodule of "+r.Main) {
+		t.Fatalf("problems %+v", plan.Problems)
+	}
+}
+
+func TestANewClonePlansWhereItGoes(t *testing.T) {
+	r := cloneToSetUp(t, 0)
+	origin := filepath.Join(r.Dir, "api-origin.git")
+	into := filepath.Join(r.Dir, "work")
+	if err := os.Mkdir(into, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	request := SetupRequest{Source: NewClone{URL: origin, Into: into}, Template: config.TemplateMain, PoolName: "payments", Worktrees: 1}
+	plan := readyPlan(t, request)
+	want := "payments pool new\npayments/main clone new\npayments/dev-1 worktree new"
+	if got := listing(plan); got != want || plan.Name != "api-origin" || plan.ChangeInto != plan.Main || plan.BaseRef != "" {
+		t.Fatalf("directories:\n%s\nplan %+v", got, plan)
+	}
+	setup := runPlan(t, plan)
+	if registered, ok := setup.Context(); !ok || registered.Name() != "api-origin" {
+		t.Fatal("not registered")
+	}
+	if head := r.Git(filepath.Join(into, "payments", "dev-1"), "rev-parse", "HEAD"); head != r.Git(r.Main, "rev-parse", "origin/main") {
+		t.Fatalf("dev-1 is at %s", head)
+	}
+
+	again := PlanSetup(context.Background(), request)
+	if again.Ready() {
+		t.Fatal("planned a second clone onto the first")
+	}
+}
+
+func TestPlanProblems(t *testing.T) {
+	r := cloneToSetUp(t, 0)
+	plain := filepath.Join(r.Dir, "plain")
+	if err := os.Mkdir(plain, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name   string
+		change func(*SetupRequest)
+		field  SetupField
+		kind   ProblemKind
+		want   string
+	}{
+		{"no path", func(q *SetupRequest) { q.Source = ExistingClone{} }, FieldSource, ProblemIncomplete, "Enter the path of the clone."},
+		{"no url", func(q *SetupRequest) { q.Source = NewClone{Into: r.Dir} }, FieldSource, ProblemIncomplete, "Enter the URL to clone."},
+		{"not a clone", func(q *SetupRequest) { q.Source = ExistingClone{Path: plain} }, FieldSource, ProblemRefused, plain + " is not inside a git clone."},
+		{"no pool name", func(q *SetupRequest) { q.PoolName = " " }, FieldPoolName, ProblemIncomplete, "Name the pool directory"},
+		{"two names", func(q *SetupRequest) { q.PoolName = "a/b" }, FieldPoolName, ProblemRefused, "one directory name"},
+		{"pool is the clone", func(q *SetupRequest) { q.Template, q.PoolName = config.TemplateBeside, "api" }, FieldPoolName, ProblemRefused, "would be the clone"},
+		{"unknown template", func(q *SetupRequest) { q.Template = "shrot" }, FieldTemplate, ProblemRefused, "no template is named"},
+		{"too many", func(q *SetupRequest) { q.Worktrees = MaxSlots + 1 }, FieldWorktrees, ProblemRefused, "0 to 64 worktrees"},
+	} {
+		request := nestedRequest(r.Main)
+		test.change(&request)
+		plan := PlanSetup(context.Background(), request)
+		if len(plan.Problems) == 0 {
+			t.Errorf("%s: no problem", test.name)
+			continue
+		}
+		problem := plan.Problems[0]
+		if problem.Field != test.field || problem.Kind != test.kind || !strings.Contains(problem.Message, test.want) {
+			t.Errorf("%s: %+v, want field %d, kind %d, %q", test.name, problem, test.field, test.kind, test.want)
+		}
+	}
+
+	r.Register("api")
+	plan := PlanSetup(context.Background(), nestedRequest(r.Main))
+	if plan.Ready() || !strings.Contains(plan.Problems[0].Message, "is in the context api already") {
+		t.Fatalf("a context's clone: %+v", plan.Problems)
+	}
+}
+
+func TestRepositoryName(t *testing.T) {
+	for url, want := range map[string]string{
+		"git@github.com:acme/payments.git":  "payments",
+		"https://example.com/acme/payments": "payments",
+		"https://example.com/acme/web.git/": "web",
+		"/srv/git/api.git":                  "api",
+		"server:repo":                       "repo",
+	} {
+		if got := repositoryName(url); got != want {
+			t.Errorf("repositoryName(%q) = %q, want %q", url, got, want)
+		}
+	}
+}
+
+func TestCountWorktrees(t *testing.T) {
+	r := cloneToSetUp(t, 3)
+	r.Checkout(1, "me/one")
+	r.Git(r.Main, "worktree", "add", "-q", "-b", "me/outside", filepath.Join(r.Dir, "outside"), "origin/main")
+	counts, err := CountWorktrees(context.Background(), config.Beside(r.Main))
+	if err != nil || counts != (WorktreeCounts{CheckedOut: 2, Free: 2}) {
+		t.Fatalf("counts %+v, %v", counts, err)
+	}
+}
