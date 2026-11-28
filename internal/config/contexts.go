@@ -117,8 +117,8 @@ func Contexts(ctx context.Context) ([]Context, []UnreadableContext, error) {
 // read. dv leaves it out of listing until the file is fixed, so one broken
 // file never stops dv elsewhere, and it can still be forgotten. Until then dv
 // registers no context and changes no context's main or root, since it
-// cannot tell what this one holds, and it refuses to work in a repository
-// whose clone has this context's name (see Locate).
+// cannot tell what this one holds, and it refuses to work where a repository
+// whose clone has this context's name decides (see Locate).
 type UnreadableContext struct {
 	Context Context
 	Err     error // what is wrong, naming the file

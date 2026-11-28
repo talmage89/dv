@@ -16,14 +16,16 @@ import (
 type Location interface{ location() }
 
 // InContext is a place inside a registered context: in any worktree of its
-// repository or of a submodule in one, or under its pool directory outside
-// every git repository.
+// repository or of a submodule in one, or under its pool directory, unless a
+// git repository deeper than the pool directory holds the place (see
+// Locate).
 type InContext struct {
 	Context Context
 }
 
 // InRepository is a place inside a git repository that is not a context yet,
-// even under another context's pool directory.
+// even under another context's pool directory, when the repository is the
+// deeper of the two.
 type InRepository struct {
 	// Main is the repository's main worktree: the clone set-up would register.
 	Main string
@@ -131,22 +133,28 @@ func selectedDir(selector string) (string, error) {
 	return path, nil
 }
 
-// Locate finds where dir stands. Inside a git repository the repository
-// decides, whatever pool directory holds it: dir is in the context whose
-// repository it is (matched by the shared .git directory, so in any of its
-// worktrees), else, when that repository is a submodule, in the context of
-// its superproject, and so on outward; in a repository no context holds, it
-// is InRepository. Only outside every repository does a pool directory
-// decide: dir is in the context whose pool directory is the deepest above
-// it, names deciding between contexts that share one. Paths compare as the
-// directories they are, so symlinks and letter case cannot hide a match.
+// Locate finds where dir stands. Where dir is inside a git repository and
+// under a context's pool directory, the deeper of the two decides: a pool
+// directory inside the repository's top level decides over it, and a
+// repository whose top level is inside the pool directory, or is the pool
+// directory, decides over the pool. The repository compared is the innermost
+// one; when it decides, its superprojects decide with it.
+//
+// A pool directory decides by its context: dir is in the context whose pool
+// directory is the deepest above it, names deciding between contexts that
+// share one. A repository decides by the context whose repository it is
+// (matched by the shared .git directory, so in any of its worktrees), else,
+// when that repository is a submodule, by the context of its superproject,
+// and so on outward; in a repository no context holds, dir is InRepository.
+// Paths compare as the directories they are, so symlinks and letter case
+// cannot hide a match.
 //
 // A context whose settings file cannot be read is left out and reported, so
 // it never stops dv elsewhere. dv cannot read which repository such a
 // context holds, so it takes a repository to be that context's when the
 // context has the name the repository's clone gives it (see ContextName).
-// There Locate fails, naming the file, rather than move on to another
-// context or call the clone unregistered.
+// Where that repository decides, Locate fails, naming the file, rather than
+// move on to another context or call the clone unregistered.
 func Locate(ctx context.Context, dir string) (Location, []UnreadableContext, error) {
 	absolute, err := filepath.Abs(dir)
 	if err != nil {
@@ -165,8 +173,10 @@ func Locate(ctx context.Context, dir string) (Location, []UnreadableContext, err
 		return nil, nil, err
 	}
 
-	if len(repositories) == 0 {
-		return existing.locateInPool(physical), existing.unreadable, nil
+	ancestors := ancestorsOf(physical)
+	pool, poolDepth := existing.locateInPool(ancestors)
+	if poolDecides(poolDepth, repositories, ancestors) {
+		return pool, existing.unreadable, nil
 	}
 	location, err := existing.locateInRepositories(ctx, repositories)
 	if err != nil {
@@ -238,11 +248,11 @@ func (existing registrations) unreadableNamed(name string) (UnreadableContext, b
 	return UnreadableContext{}, false
 }
 
-// locateInPool finds the context whose pool directory holds dir, which is in
-// no git repository: the context with the deepest such pool directory, names
-// deciding in order between contexts that share one.
-func (existing registrations) locateInPool(dir string) Location {
-	ancestors := ancestorsOf(dir)
+// locateInPool finds the context whose pool directory holds the directory
+// whose ancestors are given, and that pool directory's depth: the context
+// with the deepest such pool directory, names deciding in order between
+// contexts that share one. Holding none, it is Elsewhere, at depth -1.
+func (existing registrations) locateInPool(ancestors []directory) (Location, int) {
 	var found Location = Elsewhere{}
 	deepest := -1
 	for _, candidate := range existing.readable {
@@ -254,7 +264,21 @@ func (existing registrations) locateInPool(dir string) Location {
 			found, deepest = InContext{Context: candidate.context}, depth
 		}
 	}
-	return found
+	return found, deepest
+}
+
+// poolDecides reports whether the pool directory at poolDepth (-1 for none)
+// decides where a located directory stands, given the repositories around it,
+// innermost first, and its ancestors: when there are no repositories, or when
+// the pool directory lies inside the innermost one's top level. A repository
+// at the pool directory's depth or deeper decides instead, and its
+// superprojects with it, however shallow.
+func poolDecides(poolDepth int, repositories []repository, ancestors []directory) bool {
+	if len(repositories) == 0 {
+		return true
+	}
+	toplevel, found := depthOf(repositories[0].toplevel, ancestors)
+	return found && poolDepth > toplevel
 }
 
 // directory is one ancestor of a located directory, depth components below

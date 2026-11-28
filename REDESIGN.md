@@ -97,14 +97,16 @@ for a choice it stays open. Leaving the screen does not stop a sweep: the activi
 Each repository dv manages is a context. Every setting lives in one directory, so dv writes no settings
 into a repository.
 
-- **Where you stand picks the context.** Inside a git repository the repository decides: dv opens the
-  context of that repository from any of its worktrees (matched by the shared `.git` directory), or,
-  in a submodule no context holds, the context of its superproject. A repository no context holds is
-  not a context, whatever pool directory it sits under. Only outside every repository does the pool
-  directory decide: dv opens a context from its pool directory itself or a plain directory under it,
-  and when two pool directories hold the place, the deeper one wins. With the nested template the pool
-  directory holds the clone as well, so dv opens the context from that directory too. Inside the clone
-  of a context whose settings file cannot be read, dv refuses and names that file.
+- **Where you stand picks the context.** dv opens a context from any worktree of its repository
+  (matched by the shared `.git` directory), from a submodule in one that no context holds, and from
+  its pool directory itself or a plain directory under it; when two pool directories hold the place,
+  the deeper one wins. Where a git repository and a pool directory both hold it, the deeper of the two
+  decides, and a repository whose top level is the pool directory counts as the deeper: a clone no
+  context holds, sitting in a context's pool directory, is not a context, while a pool directory
+  inside an enclosing repository, such as a home directory kept in git, still opens its context. With
+  the nested template the pool directory holds the clone as well, so dv opens the context from that
+  directory too. Inside the clone of a context whose settings file cannot be read, dv refuses and
+  names that file.
 - **Outside a context, the interface opens the picker.** It lists contexts most recently opened first,
   each with its pool directory, its counts (`12 checked out · 7 free`, read from `git worktree list`
   only) and when it was last opened. No session information. In a git repository that is not a context

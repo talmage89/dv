@@ -192,7 +192,7 @@ func olderPoolRefused(refused config.RepositoryRefused, shorten func(string) str
 
 // repoRetired explains what replaced the stored repository, for `dv repo`
 // and `dv config repo`.
-const repoRetired = "dv finds the context from where you stand: the git repository you are in, or, outside every repository, the pool directory you are under. " +
+const repoRetired = "dv finds the context from where you stand: the git repository you are in or the pool directory you are under, whichever is deeper. " +
 	"Run dv inside a clone to set it up as a context, or set " + config.SelectorEnvVar + " to a context's name or path to pick one for a shell"
 
 // envLine shows or replaces a context's env suffix as one line, the way the

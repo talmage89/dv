@@ -181,10 +181,10 @@ func TestLocateDeepestMatchWins(t *testing.T) {
 	locateIn(t, outer.Slot(1), "aa-outer")
 }
 
-// The repository dv stands in decides, wherever pool directories sit: a pool
-// directory inside another context's clone belongs to that clone, while the
-// worktrees in it are their own repository's.
-func TestARepositoryBeatsAPoolDirectoryInsideIt(t *testing.T) {
+// The deeper of a repository and a pool directory decides: a pool directory
+// inside another context's clone is the pool's, while the clone around it
+// and the worktrees in it are their own repository's.
+func TestAPoolDirectoryBeatsARepositoryAroundIt(t *testing.T) {
 	home := testrepo.Isolate(t)
 	clone := testrepo.Build(t, home, testrepo.Beside, 0)
 	clone.Register("aa-clone")
@@ -196,10 +196,39 @@ func TestARepositoryBeatsAPoolDirectoryInsideIt(t *testing.T) {
 	pooled := filepath.Join(pool, "dev-1")
 	other.Git(other.Main, "worktree", "add", "-q", "--detach", pooled, "origin/main")
 
-	locateIn(t, pool, "aa-clone")
-	locateIn(t, mkdir(t, filepath.Join(pool, "notes")), "aa-clone")
+	locateIn(t, pool, "zz-other")
+	locateIn(t, mkdir(t, filepath.Join(pool, "notes")), "zz-other")
 	locateIn(t, filepath.Join(clone.Main, "pools"), "aa-clone")
 	locateIn(t, pooled, "zz-other")
+}
+
+// A pool directory inside a repository no context holds, such as a home
+// directory kept as a git repository, opens its context from the pool
+// directory and the plain directories in it, while a clone in that pool
+// stays a clone that is not a context, and the context's own clone, should
+// its settings file break, refuses there.
+func TestAPoolDirectoryInsideAnEnclosingRepositoryOpensItsContext(t *testing.T) {
+	home := testrepo.Isolate(t)
+	app := testrepo.BuildClone(t, filepath.Join(home, "code"), "app", 1)
+	broken := app.Register("app")
+	app.Git(home, "init", "-q")
+	app.Git(home, "commit", "-q", "--allow-empty", "-m", "dotfiles")
+	stray := testrepo.BuildClone(t, app.Root, "docs", 0)
+
+	for _, dir := range []string{app.Root, mkdir(t, filepath.Join(app.Root, "notes")), app.Main, app.Slot(1)} {
+		locateIn(t, dir, "app")
+	}
+	for dir, want := range map[string]string{stray.Main: stray.Main, filepath.Join(home, "code"): home} {
+		location, _, err := config.Locate(context.Background(), dir)
+		if err != nil || location != (config.InRepository{Main: want}) {
+			t.Fatalf("Locate(%s) = %#v, %v; want the clone %s, which no context holds", dir, location, err, want)
+		}
+	}
+
+	writeFile(t, broken.File().Path, "[dv\n")
+	for _, dir := range []string{app.Main, app.Slot(1)} {
+		refusesNamingTheBrokenFile(t, dir, app.Main, broken)
+	}
 }
 
 // A clone no context holds is in no context, even under a context's pool
