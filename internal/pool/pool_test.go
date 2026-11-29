@@ -3,11 +3,14 @@ package pool
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -15,48 +18,24 @@ import (
 	"github.com/talmage89/dv/internal/testrepo"
 )
 
-// fixture is a throwaway repository laid out like a real dv setup:
+// fixture is a throwaway repository laid out like a real dv setup and
+// registered as the context "app":
 //
 //	<tmp>/origin.git     bare remote
 //	<tmp>/root/app       main worktree
 //	<tmp>/root/dev-1..n  pool slots, detached at origin/main
 type fixture struct {
-	t    *testing.T
-	dir  string
-	root string
-	main string
-	repo *Repo
-}
-
-// isolateGit points git at an empty global config so the developer's own
-// settings (commit signing, hooks, aliases) cannot leak into tests.
-func isolateGit(t *testing.T) string {
-	t.Helper()
-	// Resolve symlinks (macOS temp dirs live under /var -> /private/var) so
-	// paths compare equal to the real paths git reports.
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	global := filepath.Join(dir, "gitconfig")
-	if err := os.WriteFile(global, []byte("[user]\n\tname = dv test\n\temail = dv@example.com\n[init]\n\tdefaultBranch = main\n[advice]\n\tdetachedHead = false\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("GIT_CONFIG_GLOBAL", global)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("HOME", dir)
-	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(dir, "claude"))
-	t.Setenv("XDG_CACHE_HOME", filepath.Join(dir, "cache"))
-	testrepo.FakeClaude(t, dir)
-	for _, k := range []string{"DEV_REPO", "DEV_ROOT", "DEV_USER"} {
-		t.Setenv(k, "")
-	}
-	return dir
+	t       *testing.T
+	dir     string
+	root    string
+	main    string
+	context config.Context
+	repo    *Repo
 }
 
 func newFixture(t *testing.T, slots int) *fixture {
 	t.Helper()
-	dir := isolateGit(t)
+	dir := testrepo.Isolate(t)
 	f := &fixture{t: t, dir: dir, root: filepath.Join(dir, "root")}
 	f.main = filepath.Join(f.root, "app")
 	origin := filepath.Join(dir, "origin.git")
@@ -70,20 +49,18 @@ func newFixture(t *testing.T, slots int) *fixture {
 	for i := 1; i <= slots; i++ {
 		f.git(f.main, "worktree", "add", "-q", "--detach", filepath.Join(f.root, "dev-"+itoa(i)), "origin/main")
 	}
-	t.Setenv("DEV_REPO", f.main)
-	t.Setenv("DEV_ROOT", f.root)
-	t.Setenv("DEV_USER", "me")
+	registered, err := config.Register(context.Background(), config.Registration{Name: "app", Main: f.main, Root: f.root, Prefix: "dev-"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.context = registered
 	f.reopen()
 	return f
 }
 
 func (f *fixture) reopen() {
 	f.t.Helper()
-	cfg, err := config.Load(context.Background())
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	repo, err := Open(context.Background(), cfg)
+	repo, err := Open(context.Background(), f.context)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -170,23 +147,46 @@ func TestCheckoutUsesLowestCleanSlot(t *testing.T) {
 	ctx := context.Background()
 	f.write(f.slot(1), "scratch.txt", "dirty\n")
 	f.branch("me/a")
-	res, err := f.repo.Checkout(ctx, "me/a")
+	res, err := f.repo.Checkout(ctx, "me/a", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.Path != f.slot(2) || !res.Moved {
 		t.Fatalf("checkout = %+v, want dev-2 (dev-1 is dirty)", res)
 	}
-	again, err := f.repo.Checkout(ctx, "me/a")
+	again, err := f.repo.Checkout(ctx, "me/a", nil)
 	if err != nil || again.Path != f.slot(2) || again.Moved {
 		t.Fatalf("second checkout = %+v, %v", again, err)
+	}
+}
+
+// A worktree dv checks a branch out into holds git's untracked cache in its
+// index afterwards, for the statuses dv reads there, which never write the
+// index, to use; the repository's config stays as it was.
+func TestCheckoutLeavesAnUntrackedCacheInTheWorktree(t *testing.T) {
+	f := newFixture(t, 1)
+	f.branch("me/a")
+	res, err := f.repo.Checkout(context.Background(), "me/a", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := f.git(res.Path, "rev-parse", "--path-format=absolute", "--git-path", "index")
+	written, err := os.ReadFile(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(written), "UNTR") {
+		t.Fatal("the worktree's index holds no untracked cache after the checkout")
+	}
+	if err := exec.Command("git", "-C", res.Path, "config", "--get", "core.untrackedCache").Run(); err == nil {
+		t.Fatal("the checkout set core.untrackedCache in the repository's config")
 	}
 }
 
 func TestFreeSlotIgnoresWorktreeLocks(t *testing.T) {
 	f := newFixture(t, 2)
 	f.git(f.main, "worktree", "lock", "--reason", "prune protection", f.slot(1))
-	slot, err := f.repo.FreeSlot(context.Background(), f.snap())
+	slot, err := freeSlot(context.Background(), f.snap(), nil, nil)
 	if err != nil || slot.Path != f.slot(1) {
 		t.Fatalf("free slot = %v, %v; want dev-1, locked but detached and clean", slot.Path, err)
 	}
@@ -195,7 +195,7 @@ func TestFreeSlotIgnoresWorktreeLocks(t *testing.T) {
 func TestCheckoutRemoteOnlyBranchTracksOrigin(t *testing.T) {
 	f := newFixture(t, 1)
 	f.git(f.main, "push", "-q", "origin", "origin/main:refs/heads/teammate/x")
-	res, err := f.repo.Checkout(context.Background(), "teammate/x")
+	res, err := f.repo.Checkout(context.Background(), "teammate/x", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,18 +207,50 @@ func TestCheckoutRemoteOnlyBranchTracksOrigin(t *testing.T) {
 	}
 }
 
+// A jump place opens a free worktree at a ref, such as a release branch
+// pushed since the last fetch.
+func TestFreshDetachesAFreeWorktreeAtARef(t *testing.T) {
+	f := newFixture(t, 2)
+	ctx := context.Background()
+	f.git(f.slot(1), "checkout", "-q", "-b", "me/busy", "origin/main")
+	f.write(f.main, "release.txt", "release\n")
+	f.git(f.main, "add", "release.txt")
+	f.git(f.main, "commit", "-qm", "release")
+	f.git(f.main, "push", "-q", "origin", "HEAD:refs/heads/release")
+	f.git(f.main, "reset", "-q", "--hard", "origin/main")
+	f.git(f.main, "update-ref", "-d", "refs/remotes/origin/release")
+	pushed := f.git(filepath.Join(f.dir, "origin.git"), "rev-parse", "release")
+
+	path, err := f.repo.Fresh(ctx, "origin/release", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path != f.slot(2) {
+		t.Fatalf("opened %s, want dev-2, the free worktree", path)
+	}
+	if head := f.git(path, "rev-parse", "HEAD"); head != pushed {
+		t.Fatalf("dev-2 is at %s, want origin/release at %s", head, pushed)
+	}
+	if _, err := exec.Command("git", "-C", path, "symbolic-ref", "-q", "HEAD").CombinedOutput(); err == nil {
+		t.Fatal("dev-2 holds a branch; it should stay free")
+	}
+	if _, err := f.repo.Fresh(ctx, "origin/nope", nil); err == nil || !strings.Contains(err.Error(), "origin/nope") {
+		t.Fatalf("err = %v, want one naming origin/nope", err)
+	}
+}
+
 func TestCheckoutErrors(t *testing.T) {
 	f := newFixture(t, 1)
 	ctx := context.Background()
-	if _, err := f.repo.Checkout(ctx, "nope"); !errors.Is(err, ErrBranchNotFound) {
+	if _, err := f.repo.Checkout(ctx, "nope", nil); !errors.Is(err, ErrBranchNotFound) {
 		t.Fatalf("err = %v, want ErrBranchNotFound", err)
 	}
 	f.branch("me/a")
 	f.branch("me/b")
-	if _, err := f.repo.Checkout(ctx, "me/a"); err != nil {
+	if _, err := f.repo.Checkout(ctx, "me/a", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.repo.Checkout(ctx, "me/b"); !errors.Is(err, ErrNoFreeSlot) {
+	if _, err := f.repo.Checkout(ctx, "me/b", nil); !errors.Is(err, ErrNoFreeSlot) {
 		t.Fatalf("err = %v, want ErrNoFreeSlot", err)
 	}
 }
@@ -226,7 +258,7 @@ func TestCheckoutErrors(t *testing.T) {
 func TestNewBranchStartsFromBaseWithoutUpstream(t *testing.T) {
 	f := newFixture(t, 2)
 	ctx := context.Background()
-	path, err := f.repo.NewBranch(ctx, "me/new", "")
+	path, err := f.repo.NewBranch(ctx, "me/new", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,10 +271,10 @@ func TestNewBranchStartsFromBaseWithoutUpstream(t *testing.T) {
 	if out, err := exec.Command("git", "-C", path, "rev-parse", "--abbrev-ref", "@{upstream}").CombinedOutput(); err == nil {
 		t.Fatalf("unexpected upstream %s", out)
 	}
-	if _, err := f.repo.NewBranch(ctx, "me/new", ""); !errors.Is(err, ErrBranchExists) {
+	if _, err := f.repo.NewBranch(ctx, "me/new", "", nil); !errors.Is(err, ErrBranchExists) {
 		t.Fatalf("err = %v, want ErrBranchExists", err)
 	}
-	if _, err := f.repo.NewBranch(ctx, "bad..name", ""); err == nil {
+	if _, err := f.repo.NewBranch(ctx, "bad..name", "", nil); err == nil {
 		t.Fatal("expected invalid name error")
 	}
 }
@@ -251,16 +283,16 @@ func TestParkRefusesDirtyAndFreesSlot(t *testing.T) {
 	f := newFixture(t, 1)
 	ctx := context.Background()
 	f.branch("me/spike")
-	res, err := f.repo.Checkout(ctx, "me/spike")
+	res, err := f.repo.Checkout(ctx, "me/spike", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.write(res.Path, "test.md", "")
-	if err := f.repo.Park(ctx, "me/spike"); !errors.Is(err, ErrDirty) {
+	if _, err := f.repo.Park(ctx, "me/spike", RefuseChanges); !errors.Is(err, ErrDirty) {
 		t.Fatalf("err = %v, want ErrDirty", err)
 	}
 	os.Remove(filepath.Join(res.Path, "test.md"))
-	if err := f.repo.Park(ctx, "me/spike"); err != nil {
+	if _, err := f.repo.Park(ctx, "me/spike", RefuseChanges); err != nil {
 		t.Fatal(err)
 	}
 	s := f.snap()
@@ -271,7 +303,7 @@ func TestParkRefusesDirtyAndFreesSlot(t *testing.T) {
 		t.Fatalf("parked = %v", names(got))
 	}
 	// Checking a parked branch out again unparks it.
-	if _, err := f.repo.Checkout(ctx, "me/spike"); err != nil {
+	if _, err := f.repo.Checkout(ctx, "me/spike", nil); err != nil {
 		t.Fatal(err)
 	}
 	if b := f.snap().Branches["me/spike"]; b.Parked {
@@ -283,10 +315,10 @@ func TestParkedMarkDisappearsWithBranch(t *testing.T) {
 	f := newFixture(t, 1)
 	ctx := context.Background()
 	f.branch("me/old")
-	if err := f.repo.Park(ctx, "me/old"); err != nil {
+	if _, err := f.repo.Park(ctx, "me/old", RefuseChanges); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.repo.Delete(ctx, "me/old"); err != nil {
+	if _, err := f.repo.Remove(ctx, "me/old", RefuseChanges); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := exec.Command("git", "-C", f.main, "config", "--get", "branch.me/old.dvparked").CombinedOutput(); err == nil {
@@ -294,14 +326,14 @@ func TestParkedMarkDisappearsWithBranch(t *testing.T) {
 	}
 }
 
-func TestDeleteFreesSlot(t *testing.T) {
+func TestRemoveFreesSlot(t *testing.T) {
 	f := newFixture(t, 1)
 	ctx := context.Background()
 	f.branch("me/done")
-	if _, err := f.repo.Checkout(ctx, "me/done"); err != nil {
+	if _, err := f.repo.Checkout(ctx, "me/done", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.repo.Delete(ctx, "me/done"); err != nil {
+	if _, err := f.repo.Remove(ctx, "me/done", RefuseChanges); err != nil {
 		t.Fatal(err)
 	}
 	s := f.snap()
@@ -310,9 +342,56 @@ func TestDeleteFreesSlot(t *testing.T) {
 	}
 }
 
-func TestDeleteRefusesMainWorktree(t *testing.T) {
+// RemoveLosingAtMost counts the commits only on the branch as it removes
+// it: one made since anything read the pool stops a remove that may lose
+// none, and it touches nothing; one that may lose it, or once origin holds
+// that commit too, removes the branch.
+func TestRemoveLosingAtMostCountsAtTheBranchsTip(t *testing.T) {
 	f := newFixture(t, 1)
-	if err := f.repo.Delete(context.Background(), "main"); !errors.Is(err, ErrInMain) {
+	ctx := context.Background()
+	f.branch("me/done")
+	if _, err := f.repo.Checkout(ctx, "me/done", nil); err != nil {
+		t.Fatal(err)
+	}
+	f.write(f.slot(1), "late.txt", "x")
+	f.git(f.slot(1), "add", "late.txt")
+	f.git(f.slot(1), "commit", "-qm", "made after the pool was read")
+
+	_, err := f.repo.RemoveLosingAtMost(ctx, "me/done", RefuseChanges, 0)
+	var onlyOnBranch *CommitsOnlyOnBranchError
+	if !errors.As(err, &onlyOnBranch) || onlyOnBranch.Count != 1 {
+		t.Fatalf("err = %v, want 1 commit only on me/done", err)
+	}
+	if branch := f.snap().Branches["me/done"]; branch == nil || branch.Worktree != f.slot(1) {
+		t.Fatalf("me/done = %+v, want it untouched in dev-1", branch)
+	}
+
+	f.git(f.slot(1), "push", "-q", "origin", "me/done")
+	if _, err := f.repo.RemoveLosingAtMost(ctx, "me/done", RefuseChanges, 0); err != nil {
+		t.Fatal(err)
+	}
+	if f.snap().Branches["me/done"] != nil {
+		t.Fatal("me/done survived a remove that lost nothing")
+	}
+
+	f.branch("me/said")
+	if _, err := f.repo.Checkout(ctx, "me/said", nil); err != nil {
+		t.Fatal(err)
+	}
+	f.write(f.slot(1), "said.txt", "x")
+	f.git(f.slot(1), "add", "said.txt")
+	f.git(f.slot(1), "commit", "-qm", "the one commit the prompt named")
+	if _, err := f.repo.RemoveLosingAtMost(ctx, "me/said", RefuseChanges, 1); err != nil {
+		t.Fatal(err)
+	}
+	if f.snap().Branches["me/said"] != nil {
+		t.Fatal("me/said survived a remove that may lose its one commit")
+	}
+}
+
+func TestRemoveRefusesMainWorktree(t *testing.T) {
+	f := newFixture(t, 1)
+	if _, err := f.repo.Remove(context.Background(), "main", DiscardChanges); !errors.Is(err, ErrInMain) {
 		t.Fatalf("err = %v, want ErrInMain", err)
 	}
 }
@@ -321,7 +400,7 @@ func TestSweepGoneBranches(t *testing.T) {
 	f := newFixture(t, 2)
 	ctx := context.Background()
 	for _, b := range []string{"me/merged", "me/dirty"} {
-		if _, err := f.repo.NewBranch(ctx, b, ""); err != nil {
+		if _, err := f.repo.NewBranch(ctx, b, "", nil); err != nil {
 			t.Fatal(err)
 		}
 		slot, _ := f.snap().SlotFor(b)
@@ -347,14 +426,18 @@ func TestSweepGoneBranches(t *testing.T) {
 	if c := byName["me/dirty"]; c.DefaultSelected() || !c.Status.Dirty {
 		t.Fatalf("dirty gone branch should not be selected: %+v", c)
 	}
-	if err := f.repo.Sweep(ctx, byName["me/merged"], false); err != nil {
+	if _, err := f.repo.Sweep(ctx, byName["me/merged"], RefuseChanges); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.repo.Sweep(ctx, byName["me/dirty"], false); !errors.Is(err, ErrDirty) {
+	if _, err := f.repo.Sweep(ctx, byName["me/dirty"], RefuseChanges); !errors.Is(err, ErrDirty) {
 		t.Fatalf("err = %v, want ErrDirty", err)
 	}
-	if err := f.repo.Sweep(ctx, byName["me/dirty"], true); err != nil {
+	freed, err := f.repo.Sweep(ctx, byName["me/dirty"], StashChanges)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if untracked := f.git(f.main, "show", "--name-only", "--format=", freed.Stash+"^3"); untracked != "wip.txt" {
+		t.Fatalf("stash holds %q, want wip.txt", untracked)
 	}
 	if n := len(f.snap().Gone()); n != 0 {
 		t.Fatalf("%d gone branches remain", n)
@@ -367,7 +450,7 @@ func TestPlanScale(t *testing.T) {
 	// Leave a gap at dev-2 and make dev-3 hold a branch.
 	f.git(f.main, "worktree", "remove", f.slot(2))
 	f.branch("me/a")
-	if _, err := f.repo.Checkout(ctx, "me/a"); err != nil { // lands in dev-1
+	if _, err := f.repo.Checkout(ctx, "me/a", nil); err != nil { // lands in dev-1
 		t.Fatal(err)
 	}
 	s := f.snap()
@@ -376,39 +459,135 @@ func TestPlanScale(t *testing.T) {
 		statuses[sl.Path] = StatusOf(ctx, sl.Path)
 	}
 	up := f.repo.PlanScale(s, 4, statuses, nil)
-	if len(up.Add) != 2 || up.Add[0] != f.slot(2) || up.Add[1] != f.slot(4) {
-		t.Fatalf("add = %v", up.Add)
+	if len(up.Add) != 2 || up.Add[0].Path != f.slot(2) || up.Add[1].Path != f.slot(4) {
+		t.Fatalf("add = %+v", up.Add)
 	}
 	down := f.repo.PlanScale(s, 0, statuses, nil)
 	if len(down.Remove) != 1 || down.Remove[0].Path != f.slot(3) || down.Shortfall != 1 {
 		t.Fatalf("remove = %+v shortfall %d", down.Remove, down.Shortfall)
 	}
-	sessions := map[string][]Session{f.slot(3): {{Status: "idle"}}}
+	sessions := map[string][]Session{f.slot(3): {{Activity: ActivityIdle}}}
 	if p := f.repo.PlanScale(s, 1, statuses, sessions); len(p.Remove) != 0 {
 		t.Fatalf("removed a slot with a live session: %+v", p.Remove)
 	}
-	for _, p := range up.Add {
-		if err := f.repo.AddSlot(ctx, p); err != nil {
+	predicted := s.With(SlotAdded(up.Add[0]), SlotAdded(up.Add[1]), SlotRemoved(down.Remove[0]))
+	for _, slot := range up.Add {
+		if err := f.repo.AddSlot(ctx, slot.Path); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := f.repo.RemoveSlot(ctx, down.Remove[0]); err != nil {
+	if removed, err := f.repo.RemoveSlot(ctx, down.Remove[0]); err != nil || !removed {
+		t.Fatalf("removing %s: %v, %v", down.Remove[0].Name, removed, err)
+	}
+	// A slot already gone from the pool needs nothing, and nothing is removed.
+	if removed, err := f.repo.RemoveSlot(ctx, down.Remove[0]); err != nil || removed {
+		t.Fatalf("removing %s again: %v, %v", down.Remove[0].Name, removed, err)
+	}
+	if got, want := slotNames(f.snap()), slotNames(predicted); got != want {
+		t.Fatalf("slots = %s; the prediction said %s", got, want)
+	}
+	grown := s.With(SlotAdded(up.Add[0]), SlotAdded(up.Add[1]))
+	if next, ok := grown.NextFreeSlot(statuses, nil, nil); !ok || next.Path != f.slot(2) {
+		t.Fatalf("next free = %v, %v; want dev-2, added free and lower than dev-3", next.Path, ok)
+	}
+}
+
+// A scale-down never removes a worktree holding an untracked file, even
+// when git's untracked cache misses that file. Here the cache misses it as
+// on a file system that keeps it badly: git trusts the directory's own
+// date and size alone, and the new file takes an ignored one's place.
+func TestRemoveSlotKeepsAnUntrackedFileTheUntrackedCacheMisses(t *testing.T) {
+	f := newFixture(t, 1)
+	ctx := context.Background()
+	f.git(f.main, "config", "core.trustctime", "false")
+	f.git(f.main, "config", "core.checkStat", "minimal")
+	f.write(filepath.Join(f.main, ".git", "info"), "exclude", "*.log\n")
+	slot := f.slot(1)
+	f.write(slot, "build.log", "ignored\n")
+	hourAgo := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(slot, hourAgo, hourAgo); err != nil {
 		t.Fatal(err)
 	}
-	if n := len(f.snap().Slots); n != 3 {
-		t.Fatalf("slots = %d, want 3", n)
+	recordUntrackedCache(ctx, slot)
+	if err := os.Rename(filepath.Join(slot, "build.log"), filepath.Join(slot, "notes.txt")); err != nil {
+		t.Fatal(err)
 	}
+	if err := os.Chtimes(slot, hourAgo, hourAgo); err != nil {
+		t.Fatal(err)
+	}
+	if status := f.git(slot, "-c", "core.untrackedCache=true", "status", "--porcelain"); status != "" {
+		t.Skipf("the untracked cache saw the new file (%q), so this git cannot show it missing one", status)
+	}
+
+	removed, err := f.repo.RemoveSlot(ctx, f.snap().Slots[0])
+	if removed || err == nil {
+		t.Fatalf("removing dev-1 = %v, %v; want it kept for its untracked file", removed, err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(slot, "notes.txt")); string(got) != "ignored\n" {
+		t.Fatalf("notes.txt reads %q after the scale-down", got)
+	}
+}
+
+// A scale-down plans its removals from earlier reads. A checkout that lands
+// in a planned worktree before its removal runs, or a session started there,
+// keeps it in the pool.
+func TestRemoveSlotJudgesTheSlotAgainWhenItsTurnComes(t *testing.T) {
+	f := newFixture(t, 3)
+	ctx := context.Background()
+	f.branch("me/x")
+	statuses := map[string]Status{}
+	for n := 1; n <= 3; n++ {
+		statuses[f.slot(n)] = Status{CheckedAt: time.Now()}
+	}
+	plan := f.repo.PlanScale(f.snap(), 0, statuses, nil)
+	if len(plan.Remove) != 3 {
+		t.Fatalf("plan = %+v", plan)
+	}
+
+	landed, err := f.repo.Checkout(ctx, "me/x", nil)
+	if err != nil || landed.Path != f.slot(1) {
+		t.Fatalf("checkout = %v, %v; want dev-1", landed.Path, err)
+	}
+	f.write(f.dir, filepath.Base(testrepo.ClaudeAgentsPath(f.dir)), `[{"pid": 1, "cwd": "`+f.slot(2)+`", "kind": "interactive", "status": "busy"}]`)
+	failures := map[string]string{}
+	for _, planned := range plan.Remove {
+		if _, err := f.repo.RemoveSlot(ctx, planned); err != nil {
+			failures[planned.Name] = err.Error()
+		}
+	}
+
+	if !strings.Contains(failures["dev-1"], "holds me/x") {
+		t.Errorf("removing dev-1, which holds me/x since the plan, said %q", failures["dev-1"])
+	}
+	if !strings.Contains(failures["dev-2"], "session") {
+		t.Errorf("removing dev-2, where a session started since the plan, said %q", failures["dev-2"])
+	}
+	if failures["dev-3"] != "" {
+		t.Errorf("removing dev-3, still free, failed: %s", failures["dev-3"])
+	}
+	if got := slotNames(f.snap()); got != "1:dev-1:me/x 2:dev-2:" {
+		t.Fatalf("slots = %s, want dev-1 holding me/x and dev-2 kept", got)
+	}
+}
+
+// slotNames lists a snapshot's pool slots in order, each with the branch it
+// holds, if any.
+func slotNames(snap *Snapshot) string {
+	var names []string
+	for _, slot := range snap.Slots {
+		names = append(names, fmt.Sprintf("%d:%s:%s", slot.Num, slot.Name, slot.Branch))
+	}
+	return strings.Join(names, " ")
 }
 
 func TestSyncEnv(t *testing.T) {
 	f := newFixture(t, 2)
-	if err := config.Set(context.Background(), config.KeyEnvLine, "DATABASE_URL=postgres://localhost/app-{name}"); err != nil {
-		t.Fatal(err)
-	}
-	f.reopen()
+	past := time.Now().Add(-time.Hour)
+	suffix := f.context.EnvSuffixPath()
+	f.write(filepath.Dir(suffix), filepath.Base(suffix), "DATABASE_URL=postgres://localhost/app-{name}\n")
+	os.Chtimes(suffix, past, past)
 	src := filepath.Join(f.root, ".env")
 	f.write(f.root, ".env", "A=1")
-	past := time.Now().Add(-time.Hour)
 	os.Chtimes(src, past, past)
 	wts := []string{f.main, f.slot(1), f.slot(2)}
 
@@ -439,6 +618,99 @@ func TestSyncEnv(t *testing.T) {
 	f.write(f.root, ".env", "A=2\n")
 	if rep := f.repo.SyncEnv(wts, SyncAuto); len(rep.Changes) != 3 || len(rep.Issues) != 0 {
 		t.Fatalf("propagate = %+v", rep)
+	}
+}
+
+// The worktree copies are newer than the shared source, so only the suffix
+// having changed after them lets auto sync rewrite them.
+func TestSyncEnvPropagatesANewerSuffix(t *testing.T) {
+	f := newFixture(t, 2)
+	hourAgo, halfHourAgo := time.Now().Add(-time.Hour), time.Now().Add(-30*time.Minute)
+	f.write(f.root, ".env", "A=1\n")
+	os.Chtimes(filepath.Join(f.root, ".env"), hourAgo, hourAgo)
+	worktrees := []string{f.slot(1), f.slot(2)}
+	for _, worktree := range worktrees {
+		f.write(worktree, ".env", "A=1\n")
+		os.Chtimes(filepath.Join(worktree, ".env"), halfHourAgo, halfHourAgo)
+	}
+
+	suffix := f.context.EnvSuffixPath()
+	f.write(filepath.Dir(suffix), filepath.Base(suffix), "PORT_FILE=/tmp/{name}.port\nDEBUG=1\n\n\n")
+	report := f.repo.SyncEnv(worktrees, SyncAuto)
+	if len(report.Issues) != 0 || len(report.Changes) != 2 {
+		t.Fatalf("sync after the suffix changed = %+v", report)
+	}
+	got, _ := os.ReadFile(filepath.Join(f.slot(2), ".env"))
+	if want := "A=1\nPORT_FILE=/tmp/dev-2.port\nDEBUG=1\n"; string(got) != want {
+		t.Fatalf(".env = %q, want %q", got, want)
+	}
+}
+
+// After an env suffix edit, sync rewrites only the .env files that hold
+// what dv wrote with the suffix before it, whatever their age, and creates
+// missing ones; a .env edited by hand stays and is reported.
+func TestSyncEnvAfterSuffixEditKeepsWhatDvDidNotWrite(t *testing.T) {
+	f := newFixture(t, 3)
+	f.write(f.root, ".env", "A=1\n")
+	before := "PORT={name}\n"
+	suffix := f.context.EnvSuffixPath()
+	f.write(filepath.Dir(suffix), filepath.Base(suffix), before)
+	if report := f.repo.SyncEnv([]string{f.slot(1), f.slot(2)}, SyncForce); len(report.Changes) != 2 {
+		t.Fatalf("first sync = %+v", report)
+	}
+	f.write(f.slot(2), ".env", "A=1\nPORT=dev-2\nHAND=1\n")
+	// The hand-edited .env is older than the edit, so the staleness rule
+	// alone would overwrite it.
+	hourAgo := time.Now().Add(-time.Hour)
+	os.Chtimes(filepath.Join(f.slot(2), ".env"), hourAgo, hourAgo)
+	f.write(filepath.Dir(suffix), filepath.Base(suffix), before+"DEBUG=1\n")
+
+	report := f.repo.SyncEnvAfterSuffixEdit([]string{f.slot(1), f.slot(2), f.slot(3)}, before)
+	if strings.Join(report.Changes, ", ") != "dev-1: wrote .env, dev-3: wrote .env" || len(report.Issues) != 1 || report.Issues[0].Worktree != "dev-2" ||
+		!strings.Contains(report.Issues[0].Message, "not what dv wrote with the env suffix before this edit") {
+		t.Fatalf("sync after the edit = %+v", report)
+	}
+	for worktree, want := range map[string]string{
+		f.slot(1): "A=1\nPORT=dev-1\nDEBUG=1\n",
+		f.slot(2): "A=1\nPORT=dev-2\nHAND=1\n",
+		f.slot(3): "A=1\nPORT=dev-3\nDEBUG=1\n",
+	} {
+		if got, _ := os.ReadFile(filepath.Join(worktree, ".env")); string(got) != want {
+			t.Errorf("%s/.env = %q, want %q", filepath.Base(worktree), got, want)
+		}
+	}
+
+	// The .env the edit kept counts as edited after the new suffix, so an
+	// auto sync keeps reporting it; only a force sync overwrites it.
+	all := []string{f.slot(1), f.slot(2), f.slot(3)}
+	auto := f.repo.SyncEnv(all, SyncAuto)
+	if len(auto.Changes) != 0 || len(auto.Issues) != 1 || auto.Issues[0].Worktree != "dev-2" || !strings.Contains(auto.Issues[0].Message, "force sync to overwrite") {
+		t.Fatalf("auto sync after the edit = %+v", auto)
+	}
+	if got, _ := os.ReadFile(filepath.Join(f.slot(2), ".env")); string(got) != "A=1\nPORT=dev-2\nHAND=1\n" {
+		t.Fatalf("after an auto sync, dev-2/.env = %q", got)
+	}
+	if forced := f.repo.SyncEnv(all, SyncForce); strings.Join(forced.Changes, ", ") != "dev-2: wrote .env" {
+		t.Fatalf("force sync after the edit = %+v", forced)
+	}
+}
+
+func TestExpectedEnv(t *testing.T) {
+	for _, example := range []struct {
+		source, suffix, want string
+	}{
+		{"A=1\n", "", "A=1\n"},
+		{"A=1\n", "\n\n", "A=1\n"},
+		// A suffix of one line, with or without its newline, gives exactly what
+		// the one-line envLine setting gave, so upgrading rewrites no .env.
+		{"A=1", "URL=db-{name}", "A=1\nURL=db-dev-3\n"},
+		{"A=1", "URL=db-{name}\n", "A=1\nURL=db-dev-3\n"},
+		{"A=1\n", "X={name}\n\nY={name}\n\n", "A=1\nX=dev-3\n\nY=dev-3\n"},
+		{"", "X=1\n", "X=1\n"},
+	} {
+		if got := string(expectedEnv([]byte(example.source), []byte(example.suffix), "dev-3")); got != example.want {
+			t.Errorf("expectedEnv(%q, %q) = %q, want %q", example.source, example.suffix, got, example.want)
+		}
 	}
 }
 
@@ -495,8 +767,8 @@ func TestActivityPrefersClaudeTranscripts(t *testing.T) {
 	ctx := context.Background()
 	f.branch("me/a")
 	f.branch("me/b")
-	a, _ := f.repo.Checkout(ctx, "me/a")
-	b, err := f.repo.Checkout(ctx, "me/b")
+	a, _ := f.repo.Checkout(ctx, "me/a", nil)
+	b, err := f.repo.Checkout(ctx, "me/b", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -528,39 +800,191 @@ func TestSessionsComeFromClaudeAgents(t *testing.T) {
 		{"pid": 4, "cwd": "`+f.slot(3)+`0", "kind": "interactive", "status": "idle"}
 	]`)
 	got := Sessions(ctx, []string{f.slot(1), f.slot(2), f.slot(3)})
-	if one := got[f.slot(1)]; len(one) != 2 || one[0].Activity() != "busy" || one[1].Activity() != "waiting" || one[1].WaitingFor != "permission" {
+	if one := got[f.slot(1)]; len(one) != 2 || one[0].Activity != ActivityBusy || one[1].Activity != ActivityWaiting || one[1].WaitingFor != "permission" {
 		t.Fatalf("dev-1 sessions = %+v", one)
 	}
-	if two := got[f.slot(2)]; len(two) != 1 || !two[0].Background || two[0].Activity() != "done" {
+	if two := got[f.slot(2)]; len(two) != 1 || !two[0].Background || two[0].Activity != ActivityDone {
 		t.Fatalf("dev-2 sessions = %+v", two)
 	}
 	if three := got[f.slot(3)]; len(three) != 0 {
 		t.Fatalf("a session in dev-30 counted for dev-3: %+v", three)
 	}
-	slot, err := f.repo.FreeSlot(ctx, f.snap())
-	if err != nil || slot.Path != f.slot(3) {
-		t.Fatalf("free slot = %v, %v; want dev-3, the only one without a session", slot.Path, err)
+	for _, session := range got[f.slot(1)] {
+		if session.Runtime != "claude" {
+			t.Fatalf("session %q names runtime %q, want claude", session.Name, session.Runtime)
+		}
+	}
+	f.branch("me/new")
+	res, err := f.repo.Checkout(ctx, "me/new", nil)
+	if err != nil || res.Path != f.slot(3) {
+		t.Fatalf("checkout = %v, %v; want dev-3, the only worktree without a session", res.Path, err)
 	}
 }
 
-func TestSessionActivity(t *testing.T) {
+// Claude Code answers, then leaves a child holding its output open for ten
+// minutes. The answer must not wait for the child, only for the grace a
+// command gets: it must come long before the child would end, however slow
+// the machine.
+func TestSessionsWaitForNoChildHoldingClaudeCodesOutput(t *testing.T) {
+	f := newFixture(t, 1)
+	children := filepath.Join(f.dir, "children")
+	t.Cleanup(func() {
+		recorded, _ := os.ReadFile(children)
+		for _, pid := range strings.Fields(string(recorded)) {
+			if number, err := strconv.Atoi(pid); err == nil {
+				_ = syscall.Kill(number, syscall.SIGKILL)
+			}
+		}
+	})
+	answer := `[{"pid": 1, "cwd": "` + f.slot(1) + `", "kind": "interactive", "name": "one", "status": "busy"}]`
+	script := "#!/bin/sh\n[ \"$1 $2\" = \"agents --json\" ] || exit 1\nsleep 600 &\necho $! >> '" + children + "'\necho '" + answer + "'\n"
+	if err := os.WriteFile(filepath.Join(f.dir, "bin", "claude"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	began := time.Now()
+	got := Sessions(context.Background(), []string{f.slot(1)})
+	if waited := time.Since(began); waited > time.Minute {
+		t.Fatalf("the answer took %.1fs, waiting on the child Claude Code left", waited.Seconds())
+	}
+	if len(got[f.slot(1)]) != 1 {
+		t.Fatalf("sessions = %+v; want the one Claude Code reported", got)
+	}
+}
+
+// fakeRuntime is an agent runtime whose sessions a test sets.
+type fakeRuntime struct {
+	name     string
+	sessions []Session
+	err      error
+}
+
+func (r fakeRuntime) Name() string                                { return r.name }
+func (r fakeRuntime) Installed() bool                             { return true }
+func (r fakeRuntime) Sessions(context.Context) ([]Session, error) { return r.sessions, r.err }
+
+// registerRuntimes adds runtimes for one test, restoring the registry after.
+func registerRuntimes(t *testing.T, added ...Runtime) {
+	t.Helper()
+	before := Runtimes()
+	t.Cleanup(func() {
+		runtimesLock.Lock()
+		runtimes = before
+		runtimesLock.Unlock()
+	})
+	for _, runtime := range added {
+		RegisterRuntime(runtime)
+	}
+}
+
+func TestSessionsMergeEveryRuntimeAndNameIt(t *testing.T) {
+	f := newFixture(t, 2)
+	f.write(f.dir, filepath.Base(testrepo.ClaudeAgentsPath(f.dir)), `[
+		{"cwd": "`+f.slot(1)+`", "kind": "interactive", "name": "chat", "status": "busy"}
+	]`)
+	registerRuntimes(t,
+		fakeRuntime{name: "other", sessions: []Session{
+			{Runtime: "spoofed", Dir: filepath.Join(f.slot(1), "pkg"), Name: "helper", Activity: ActivityIdle},
+			{Dir: f.slot(2), Name: "solo", Activity: ActivityWaiting},
+		}},
+		fakeRuntime{name: "broken", err: errors.New("not answering")},
+	)
+	got := Sessions(context.Background(), []string{f.slot(1), f.slot(2)})
+	sessionsIn := func(worktree string) []string {
+		var names []string
+		for _, session := range got[worktree] {
+			names = append(names, session.Runtime+"/"+session.Name)
+		}
+		return names
+	}
+	if one := sessionsIn(f.slot(1)); strings.Join(one, " ") != "claude/chat other/helper" {
+		t.Fatalf("dev-1 sessions = %v, want claude/chat other/helper", one)
+	}
+	if two := sessionsIn(f.slot(2)); strings.Join(two, " ") != "other/solo" {
+		t.Fatalf("dev-2 sessions = %v, want other/solo", two)
+	}
+}
+
+// A pool kept inside the main worktree puts every slot under main's
+// directory. A session in a slot is the slot's, not main's.
+func TestSessionsBelongToTheDeepestWorktree(t *testing.T) {
+	dir := testrepo.Isolate(t)
+	main := filepath.Join(dir, "app")
+	slot := filepath.Join(main, ".worktrees", "dev-1")
+	reported := []Session{
+		{Dir: filepath.Join(slot, "web"), Name: "in-slot", Activity: ActivityBusy},
+		{Dir: main, Name: "in-main", Activity: ActivityIdle},
+	}
+	registerRuntimes(t, fakeRuntime{name: "other", sessions: reported})
+
+	got := Sessions(context.Background(), []string{main, slot})
+	if len(got[slot]) != 1 || got[slot][0].Name != "in-slot" {
+		t.Fatalf("slot sessions = %+v, want in-slot", got[slot])
+	}
+	if len(got[main]) != 1 || got[main][0].Name != "in-main" {
+		t.Fatalf("main sessions = %+v, want in-main alone", got[main])
+	}
+	if reported[0].Runtime != "" {
+		t.Fatal("naming the sessions changed the slice the runtime returned")
+	}
+}
+
+func TestCacheKeepsStatusesAndSessions(t *testing.T) {
+	f := newFixture(t, 1)
+	checked := time.Date(2026, 11, 28, 9, 30, 0, 0, time.UTC)
+	saved := Cache{
+		Statuses: map[string]Status{f.slot(1): {Dirty: true, Files: 3, Untracked: 1, CheckedAt: checked}},
+		Sessions: map[string][]Session{f.slot(1): {
+			{Runtime: "claude", Dir: filepath.Join(f.slot(1), "web"), Name: "chat", Activity: ActivityWaiting, WaitingFor: "permission"},
+			{Runtime: "other", Dir: f.slot(1), Name: "agent", Background: true, Activity: ActivityDone},
+		}},
+	}
+	f.repo.SaveCache(saved)
+	loaded := f.repo.LoadCache()
+	if status := loaded.Statuses[f.slot(1)]; !status.CheckedAt.Equal(checked) || status.Files != 3 || status.Untracked != 1 || !status.Dirty {
+		t.Fatalf("status = %+v, want %+v", status, saved.Statuses[f.slot(1)])
+	}
+	if got, want := loaded.Sessions[f.slot(1)], saved.Sessions[f.slot(1)]; !slices.Equal(got, want) {
+		t.Fatalf("sessions = %+v, want %+v", got, want)
+	}
+}
+
+// A cache written before sessions named their runtime still gives its
+// statuses, but not sessions it cannot say the runtime of.
+func TestCacheFromBeforeRuntimesLeavesItsSessionsOut(t *testing.T) {
+	f := newFixture(t, 1)
+	path := f.repo.cachePath()
+	f.write(filepath.Dir(path), filepath.Base(path), `{
+		"statuses": {"`+f.slot(1)+`": {"Dirty": true, "Files": 2, "Untracked": 0, "Err": "", "CheckedAt": "2026-11-27T10:00:00Z"}},
+		"sessions": {"`+f.slot(1)+`": [{"name": "chat", "status": "waiting", "waitingFor": "permission"}]}
+	}`)
+	cache := f.repo.LoadCache()
+	if status := cache.Statuses[f.slot(1)]; !status.Dirty || status.Files != 2 || !status.Known() {
+		t.Fatalf("status = %+v, want 2 changes, known", status)
+	}
+	if sessions := cache.Sessions[f.slot(1)]; len(sessions) != 0 {
+		t.Fatalf("sessions = %+v, want none", sessions)
+	}
+}
+
+func TestClaudeAgentActivity(t *testing.T) {
 	cases := []struct {
-		session Session
-		want    string
+		status, state string
+		want          Activity
 	}{
-		{Session{Status: "busy"}, "busy"},
-		{Session{Status: "waiting"}, "waiting"},
-		{Session{Status: "idle"}, "idle"},
-		{Session{Background: true, State: "working"}, "busy"},
-		{Session{Background: true, State: "blocked"}, "waiting"},
-		{Session{Background: true, Status: "idle", State: "done"}, "done"},
-		{Session{Background: true, State: "failed"}, "failed"},
-		{Session{Background: true, State: "stopped"}, "stopped"},
-		{Session{}, "running"},
+		{"busy", "", ActivityBusy},
+		{"waiting", "", ActivityWaiting},
+		{"idle", "", ActivityIdle},
+		{"", "working", ActivityBusy},
+		{"", "blocked", ActivityWaiting},
+		{"idle", "done", ActivityDone},
+		{"", "failed", ActivityFailed},
+		{"", "stopped", ActivityStopped},
+		{"", "", ActivityRunning},
 	}
 	for _, c := range cases {
-		if got := c.session.Activity(); got != c.want {
-			t.Errorf("%+v: activity %q, want %q", c.session, got, c.want)
+		if got := claudeAgentActivity(c.status, c.state); got != c.want {
+			t.Errorf("status %q, state %q: activity %q, want %q", c.status, c.state, got, c.want)
 		}
 	}
 }
@@ -606,4 +1030,103 @@ func names(bs []*Branch) []string {
 		out[i] = b.Name
 	}
 	return out
+}
+
+func TestActionLogReadsNewestFirst(t *testing.T) {
+	f := newFixture(t, 1)
+	if actions, err := f.repo.Actions(); err != nil || len(actions) != 0 {
+		t.Fatalf("before any action: %v, %v", actions, err)
+	}
+	at := time.Date(2026, 11, 25, 9, 58, 0, 0, time.UTC)
+	recorded := []Action{
+		{Time: at, Kind: ActionCheckout, Branch: "me/one", Commit: "2c7e9b0b3f9a1c0e27d4f6a8c1b3e5d7f9a0c2e4", Worktree: f.slot(1)},
+		{Time: at.Add(time.Minute), Kind: ActionDetach, Branch: "me/one", Commit: "2c7e9b0b3f9a1c0e27d4f6a8c1b3e5d7f9a0c2e4", Worktree: f.slot(1), Stash: "d81b3f0d81b3f0d81b3f0d81b3f0d81b3f0d81b3"},
+		{Time: at.Add(2 * time.Minute), Kind: ActionRemove, By: ActionSweep, Branch: "me/one", Commit: "2c7e9b0b3f9a1c0e27d4f6a8c1b3e5d7f9a0c2e4"},
+		{Time: at.Add(3 * time.Minute), Kind: ActionAddWorktree, By: ActionScale, Worktree: f.slot(2)},
+	}
+	for _, action := range recorded {
+		if err := f.repo.RecordAction(action); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A line cut short by a crash is skipped rather than hiding the rest.
+	file, err := os.OpenFile(f.context.ActionLogPath(), os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file.WriteString(`{"time":"2026-11-25T10:00:00Z","act`)
+	file.Close()
+
+	actions, err := f.repo.Actions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(actions) != 4 || actions[0].Kind != ActionAddWorktree || actions[3].Kind != ActionCheckout {
+		t.Fatalf("actions = %+v", actions)
+	}
+	if swept := actions[1]; swept.Kind != ActionRemove || swept.By != ActionSweep {
+		t.Fatalf("the swept branch read back as %+v", swept)
+	}
+	detach := actions[2]
+	if !detach.Time.Equal(recorded[1].Time) {
+		t.Fatalf("detach time read back as %v", detach.Time)
+	}
+	detach.Time = recorded[1].Time
+	if detach != recorded[1] {
+		t.Fatalf("detach read back as %+v", detach)
+	}
+
+	data, _ := os.ReadFile(f.context.ActionLogPath())
+	lines := strings.Split(string(data), "\n")
+	for i, want := range map[int]string{
+		0: `{"time":"2026-11-25T09:58:00Z","action":"checkout","branch":"me/one","commit":"2c7e9b0b3f9a1c0e27d4f6a8c1b3e5d7f9a0c2e4","worktree":"` + f.slot(1) + `"}`,
+		2: `{"time":"2026-11-25T10:00:00Z","action":"remove","by":"sweep","branch":"me/one","commit":"2c7e9b0b3f9a1c0e27d4f6a8c1b3e5d7f9a0c2e4"}`,
+		3: `{"time":"2026-11-25T10:01:00Z","action":"add-worktree","by":"scale","worktree":"` + f.slot(2) + `"}`,
+	} {
+		if lines[i] != want {
+			t.Fatalf("stored line %d\n%s\nwant\n%s", i, lines[i], want)
+		}
+	}
+}
+
+func TestActionLogKeepsConcurrentLinesWhole(t *testing.T) {
+	f := newFixture(t, 1)
+	const writers, each = 8, 25
+	done := make(chan error, writers)
+	for writer := range writers {
+		go func() {
+			for i := range each {
+				action := Action{Time: time.Now(), Kind: ActionCheckout, Branch: fmt.Sprintf("writer-%d/branch-%d-%s", writer, i, strings.Repeat("x", 200))}
+				if err := f.repo.RecordAction(action); err != nil {
+					done <- err
+					return
+				}
+			}
+			done <- nil
+		}()
+	}
+	for range writers {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	actions, err := f.repo.Actions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(actions) != writers*each {
+		t.Fatalf("read %d whole actions, want %d", len(actions), writers*each)
+	}
+}
+
+func TestOpenExplainsAMissingClone(t *testing.T) {
+	f := newFixture(t, 1)
+	if err := os.Rename(f.main, f.main+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Open(context.Background(), f.context)
+	var missing *CloneMissingError
+	if !errors.As(err, &missing) || missing.Main != f.main || !errors.Is(err, ErrCloneMissing) || err.Error() != "main clone missing at "+f.main {
+		t.Fatalf("opening a context whose clone moved gave %v", err)
+	}
 }

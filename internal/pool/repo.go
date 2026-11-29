@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,8 +17,10 @@ import (
 	"github.com/talmage89/dv/internal/gitx"
 )
 
-// Repo is a resolved target repository.
+// Repo is the repository a context manages, with the context's settings.
 type Repo struct {
+	Context   config.Context
+	Config    *config.Config
 	Main      string   // main worktree path
 	Root      string   // directory holding the pool's slots
 	Prefix    string   // slot directory name prefix, e.g. "dev-"
@@ -25,37 +28,41 @@ type Repo struct {
 	Base      string   // ref new branches start from, e.g. "origin/main"
 	Emails    []string // commit author emails that make a branch the user's own
 	CommonDir string   // absolute path of the shared .git directory
-	Config    *config.Config
 
 	rootReal string // Root with symlinks resolved, for path comparisons
 }
 
-// ErrNoRepo means no target repository could be resolved.
-var ErrNoRepo = errors.New("no target repo configured")
-
-// Open resolves the target repository from cfg.
-func Open(ctx context.Context, cfg *config.Config) (*Repo, error) {
-	hint := cfg.String(config.KeyRepo)
-	if hint == "" {
-		return nil, ErrNoRepo
-	}
-	if _, err := os.Stat(hint); err != nil {
-		return nil, fmt.Errorf("repo %s: %w", hint, err)
-	}
-	common, err := gitx.Run(ctx, hint, "rev-parse", "--path-format=absolute", "--git-common-dir")
+// Open opens the repository a context manages, with the context's settings.
+func Open(ctx context.Context, dvContext config.Context) (*Repo, error) {
+	cfg, err := config.Load(ctx, dvContext)
 	if err != nil {
-		return nil, fmt.Errorf("%s is not a git repository: %s", hint, gitx.Message(err))
+		return nil, err
 	}
-	out, err := gitx.Run(ctx, hint, "worktree", "list", "--porcelain")
+	main := cfg.String(config.KeyMain)
+	if main == "" {
+		return nil, fmt.Errorf("context %s names no main clone; set it with `dv config main <path>`", dvContext.Name())
+	}
+	switch _, err := os.Stat(main); {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, &CloneMissingError{Main: main}
+	case err != nil:
+		return nil, fmt.Errorf("context %s: main clone %s: %w", dvContext.Name(), main, err)
+	}
+	common, err := gitx.Run(ctx, main, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return nil, fmt.Errorf("context %s: %s is not a git repository: %s", dvContext.Name(), main, gitx.Message(err))
+	}
+	out, err := gitx.Run(ctx, main, "worktree", "list", "--porcelain")
 	if err != nil {
 		return nil, err
 	}
 	wts := gitx.ParseWorktrees(out)
 	if len(wts) == 0 || wts[0].Bare {
-		return nil, fmt.Errorf("%s: bare repositories are not supported", hint)
+		return nil, fmt.Errorf("context %s: %s: bare repositories are not supported", dvContext.Name(), main)
 	}
-	cfg.MainHint = wts[0].Path
 	r := &Repo{
+		Context:   dvContext,
+		Config:    cfg,
 		Main:      wts[0].Path,
 		Root:      cfg.String(config.KeyRoot),
 		Prefix:    cfg.String(config.KeyPrefix),
@@ -63,26 +70,28 @@ func Open(ctx context.Context, cfg *config.Config) (*Repo, error) {
 		Base:      cfg.String(config.KeyBase),
 		Emails:    splitEmails(cfg.String(config.KeyEmails)),
 		CommonDir: filepath.Clean(common),
-		Config:    cfg,
-	}
-	if r.Prefix == "" {
-		r.Prefix = "dev-"
 	}
 	r.Root = filepath.Clean(r.Root)
 	r.rootReal = realPath(r.Root)
 	return r, nil
 }
 
-// Name is the repository's display name (the main worktree's directory).
-func (r *Repo) Name() string { return filepath.Base(r.Main) }
+// Name is the repository's display name: its context's name.
+func (r *Repo) Name() string { return r.Context.Name() }
 
 // slotNum parses the slot number from a directory path, or returns -1 if the
 // path is not a pool slot.
-func (r *Repo) slotNum(path string) int {
-	if dir := filepath.Dir(path); dir != r.Root && realPath(dir) != r.rootReal {
+func (r *Repo) slotNum(path string) int { return slotNumber(path, r.Root, r.rootReal, r.Prefix) }
+
+// slotNumber parses the number of the pooled worktree at path, in a pool
+// directory root (rootReal with its symlinks resolved) whose worktrees are
+// named prefix and a number with no leading zero. It returns -1 for a path
+// that is not one.
+func slotNumber(path, root, rootReal, prefix string) int {
+	if dir := filepath.Dir(path); dir != root && realPath(dir) != rootReal {
 		return -1
 	}
-	rest, ok := strings.CutPrefix(filepath.Base(path), r.Prefix)
+	rest, ok := strings.CutPrefix(filepath.Base(path), prefix)
 	if !ok || rest == "" || (len(rest) > 1 && rest[0] == '0') {
 		return -1
 	}
@@ -102,8 +111,12 @@ func (r *Repo) SlotPath(n int) string {
 }
 
 // refExists reports whether ref resolves to a commit.
-func (r *Repo) refExists(ctx context.Context, ref string) bool {
-	_, err := gitx.Run(ctx, r.Main, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
+func (r *Repo) refExists(ctx context.Context, ref string) bool { return refExistsIn(ctx, r.Main, ref) }
+
+// refExistsIn reports whether ref resolves to a commit in the repository at
+// dir.
+func refExistsIn(ctx context.Context, dir, ref string) bool {
+	_, err := gitx.Run(ctx, dir, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
 	return err == nil
 }
 

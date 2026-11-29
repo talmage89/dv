@@ -3,78 +3,43 @@ package pool
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 )
 
-// Session is a running Claude Code session.
-type Session struct {
-	Name       string `json:"name,omitempty"`
-	Background bool   `json:"background,omitempty"`
-	Status     string `json:"status,omitempty"`     // busy, waiting, or idle; empty when unknown
-	WaitingFor string `json:"waitingFor,omitempty"` // what a waiting session needs
-	State      string `json:"state,omitempty"`      // background only: working, blocked, done, failed, or stopped
-}
+// claudeCode is Claude Code as an agent runtime. `claude agents --json` says
+// what each session is doing; versions without it are found as running
+// claude processes, without that detail.
+type claudeCode struct{}
 
-// Activity is one word for what the session is doing: waiting, busy, idle,
-// done, failed, or stopped, or running when Claude Code did not say.
-func (s Session) Activity() string {
-	switch {
-	case s.State == "done" || s.State == "failed" || s.State == "stopped":
-		return s.State
-	case s.Status == "waiting" || s.State == "blocked":
-		return "waiting"
-	case s.Status == "busy" || s.State == "working":
-		return "busy"
-	case s.Status == "idle":
-		return "idle"
-	}
-	return "running"
-}
+func (claudeCode) Name() string { return "claude" }
 
-// ClaudeInstalled reports whether the claude command is on the PATH.
-func ClaudeInstalled() bool {
+func (claudeCode) Installed() bool {
 	_, err := exec.LookPath("claude")
 	return err == nil
 }
 
-type locatedSession struct {
-	cwd     string
-	session Session
+func (claudeCode) Sessions(ctx context.Context) ([]Session, error) {
+	if sessions, ok := claudeAgents(ctx); ok {
+		return sessions, nil
+	}
+	return claudeProcesses(ctx), nil
 }
 
-// Sessions maps worktree path to the Claude Code sessions whose working
-// directory is inside it. Claude Code reports what each session is doing;
-// when it cannot, running claude processes are found without that detail.
-func Sessions(ctx context.Context, worktrees []string) map[string][]Session {
-	located, err := agentSessions(ctx)
-	if err != nil {
-		located = processSessions(ctx)
-	}
-	sessions := map[string][]Session{}
-	for _, ls := range located {
-		for _, wt := range worktrees {
-			if ls.cwd == wt || strings.HasPrefix(ls.cwd, wt+string(filepath.Separator)) {
-				sessions[wt] = append(sessions[wt], ls.session)
-				break
-			}
-		}
-	}
-	return sessions
-}
-
-// agentSessions reads `claude agents --json`, which lists interactive and
-// background sessions with their status.
-func agentSessions(ctx context.Context) ([]locatedSession, error) {
+// claudeAgents reads `claude agents --json`, which lists interactive and
+// background sessions with their status. It reports false when Claude Code
+// cannot answer, as versions without the command cannot.
+func claudeAgents(ctx context.Context) ([]Session, bool) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "claude", "agents", "--json").Output()
+	out, err := runtimeOutput(ctx, "claude", "agents", "--json")
 	if err != nil {
-		return nil, err
+		return nil, false
 	}
 	var agents []struct {
 		Cwd        string `json:"cwd"`
@@ -84,35 +49,53 @@ func agentSessions(ctx context.Context) ([]locatedSession, error) {
 		WaitingFor string `json:"waitingFor"`
 		State      string `json:"state"`
 	}
-	if err := json.Unmarshal(out, &agents); err != nil {
-		return nil, err
+	if json.Unmarshal(out, &agents) != nil {
+		return nil, false
 	}
-	located := make([]locatedSession, 0, len(agents))
+	sessions := make([]Session, 0, len(agents))
 	for _, agent := range agents {
-		located = append(located, locatedSession{cwd: agent.Cwd, session: Session{
+		sessions = append(sessions, Session{
+			Dir:        agent.Cwd,
 			Name:       agent.Name,
 			Background: agent.Kind == "background",
-			Status:     agent.Status,
+			Activity:   claudeAgentActivity(agent.Status, agent.State),
 			WaitingFor: agent.WaitingFor,
-			State:      agent.State,
-		}})
+		})
 	}
-	return located, nil
+	return sessions, true
 }
 
-// processSessions finds running `claude` processes by their working
-// directories, for Claude Code versions without `claude agents --json`.
-func processSessions(ctx context.Context) []locatedSession {
-	var located []locatedSession
-	for _, cwd := range claudeCwds(ctx) {
-		located = append(located, locatedSession{cwd: cwd})
+// claudeAgentActivity reads Claude Code's status (busy, waiting, or idle) and
+// a background session's state (working, blocked, done, failed, or stopped)
+// as one activity. A finished background session reports idle as well, so
+// its state decides.
+func claudeAgentActivity(status, state string) Activity {
+	switch {
+	case state == "done" || state == "failed" || state == "stopped":
+		return Activity(state)
+	case status == "waiting" || state == "blocked":
+		return ActivityWaiting
+	case status == "busy" || state == "working":
+		return ActivityBusy
+	case status == "idle":
+		return ActivityIdle
 	}
-	return located
+	return ActivityRunning
+}
+
+// claudeProcesses finds running `claude` processes by their working
+// directories, for Claude Code versions without `claude agents --json`.
+func claudeProcesses(ctx context.Context) []Session {
+	var sessions []Session
+	for _, cwd := range claudeCwds(ctx) {
+		sessions = append(sessions, Session{Dir: cwd, Activity: ActivityRunning})
+	}
+	return sessions
 }
 
 // claudeCwds lists the working directories of running `claude` processes.
 func claudeCwds(ctx context.Context) []string {
-	pidsOut, err := exec.CommandContext(ctx, "pgrep", "-x", "claude").Output()
+	pidsOut, err := runtimeOutput(ctx, "pgrep", "-x", "claude")
 	if err != nil {
 		return nil // exit 1: no matching processes
 	}
@@ -129,7 +112,7 @@ func claudeCwds(ctx context.Context) []string {
 		}
 		return cwds
 	}
-	out, _ := exec.CommandContext(ctx, "lsof", "-a", "-p", strings.Join(pids, ","), "-d", "cwd", "-Fn").Output()
+	out, _ := runtimeOutput(ctx, "lsof", "-a", "-p", strings.Join(pids, ","), "-d", "cwd", "-Fn")
 	var cwds []string
 	for _, line := range strings.Split(string(out), "\n") {
 		if p, ok := strings.CutPrefix(line, "n"); ok {
@@ -138,3 +121,26 @@ func claudeCwds(ctx context.Context) []string {
 	}
 	return cwds
 }
+
+// runtimeOutput runs a command that asks after Claude Code's sessions and
+// returns what it printed. Like git, a command whose context ends is sent
+// SIGTERM and killed if it is still running after runtimeGrace, and a child
+// it leaves holding its output, which would hold up the answer for as long as
+// the child lives, is waited for no longer than that.
+func runtimeOutput(ctx context.Context, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = runtimeGrace
+	out, err := cmd.Output()
+	// ErrWaitDelay means the command succeeded and only a child it left
+	// behind held its output open.
+	if errors.Is(err, exec.ErrWaitDelay) {
+		return out, nil
+	}
+	return out, err
+}
+
+// runtimeGrace is how long a command asking after sessions has to exit once
+// asked to stop, and how long dv waits for output a child of it holds open:
+// as long as git gets.
+const runtimeGrace = 2 * time.Second

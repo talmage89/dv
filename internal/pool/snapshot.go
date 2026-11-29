@@ -2,12 +2,18 @@ package pool
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/talmage89/dv/internal/config"
 	"github.com/talmage89/dv/internal/gitx"
 )
 
@@ -31,6 +37,7 @@ func (s Slot) Detached() bool { return s.Branch == "" }
 // Branch is a local branch with the metadata the UI shows.
 type Branch struct {
 	Name       string
+	Commit     string // the commit the branch points at
 	Upstream   string
 	Gone       bool // upstream configured but deleted on the remote
 	Ahead      int  // commits ahead of upstream
@@ -204,26 +211,30 @@ func sortByActivity(bs []*Branch) {
 	})
 }
 
-var branchFormat = strings.Join([]string{
+// branchFields are the for-each-ref fields parseBranches reads, in order.
+var branchFields = []string{
 	"%(refname:short)",
+	"%(objectname)",
 	"%(upstream:short)",
 	"%(upstream:track,nobracket)",
 	"%(committerdate:unix)",
 	"%(contents:subject)",
-}, "%00")
+}
+
+var branchFormat = strings.Join(branchFields, "%00")
 
 func parseBranches(snap *Snapshot, out string) {
 	for _, line := range strings.Split(out, "\n") {
-		f := strings.Split(line, "\x00")
-		if len(f) < 5 {
+		fields := strings.Split(line, "\x00")
+		if len(fields) < len(branchFields) {
 			continue
 		}
-		b := &Branch{Name: f[0], Upstream: f[1], Subject: f[4]}
-		parseTrack(b, f[2])
-		if ts, err := strconv.ParseInt(f[3], 10, 64); err == nil {
-			b.CommitTime = time.Unix(ts, 0)
+		branch := &Branch{Name: fields[0], Commit: fields[1], Upstream: fields[2], Subject: fields[5]}
+		parseTrack(branch, fields[3])
+		if seconds, err := strconv.ParseInt(fields[4], 10, 64); err == nil {
+			branch.CommitTime = time.Unix(seconds, 0)
 		}
-		snap.Branches[b.Name] = b
+		snap.Branches[branch.Name] = branch
 	}
 }
 
@@ -297,4 +308,84 @@ func baseName(p string) string {
 		return p[i+1:]
 	}
 	return p
+}
+
+// WorktreeCounts are how many of a context's worktrees hold a branch, as
+// git worktree list shows them, and which pooled ones hold none, of which
+// CountFree finds the free ones.
+type WorktreeCounts struct {
+	CheckedOut int      // linked worktrees holding a branch, pooled or not
+	Detached   []string // pooled worktrees at no branch, present on disk
+}
+
+// ErrCloneMissing is finding no directory where a context's main clone
+// should be.
+var ErrCloneMissing = errors.New("main clone missing")
+
+// CloneMissingError is ErrCloneMissing with where dv expected the clone.
+type CloneMissingError struct {
+	Main string
+}
+
+func (missing *CloneMissingError) Error() string {
+	return ErrCloneMissing.Error() + " at " + missing.Main
+}
+
+func (missing *CloneMissingError) Is(target error) bool { return target == ErrCloneMissing }
+
+// CheckMainClone returns a CloneMissingError when nothing is where the
+// registration places the context's main clone.
+func CheckMainClone(registration config.Registration) error {
+	if _, err := os.Stat(registration.Main); errors.Is(err, fs.ErrNotExist) {
+		return &CloneMissingError{Main: registration.Main}
+	}
+	return nil
+}
+
+// CountWorktrees counts the worktrees of the context a registration places,
+// reading only git worktree list, so listing contexts never opens one. A
+// main clone that is gone is ErrCloneMissing.
+func CountWorktrees(ctx context.Context, registration config.Registration) (WorktreeCounts, error) {
+	if err := CheckMainClone(registration); err != nil {
+		return WorktreeCounts{}, err
+	}
+	out, err := gitx.Run(ctx, registration.Main, "worktree", "list", "--porcelain")
+	if err != nil {
+		return WorktreeCounts{}, fmt.Errorf("read the worktrees of %s: %s", registration.Main, gitx.Message(err))
+	}
+	root := filepath.Clean(registration.Root)
+	rootReal := realPath(root)
+	var counts WorktreeCounts
+	for i, worktree := range gitx.ParseWorktrees(out) {
+		mainOrGone := i == 0 || worktree.Prunable
+		if mainOrGone {
+			continue
+		}
+		switch {
+		case worktree.Branch != "":
+			counts.CheckedOut++
+		case slotNumber(worktree.Path, root, rootReal, registration.Prefix) >= 0:
+			counts.Detached = append(counts.Detached, worktree.Path)
+		}
+	}
+	return counts, nil
+}
+
+// CountFree counts the free worktrees among detached, pooled worktrees at
+// no branch, by the rule the home screen counts them by: clean by git
+// status, with no agent session running. A worktree whose status cannot be
+// read is not free.
+func CountFree(ctx context.Context, detached []string) int {
+	sessions := Sessions(ctx, detached)
+	var mutex sync.Mutex
+	free := 0
+	StatusAll(ctx, detached, func(path string, status Status) {
+		if status.Err != "" || status.Dirty || len(sessions[path]) > 0 {
+			return
+		}
+		mutex.Lock()
+		defer mutex.Unlock()
+		free++
+	})
+	return free
 }

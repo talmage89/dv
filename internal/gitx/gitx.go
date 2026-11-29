@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
+	"time"
 )
 
 // Error is returned when git exits non-zero. Stderr carries git's own message,
@@ -18,14 +20,27 @@ type Error struct {
 	Dir    string
 	Stderr string
 	Err    error
+	// Stopped is why git was stopped before it finished: its context's
+	// error, context.Canceled or context.DeadlineExceeded. It says more than
+	// whatever git printed before it stopped.
+	Stopped error
 }
 
 func (e *Error) Error() string {
+	return fmt.Sprintf("git %s: %s", strings.Join(e.Args, " "), e.message())
+}
+
+func (e *Error) message() string {
 	msg := strings.TrimSpace(e.Stderr)
-	if msg == "" {
-		msg = e.Err.Error()
+	switch {
+	case errors.Is(e.Stopped, context.DeadlineExceeded):
+		return "timed out"
+	case e.Stopped != nil:
+		return "cancelled"
+	case msg == "":
+		return e.Err.Error()
 	}
-	return fmt.Sprintf("git %s: %s", strings.Join(e.Args, " "), firstLines(msg, 3))
+	return firstLines(msg, 3)
 }
 
 func (e *Error) Unwrap() error { return e.Err }
@@ -35,10 +50,7 @@ func (e *Error) Unwrap() error { return e.Err }
 func Message(err error) string {
 	var ge *Error
 	if errors.As(err, &ge) {
-		if msg := strings.TrimSpace(ge.Stderr); msg != "" {
-			return firstLines(msg, 3)
-		}
-		return ge.Err.Error()
+		return ge.message()
 	}
 	return err.Error()
 }
@@ -56,9 +68,13 @@ func firstLines(s string, n int) string {
 // Claude sessions) work in them; an opportunistic index.lock taken by a
 // background `git status` can make those processes fail.
 func baseEnv() []string {
+	return append(lockingEnv(), "GIT_OPTIONAL_LOCKS=0")
+}
+
+// lockingEnv is baseEnv without the ban on optional locks.
+func lockingEnv() []string {
 	return append(os.Environ(),
 		"GIT_TERMINAL_PROMPT=0",
-		"GIT_OPTIONAL_LOCKS=0",
 		"LC_ALL=C",
 	)
 }
@@ -74,22 +90,49 @@ func RunRaw(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	return RunInput(ctx, dir, nil, args...)
 }
 
-// RunInput executes git with the given stdin.
+// RunInput executes git with the given stdin. When ctx ends, git is sent
+// SIGTERM rather than killed, so it removes its lock files on the way out,
+// and it is killed only if it is still running after cancelGrace. SIGTERM
+// rather than SIGINT, because a git that inherited SIGINT as ignored removes
+// its locks on SIGINT and then goes on running.
 func RunInput(ctx context.Context, dir string, stdin []byte, args ...string) ([]byte, error) {
+	return run(ctx, dir, baseEnv(), stdin, args)
+}
+
+// RunWritingIndex executes git in dir as RunRaw does, except that git may
+// take optional locks, so a command such as git status writes back to the
+// index what it refreshed there. dv runs it only in a worktree whose index
+// its own operation has just written, so it contends for the index lock no
+// more than that operation did.
+func RunWritingIndex(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	return run(ctx, dir, lockingEnv(), nil, args)
+}
+
+// run executes git in dir with env, as RunInput describes.
+func run(ctx context.Context, dir string, env []string, stdin []byte, args []string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
-	cmd.Env = baseEnv()
+	cmd.Env = env
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = cancelGrace
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return stdout.Bytes(), &Error{Args: args, Dir: dir, Stderr: stderr.String(), Err: err}
+	// ErrWaitDelay means git succeeded and only a child it left behind, such
+	// as a hook's background job, held its output open.
+	if err := cmd.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
+		return stdout.Bytes(), &Error{Args: args, Dir: dir, Stderr: stderr.String(), Err: err, Stopped: ctx.Err()}
 	}
 	return stdout.Bytes(), nil
 }
+
+// cancelGrace is how long git has to exit once signaled, and how long dv
+// waits for the output of a child that outlives git, such as ssh still
+// connecting when a fetch is cancelled or a hook's background job.
+const cancelGrace = 2 * time.Second
 
 // ExitCode returns git's exit status from an error returned by Run, or -1.
 func ExitCode(err error) int {

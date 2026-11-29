@@ -1,12 +1,14 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"strings"
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/talmage89/dv/internal/pool"
 	"github.com/talmage89/dv/keymap"
 )
 
@@ -44,11 +46,6 @@ func (s *newBranchScreen) update(a *App, msg tea.Msg) tea.Cmd {
 		text, _, _ := strings.Cut(strings.TrimSpace(msg.Content), "\n")
 		msg.Content = strings.TrimSpace(text)
 		return s.forward(msg)
-	case opDoneMsg:
-		if msg.res.err != nil {
-			s.err = msg.res.err.Error()
-		}
-		return nil
 	case tea.KeyPressMsg:
 		switch k := msg.String(); {
 		case keys.Is(k, keymap.TextCancel):
@@ -91,21 +88,37 @@ func (s *newBranchScreen) submit(a *App) tea.Cmd {
 	repo := a.repo
 	if a.snap.Branches[name] != nil {
 		// Already exists: open it rather than fail.
-		return a.runOp("checking out "+name, func(ctx context.Context) opResult {
-			res, err := repo.Checkout(ctx, name)
+		nearness := a.nearnessTo(a.snap.Branches[name].Commit)
+		checkout := step{row: name, verb: "checking out", work: checkoutWork(repo, name, "Opened "+name, nearness), after: s.showFailure}
+		return a.runOp(action{label: "checking out " + name, steps: []step{checkout}})
+	}
+	nearness := a.nearnessToRef(cmp.Or(base, repo.Base))
+	create := step{
+		row:  name,
+		verb: "creating",
+		work: func(ctx context.Context) opResult {
+			path, err := repo.NewBranch(ctx, name, base, nearness)
 			if err != nil {
 				return opResult{err: friendly(err)}
 			}
-			return opResult{cd: res.Path, touched: []string{res.Path}, toast: "Opened " + name}
-		})
+			return opResult{
+				cd:      path,
+				touched: []string{path},
+				toast:   "Created " + name,
+				warning: record(repo, pool.NewBranchEntry(name, path)),
+			}
+		},
+		after: s.showFailure,
 	}
-	return a.runOp("creating "+name, func(ctx context.Context) opResult {
-		path, err := repo.NewBranch(ctx, name, base)
-		if err != nil {
-			return opResult{err: friendly(err)}
-		}
-		return opResult{cd: path, touched: []string{path}, toast: "Created " + name}
-	})
+	return a.runOp(action{label: "creating " + name, steps: []step{create}})
+}
+
+// showFailure keeps the screen's own action's failure in view.
+func (s *newBranchScreen) showFailure(_ *App, res opResult) tea.Cmd {
+	if res.err != nil {
+		s.err = res.err.Error()
+	}
+	return nil
 }
 
 // problem validates the name as typed.
@@ -134,16 +147,16 @@ func (s *newBranchScreen) view(a *App, w, h int) string {
 		body = append(body, note(s.err, inner, stErr)...)
 	case name != "" && a.snap.Branches[name] != nil:
 		if b := a.snap.Branches[name]; b.Worktree != "" {
-			body = append(body, note("Already exists and is checked out; enter opens it.", inner, stWarn)...)
+			body = append(body, note("Already exists and is checked out; "+keys.Key(keymap.TextSubmit)+" opens it.", inner, stWarn)...)
 		} else {
-			body = append(body, note("Already exists; enter checks it out.", inner, stWarn)...)
+			body = append(body, note("Already exists; "+keys.Key(keymap.TextSubmit)+" checks it out.", inner, stWarn)...)
 		}
 	case name != "" && !validRefName(name):
 		body = append(body, note("Not a valid branch name.", inner, stErr)...)
 	default:
 		free, known := a.freeCount()
 		if known && free == 0 {
-			body = append(body, note("No free worktree. Go back and press "+keys.Key(keymap.HomeScale)+" to add one first.", inner, stWarn)...)
+			body = append(body, note("No free worktree. Go back and press "+keys.Key(keymap.HomeConfig)+" to add one in config first.", inner, stWarn)...)
 		} else {
 			body = append(body, note("Fetches "+strings.TrimSpace(s.base.Value())+", creates the branch in a free worktree, and opens it.", inner, stMuted)...)
 		}
@@ -158,12 +171,8 @@ func (s *newBranchScreen) hints(a *App) []hint {
 	return []hint{{keys.Key(keymap.TextSubmit), "create & open"}, {keys.Key(keymap.NewBranchSwitch), "switch field"}, {keys.Key(keymap.TextCancel), "back"}}
 }
 
-func (s *newBranchScreen) help() []helpSection {
-	return []helpSection{{"New branch", []hint{
-		{keys.Keys(keymap.TextSubmit), "create the branch and open it (opens it if it already exists)"},
-		{keys.Keys(keymap.NewBranchSwitch), "switch between name and base"},
-		{keys.Keys(keymap.TextCancel), "back"},
-	}}}
-}
+// help is empty: ? types into the fields, so no key opens a help sheet, and
+// the hint row carries every key.
+func (s *newBranchScreen) help() []helpSection { return nil }
 
 func (s *newBranchScreen) title() string { return "new branch" }

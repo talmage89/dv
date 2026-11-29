@@ -4,16 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/talmage89/dv/internal/gitx"
 )
 
 var (
 	// ErrNoFreeSlot means every pool slot holds a branch, has uncommitted
-	// changes, or has a live Claude session.
-	ErrNoFreeSlot = errors.New("no free worktree: every one holds a branch, has changes, or has a Claude session running")
+	// changes, or has an agent session running in it.
+	ErrNoFreeSlot = errors.New("no free worktree: every one holds a branch, has changes, or has a session running")
 	// ErrBranchNotFound means the branch exists neither locally nor on origin.
 	ErrBranchNotFound = errors.New("branch not found locally or on origin")
 	// ErrBranchExists means a new branch's name is taken.
@@ -24,60 +24,89 @@ var (
 	ErrInMain = errors.New("branch is checked out in the main worktree")
 )
 
-// FreeSlot returns the lowest-numbered slot that is detached, clean, present
-// on disk, and has no running Claude session. Cleanliness is checked fresh:
-// the caller is about to check something out into it.
-func (r *Repo) FreeSlot(ctx context.Context, snap *Snapshot) (Slot, error) {
-	var candidates []string
-	for _, s := range snap.Slots {
-		if s.Detached() && !s.Missing {
-			candidates = append(candidates, s.Path)
-		}
+// poolChange serializes the pool operations that read the pool and then
+// change it, so operations running at once cannot both choose the same free
+// worktree, or collide on the stash list, branch config and refs that every
+// worktree shares. dv works on one repository at a time, so one lock serves.
+// Network fetches and questions to agent runtimes come before an operation
+// takes its turn, so neither holds up another operation's git work.
+var poolChange sync.Mutex
+
+// slotSessions asks the agent runtimes which pool slots have sessions
+// running in them, for an operation about to choose a free slot. It is asked
+// before the operation takes its turn: a runtime can take seconds to answer,
+// and nothing dv does starts or ends a session.
+func slotSessions(ctx context.Context, snap *Snapshot) map[string][]Session {
+	paths := make([]string, 0, len(snap.Slots))
+	for _, slot := range snap.Slots {
+		paths = append(paths, slot.Path)
 	}
-	sessions := Sessions(ctx, candidates)
-	for _, s := range snap.Slots {
-		if !s.Detached() || s.Missing || len(sessions[s.Path]) > 0 {
-			continue
-		}
-		if st := StatusOf(ctx, s.Path); st.Err == "" && !st.Dirty {
-			return s, nil
-		}
+	return Sessions(ctx, paths)
+}
+
+// freeSlot returns the slot nearest by nearness that is detached, clean,
+// present on disk, and has no agent session running, as NextFreeSlot
+// predicts it. Cleanliness is checked fresh: the caller is about to check
+// something out into it.
+func freeSlot(ctx context.Context, snap *Snapshot, sessions map[string][]Session, nearness Nearness) (Slot, error) {
+	slot, ok := snap.nearestFreeSlot(nearness, sessions, func(path string) Status { return StatusOf(ctx, path) })
+	if !ok {
+		return Slot{}, ErrNoFreeSlot
 	}
-	return Slot{}, ErrNoFreeSlot
+	return slot, nil
 }
 
 // CheckoutResult describes where a branch ended up.
 type CheckoutResult struct {
 	Path    string
-	Moved   bool // false when the branch was already checked out
-	Tracked bool // true when a local branch was created from origin
+	Moved   bool   // false when the branch was already checked out
+	Tracked bool   // true when a local branch was created from origin
+	Commit  string // the branch's commit once moved; empty when not moved
 }
 
-// Checkout returns the worktree holding branch, checking it out into a free
-// slot first if needed. A branch that only exists on origin is fetched and
-// created as a tracking branch. Checking out a parked branch unparks it.
-func (r *Repo) Checkout(ctx context.Context, branch string) (CheckoutResult, error) {
+// Checkout returns the worktree holding branch, checking it out into the
+// free slot nearest it first if needed. It asks measure how near each free
+// slot is only then, never for a branch already checked out; a nil measure
+// prefers none. A branch that only exists on origin is fetched and created
+// as a tracking branch. Checking out a parked branch unparks it.
+func (r *Repo) Checkout(ctx context.Context, branch string, measure func() Nearness) (CheckoutResult, error) {
 	branch = strings.TrimSpace(branch)
 	if branch == "" {
 		return CheckoutResult{}, errors.New("empty branch name")
 	}
+	localRef, remoteRef := "refs/heads/"+branch, "refs/remotes/origin/"+branch
+	if !r.refExists(ctx, localRef) && !r.refExists(ctx, remoteRef) {
+		// A teammate's freshly pushed branch: fetch just that ref.
+		_, _ = gitx.Run(ctx, r.Main, "fetch", "origin", branch)
+	}
+
+	before, err := r.Snapshot(ctx)
+	if err != nil {
+		return CheckoutResult{}, err
+	}
+	if slot, held := before.SlotFor(branch); held {
+		return CheckoutResult{Path: slot.Path}, nil
+	}
+	sessions := slotSessions(ctx, before)
+	var nearness Nearness
+	if measure != nil {
+		nearness = measure()
+	}
+
+	poolChange.Lock()
+	defer poolChange.Unlock()
 	snap, err := r.Snapshot(ctx)
 	if err != nil {
 		return CheckoutResult{}, err
 	}
-	if s, ok := snap.SlotFor(branch); ok {
-		return CheckoutResult{Path: s.Path}, nil
+	if slot, held := snap.SlotFor(branch); held {
+		return CheckoutResult{Path: slot.Path}, nil // checked out while dv waited its turn
 	}
 	local := snap.Branches[branch] != nil
-	remoteRef := "refs/remotes/origin/" + branch
 	if !local && !r.refExists(ctx, remoteRef) {
-		// A teammate's freshly pushed branch: fetch just that ref.
-		_, _ = gitx.Run(ctx, r.Main, "fetch", "origin", branch)
-		if !r.refExists(ctx, remoteRef) {
-			return CheckoutResult{}, fmt.Errorf("%s: %w", branch, ErrBranchNotFound)
-		}
+		return CheckoutResult{}, fmt.Errorf("%s: %w", branch, ErrBranchNotFound)
 	}
-	slot, err := r.FreeSlot(ctx, snap)
+	slot, err := freeSlot(ctx, snap, sessions, nearness)
 	if err != nil {
 		return CheckoutResult{}, err
 	}
@@ -91,15 +120,18 @@ func (r *Repo) Checkout(ctx context.Context, branch string) (CheckoutResult, err
 	if err != nil {
 		return CheckoutResult{}, fmt.Errorf("check out %s: %s", branch, gitx.Message(err))
 	}
+	recordUntrackedCache(ctx, slot.Path)
 	if b := snap.Branches[branch]; b != nil && b.Parked {
-		_ = r.Unpark(ctx, branch)
+		_ = r.unpark(ctx, branch)
 	}
+	res.Commit, _ = gitx.Run(ctx, slot.Path, "rev-parse", "HEAD")
 	return res, nil
 }
 
-// NewBranch fetches the base ref and creates branch from it in a free slot.
-// The branch does not track the base; its upstream is set on first push.
-func (r *Repo) NewBranch(ctx context.Context, branch, base string) (string, error) {
+// NewBranch fetches the base ref and creates branch from it in the free slot
+// nearest the base by nearness. The branch does not track the base; its
+// upstream is set on first push.
+func (r *Repo) NewBranch(ctx context.Context, branch, base string, nearness Nearness) (string, error) {
 	branch = strings.TrimSpace(branch)
 	if base == "" {
 		base = r.Base
@@ -107,6 +139,17 @@ func (r *Repo) NewBranch(ctx context.Context, branch, base string) (string, erro
 	if !gitx.ValidBranchName(ctx, branch) {
 		return "", fmt.Errorf("%q is not a valid branch name", branch)
 	}
+	if err := r.fetchRef(ctx, base); err != nil {
+		return "", err
+	}
+	before, err := r.Snapshot(ctx)
+	if err != nil {
+		return "", err
+	}
+	sessions := slotSessions(ctx, before)
+
+	poolChange.Lock()
+	defer poolChange.Unlock()
 	snap, err := r.Snapshot(ctx)
 	if err != nil {
 		return "", err
@@ -114,50 +157,57 @@ func (r *Repo) NewBranch(ctx context.Context, branch, base string) (string, erro
 	if snap.Branches[branch] != nil {
 		return "", fmt.Errorf("%s: %w", branch, ErrBranchExists)
 	}
-	if err := r.fetchBase(ctx, base); err != nil {
-		return "", err
-	}
-	slot, err := r.FreeSlot(ctx, snap)
+	slot, err := freeSlot(ctx, snap, sessions, nearness)
 	if err != nil {
 		return "", err
 	}
 	if _, err := gitx.Run(ctx, slot.Path, "checkout", "--no-track", "-b", branch, base); err != nil {
 		return "", fmt.Errorf("create %s: %s", branch, gitx.Message(err))
 	}
+	recordUntrackedCache(ctx, slot.Path)
 	return slot.Path, nil
 }
 
-// Fresh fetches the base ref and detaches a free slot at it, for work that
-// has no branch yet. The slot stays free until it has changes or a Claude
-// session.
-func (r *Repo) Fresh(ctx context.Context) (string, error) {
+// Fresh detaches the free slot nearest ref by nearness at ref, for work that
+// has no branch yet, fetching ref first when it names a remote's branch. The
+// slot stays free until it has changes or an agent session.
+func (r *Repo) Fresh(ctx context.Context, ref string, nearness Nearness) (string, error) {
+	if err := r.fetchRef(ctx, ref); err != nil {
+		return "", err
+	}
+	before, err := r.Snapshot(ctx)
+	if err != nil {
+		return "", err
+	}
+	sessions := slotSessions(ctx, before)
+
+	poolChange.Lock()
+	defer poolChange.Unlock()
 	snap, err := r.Snapshot(ctx)
 	if err != nil {
 		return "", err
 	}
-	if err := r.fetchBase(ctx, r.Base); err != nil {
-		return "", err
-	}
-	slot, err := r.FreeSlot(ctx, snap)
+	slot, err := freeSlot(ctx, snap, sessions, nearness)
 	if err != nil {
 		return "", err
 	}
-	if _, err := gitx.Run(ctx, slot.Path, "checkout", "--detach", r.Base); err != nil {
-		return "", fmt.Errorf("detach at %s: %s", r.Base, gitx.Message(err))
+	if _, err := gitx.Run(ctx, slot.Path, "checkout", "--detach", ref); err != nil {
+		return "", fmt.Errorf("detach at %s: %s", ref, gitx.Message(err))
 	}
+	recordUntrackedCache(ctx, slot.Path)
 	return slot.Path, nil
 }
 
-// fetchBase updates base from its remote when it names one, and confirms it
-// resolves.
-func (r *Repo) fetchBase(ctx context.Context, base string) error {
-	if remote, rb, ok := strings.Cut(base, "/"); ok && r.isRemote(ctx, remote) {
-		if _, err := gitx.Run(ctx, r.Main, "fetch", remote, rb); err != nil {
-			return fmt.Errorf("fetch %s: %s", base, gitx.Message(err))
+// fetchRef updates ref from its remote when it names a remote's branch, and
+// confirms it resolves.
+func (r *Repo) fetchRef(ctx context.Context, ref string) error {
+	if remote, branch, ok := strings.Cut(ref, "/"); ok && r.isRemote(ctx, remote) {
+		if _, err := gitx.Run(ctx, r.Main, "fetch", remote, branch); err != nil {
+			return fmt.Errorf("fetch %s: %s", ref, gitx.Message(err))
 		}
 	}
-	if !r.refExists(ctx, base) {
-		return fmt.Errorf("base %s does not exist", base)
+	if !r.refExists(ctx, ref) {
+		return fmt.Errorf("%s does not exist", ref)
 	}
 	return nil
 }
@@ -165,115 +215,4 @@ func (r *Repo) fetchBase(ctx context.Context, base string) error {
 func (r *Repo) isRemote(ctx context.Context, name string) bool {
 	_, err := gitx.Run(ctx, r.Main, "config", "--get", "remote."+name+".url")
 	return err == nil
-}
-
-// release detaches the worktree holding branch so the slot becomes free. The
-// worktree must be clean. It is detached at the base ref so the next branch
-// checked out there starts from a recent tree.
-func (r *Repo) release(ctx context.Context, snap *Snapshot, branch string) error {
-	s, ok := snap.SlotFor(branch)
-	if !ok {
-		return nil
-	}
-	if s.Main {
-		return fmt.Errorf("%s: %w", branch, ErrInMain)
-	}
-	st := StatusOf(ctx, s.Path)
-	if st.Err != "" {
-		return fmt.Errorf("status of %s: %s", branch, st.Err)
-	}
-	if st.Dirty {
-		return fmt.Errorf("%s: %w (%d files)", branch, ErrDirty, st.Files)
-	}
-	target := "HEAD"
-	if r.refExists(ctx, r.Base) {
-		target = r.Base
-	}
-	if _, err := gitx.Run(ctx, s.Path, "checkout", "--detach", target); err != nil {
-		return fmt.Errorf("detach %s: %s", branch, gitx.Message(err))
-	}
-	return nil
-}
-
-// Release frees the slot holding branch without deleting or parking it.
-func (r *Repo) Release(ctx context.Context, branch string) error {
-	snap, err := r.Snapshot(ctx)
-	if err != nil {
-		return err
-	}
-	return r.release(ctx, snap, branch)
-}
-
-// Park marks branch as parked and frees its slot. Parked branches stay listed
-// so they are easy to come back to, but hold no worktree. A branch with
-// uncommitted changes cannot be parked.
-func (r *Repo) Park(ctx context.Context, branch string) error {
-	snap, err := r.Snapshot(ctx)
-	if err != nil {
-		return err
-	}
-	if snap.Branches[branch] == nil {
-		return fmt.Errorf("%s: no such local branch", branch)
-	}
-	if err := r.release(ctx, snap, branch); err != nil {
-		return err
-	}
-	_, err = gitx.Run(ctx, r.Main, "config", "--local", "branch."+branch+"."+parkedKey, "true")
-	return err
-}
-
-// Unpark removes the parked mark. The branch stays wherever it is.
-func (r *Repo) Unpark(ctx context.Context, branch string) error {
-	_, err := gitx.Run(ctx, r.Main, "config", "--local", "--unset", "branch."+branch+"."+parkedKey)
-	if err != nil && gitx.ExitCode(err) == 5 {
-		return nil // was not parked
-	}
-	return err
-}
-
-// Safety summarizes what deleting a branch would lose.
-type Safety struct {
-	Unpushed    int  // commits not on any origin branch
-	OnRemote    bool // origin has a branch of the same name
-	MergedIntoB bool // tip is reachable from the base ref
-}
-
-// BranchSafety inspects branch before deletion.
-func (r *Repo) BranchSafety(ctx context.Context, branch string) Safety {
-	var s Safety
-	if out, err := gitx.Run(ctx, r.Main, "rev-list", "--count", "refs/heads/"+branch, "--not", "--remotes=origin"); err == nil {
-		s.Unpushed, _ = strconv.Atoi(out)
-	}
-	s.OnRemote = r.refExists(ctx, "refs/remotes/origin/"+branch)
-	if r.refExists(ctx, r.Base) {
-		_, err := gitx.Run(ctx, r.Main, "merge-base", "--is-ancestor", "refs/heads/"+branch, r.Base)
-		s.MergedIntoB = err == nil
-	}
-	return s
-}
-
-// Delete frees the slot holding branch (if any) and deletes the local branch.
-// The worktree must be clean; commits not on origin are lost.
-func (r *Repo) Delete(ctx context.Context, branch string) error {
-	snap, err := r.Snapshot(ctx)
-	if err != nil {
-		return err
-	}
-	if err := r.release(ctx, snap, branch); err != nil {
-		return err
-	}
-	if _, err := gitx.Run(ctx, r.Main, "branch", "-D", branch); err != nil {
-		return fmt.Errorf("delete %s: %s", branch, gitx.Message(err))
-	}
-	return nil
-}
-
-// discard throws away every uncommitted change in a worktree, tracked and
-// untracked (ignored files are kept).
-func discard(ctx context.Context, path string) error {
-	if _, err := gitx.Run(ctx, path, "reset", "--hard", "HEAD"); err != nil {
-		return err
-	}
-	_, err := gitx.Run(ctx, path, "clean", "-fd")
-	return err
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -18,14 +19,14 @@ const MaxSlots = 64
 type ScalePlan struct {
 	Current   int
 	Target    int
-	Add       []string // slot paths to create
-	Remove    []Slot   // free slots to delete, highest-numbered first
-	Removable int      // how many slots could be removed at most
-	Shortfall int      // requested removals that cannot happen (slots in use)
+	Add       []Slot // slots to create, detached at the base ref
+	Remove    []Slot // free slots to delete, highest-numbered first
+	Removable int    // how many slots could be removed at most
+	Shortfall int    // requested removals that cannot happen (slots in use)
 }
 
 // PlanScale computes the plan for resizing the pool to target slots. Only
-// free slots (detached, clean, no Claude session) are ever removed; statuses
+// free slots (detached, clean, no agent session) are ever removed; statuses
 // and sessions come from the caller's latest reads.
 func (r *Repo) PlanScale(snap *Snapshot, target int, statuses map[string]Status, sessions map[string][]Session) ScalePlan {
 	target = min(max(target, 0), MaxSlots)
@@ -55,10 +56,11 @@ func (r *Repo) PlanScale(snap *Snapshot, target int, statuses map[string]Status,
 			if used[n] {
 				continue
 			}
-			if _, err := os.Stat(r.SlotPath(n)); err == nil {
+			path := r.SlotPath(n)
+			if _, err := os.Stat(path); err == nil {
 				continue // a stray directory already has this name
 			}
-			p.Add = append(p.Add, r.SlotPath(n))
+			p.Add = append(p.Add, Slot{Path: path, Name: baseName(path), Num: n})
 		}
 	case target < p.Current:
 		want := p.Current - target
@@ -81,31 +83,64 @@ func (r *Repo) PrepareAdd(ctx context.Context) error {
 
 // AddSlot creates a detached worktree at path, at the base ref.
 func (r *Repo) AddSlot(ctx context.Context, path string) error {
-	target := r.Base
-	if !r.refExists(ctx, target) {
-		target = "HEAD"
-	}
+	poolChange.Lock()
+	defer poolChange.Unlock()
 	if err := os.MkdirAll(r.Root, 0o755); err != nil {
 		return err
 	}
-	if _, err := gitx.Run(ctx, r.Main, "worktree", "add", "--detach", path, target); err != nil {
+	if _, err := gitx.Run(ctx, r.Main, "worktree", "add", "--detach", path, detachTarget(ctx, r.Main, r.Base)); err != nil {
 		return fmt.Errorf("create %s: %s", baseName(path), gitx.Message(err))
 	}
+	recordUntrackedCache(ctx, path)
 	return nil
 }
 
-// RemoveSlot deletes a free slot. git refuses if the worktree gained changes
-// since it was judged free, so nothing unsaved is ever lost.
-func (r *Repo) RemoveSlot(ctx context.Context, s Slot) error {
-	if s.Missing {
+// detachTarget is what a new slot of the repository at main is detached at:
+// the base ref, or the main worktree's HEAD while the base ref does not
+// resolve.
+func detachTarget(ctx context.Context, main, base string) string {
+	if !refExistsIn(ctx, main, base) {
+		return "HEAD"
+	}
+	return base
+}
+
+// RemoveSlot deletes the slot a plan chose, if it is still free when its turn
+// comes. A plan is made from earlier reads, and a checkout can land in the
+// slot after it, so the slot is judged again from fresh ones: it must still
+// be detached with no agent session running, and git refuses to remove a
+// worktree that is locked or has gained changes, so nothing unsaved is ever
+// lost. A slot whose directory is gone is only pruned from git's records, and
+// one no longer in the pool needs nothing. It reports whether it removed the
+// slot, its records included, which it did not for a slot already gone.
+func (r *Repo) RemoveSlot(ctx context.Context, planned Slot) (bool, error) {
+	before, err := r.Snapshot(ctx)
+	if err != nil {
+		return false, err
+	}
+	sessions := slotSessions(ctx, before)
+
+	poolChange.Lock()
+	defer poolChange.Unlock()
+	snap, err := r.Snapshot(ctx)
+	if err != nil {
+		return false, err
+	}
+	slot, present := snap.SlotAt(planned.Path)
+	switch {
+	case !present:
+		return false, nil
+	case slot.Missing:
 		_, err := gitx.Run(ctx, r.Main, "worktree", "prune")
-		return err
+		return err == nil, err
+	case !slot.Detached():
+		return false, fmt.Errorf("%s holds %s now, so it stays", slot.Name, slot.Branch)
+	case len(sessions[slot.Path]) > 0:
+		return false, fmt.Errorf("%s has a session running in it now, so it stays", slot.Name)
 	}
-	if !s.Detached() {
-		return fmt.Errorf("%s holds %s", s.Name, s.Branch)
+	// Git refuses to remove a worktree its own status finds changes in.
+	if _, err := gitx.Run(ctx, r.Main, slices.Concat(untrackedCacheOff, []string{"worktree", "remove", slot.Path})...); err != nil {
+		return false, fmt.Errorf("remove %s: %s", slot.Name, gitx.Message(err))
 	}
-	if _, err := gitx.Run(ctx, r.Main, "worktree", "remove", s.Path); err != nil {
-		return fmt.Errorf("remove %s: %s", s.Name, gitx.Message(err))
-	}
-	return nil
+	return true, nil
 }

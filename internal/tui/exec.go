@@ -5,7 +5,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -55,32 +54,32 @@ func (j *job) elapsed() time.Duration {
 
 func (j *job) done() bool { return j.state >= jobOK }
 
-type runScope int
+type execScope int
 
 const (
-	scopeAll runScope = iota
+	scopeAll execScope = iota
 	scopeBranches
 )
 
-// runScreen runs one shell command in many worktrees at once and shows each
+// execScreen runs one shell command in many worktrees at once and shows each
 // worktree's output separately.
-type runScreen struct {
+type execScreen struct {
 	composing bool
 	input     textinput.Model
-	scope     runScope
+	scope     execScope
 	history   []string
 	histIdx   int // len(history) when not browsing
 
 	command string
 	jobs    []*job
-	events  chan runEvent
+	events  chan jobEvent
 	cursor  int
 	scroll  int // lines up from the bottom; 0 follows new output
 	failed  bool
 	zoom    bool
 }
 
-func newRun() *runScreen {
+func newExec(a *App) *execScreen {
 	in := textinput.New()
 	in.Prompt = ""
 	in.Placeholder = "command to run in each worktree, e.g. git status -sb"
@@ -89,11 +88,11 @@ func newRun() *runScreen {
 	st.Focused.Text = stBold
 	in.SetStyles(st)
 	in.Focus()
-	h := loadHistory()
-	return &runScreen{composing: true, input: in, history: h, histIdx: len(h)}
+	history := loadHistory(a.repo.Context.ExecHistoryPath())
+	return &execScreen{composing: true, input: in, history: history, histIdx: len(history)}
 }
 
-func (s *runScreen) targets(a *App) []pool.Slot {
+func (s *execScreen) targets(a *App) []pool.Slot {
 	var out []pool.Slot
 	out = append(out, a.snap.Main)
 	for _, sl := range a.snap.Slots {
@@ -112,9 +111,9 @@ func (s *runScreen) targets(a *App) []pool.Slot {
 	return out
 }
 
-func (s *runScreen) animating() bool { return s.running() }
+func (s *execScreen) animating() bool { return s.running() }
 
-func (s *runScreen) running() bool {
+func (s *execScreen) running() bool {
 	for _, j := range s.jobs {
 		if j.state == jobRunning || j.state == jobQueued {
 			return true
@@ -125,7 +124,7 @@ func (s *runScreen) running() bool {
 
 // --- events ----------------------------------------------------------------------
 
-type runEvent struct {
+type jobEvent struct {
 	job  int
 	data []byte
 	exit *exitInfo
@@ -136,21 +135,22 @@ type exitInfo struct {
 	err  string
 }
 
-type runEventMsg struct{ ev runEvent }
+type jobEventMsg struct{ ev jobEvent }
 
-func (s *runScreen) wait() tea.Cmd {
+func (s *execScreen) wait() tea.Cmd {
 	ch := s.events
-	return func() tea.Msg { return runEventMsg{ev: <-ch} }
+	return func() tea.Msg { return jobEventMsg{ev: <-ch} }
 }
 
-func (s *runScreen) start(a *App, command string, only []int) tea.Cmd {
+func (s *execScreen) start(a *App, command string, only []int) tea.Cmd {
 	command = strings.TrimSpace(command)
 	if command == "" {
 		return nil
 	}
 	s.command = command
-	saveHistory(s.history, command)
-	s.history = loadHistory()
+	historyPath := a.repo.Context.ExecHistoryPath()
+	saveHistory(historyPath, s.history, command)
+	s.history = loadHistory(historyPath)
 	s.histIdx = len(s.history)
 	if only == nil {
 		s.jobs = nil
@@ -168,15 +168,15 @@ func (s *runScreen) start(a *App, command string, only []int) tea.Cmd {
 	s.scroll = 0
 	s.failed = false
 	if s.events == nil {
-		s.events = make(chan runEvent, 256)
+		s.events = make(chan jobEvent, 256)
 	}
 	s.schedule(a)
 	return s.wait()
 }
 
 // schedule starts queued jobs up to the configured parallelism.
-func (s *runScreen) schedule(a *App) {
-	limit := a.cfg.Int(config.KeyParallelism)
+func (s *execScreen) schedule(a *App) {
+	limit := a.cfg.Int(config.KeyRunJobs)
 	running := 0
 	for _, j := range s.jobs {
 		if j.state == jobRunning {
@@ -194,7 +194,7 @@ func (s *runScreen) schedule(a *App) {
 	}
 }
 
-func (s *runScreen) launch(a *App, i int) {
+func (s *execScreen) launch(a *App, i int) {
 	j := s.jobs[i]
 	j.state = jobRunning
 	j.start = time.Now()
@@ -204,12 +204,7 @@ func (s *runScreen) launch(a *App, i int) {
 	}
 	cmd := exec.Command(shell, "-c", s.command)
 	cmd.Dir = j.slot.Path
-	cmd.Env = append(os.Environ(),
-		"DV_WORKTREE="+j.slot.Path,
-		"DV_BRANCH="+j.slot.Branch,
-		"DV_MAIN="+a.repo.Main,
-		"DV_ROOT="+a.repo.Root,
-	)
+	cmd.Env = a.repo.CommandEnv(j.slot.Path, j.slot.Branch)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	// A backgrounded grandchild can hold the output pipe open forever; stop
 	// waiting for it shortly after the command itself exits.
@@ -232,7 +227,7 @@ func (s *runScreen) launch(a *App, i int) {
 		for {
 			n, err := pr.Read(buf)
 			if n > 0 {
-				events <- runEvent{job: i, data: append([]byte(nil), buf[:n]...)}
+				events <- jobEvent{job: i, data: append([]byte(nil), buf[:n]...)}
 			}
 			if err != nil {
 				return
@@ -247,12 +242,12 @@ func (s *runScreen) launch(a *App, i int) {
 		if err != nil && info.code < 0 {
 			info.err = err.Error()
 		}
-		events <- runEvent{job: i, exit: info}
+		events <- jobEvent{job: i, exit: info}
 	}()
 }
 
 // stop interrupts every running job's process group, escalating to SIGKILL.
-func (s *runScreen) stop() {
+func (s *execScreen) stop() {
 	for _, j := range s.jobs {
 		switch j.state {
 		case jobQueued:
@@ -268,7 +263,7 @@ func (s *runScreen) stop() {
 	}
 }
 
-func (s *runScreen) interrupt(a *App) tea.Cmd {
+func (s *execScreen) interrupt(a *App) tea.Cmd {
 	if s.running() {
 		s.stop()
 		a.notify(levelWarn, "Stopping…")
@@ -279,9 +274,9 @@ func (s *runScreen) interrupt(a *App) tea.Cmd {
 
 // --- update ----------------------------------------------------------------------
 
-func (s *runScreen) update(a *App, msg tea.Msg) tea.Cmd {
+func (s *execScreen) update(a *App, msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
-	case runEventMsg:
+	case jobEventMsg:
 		ev := msg.ev
 		if ev.job >= len(s.jobs) {
 			return s.wait()
@@ -331,7 +326,7 @@ func (s *runScreen) update(a *App, msg tea.Msg) tea.Cmd {
 	return nil
 }
 
-func (s *runScreen) finished(a *App) {
+func (s *execScreen) finished(a *App) {
 	ok, failed := 0, 0
 	for _, j := range s.jobs {
 		switch j.state {
@@ -348,7 +343,7 @@ func (s *runScreen) finished(a *App) {
 	}
 }
 
-func (s *runScreen) composeKey(a *App, msg tea.KeyPressMsg) tea.Cmd {
+func (s *execScreen) composeKey(a *App, msg tea.KeyPressMsg) tea.Cmd {
 	switch k := msg.String(); {
 	case keys.Is(k, keymap.TextCancel):
 		if len(s.jobs) > 0 {
@@ -359,17 +354,17 @@ func (s *runScreen) composeKey(a *App, msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case keys.Is(k, keymap.TextSubmit):
 		return s.start(a, s.input.Value(), nil)
-	case keys.Is(k, keymap.RunWhere):
+	case keys.Is(k, keymap.ExecWhere):
 		s.scope = 1 - s.scope
 		return nil
-	case keys.Is(k, keymap.RunHistoryPrev):
+	case keys.Is(k, keymap.ExecHistoryPrev):
 		if s.histIdx > 0 {
 			s.histIdx--
 			s.input.SetValue(s.history[s.histIdx])
 			s.input.CursorEnd()
 		}
 		return nil
-	case keys.Is(k, keymap.RunHistoryNext):
+	case keys.Is(k, keymap.ExecHistoryNext):
 		if s.histIdx < len(s.history)-1 {
 			s.histIdx++
 			s.input.SetValue(s.history[s.histIdx])
@@ -385,7 +380,7 @@ func (s *runScreen) composeKey(a *App, msg tea.KeyPressMsg) tea.Cmd {
 	return cmd
 }
 
-func (s *runScreen) visibleJobs() []int {
+func (s *execScreen) visibleJobs() []int {
 	var idx []int
 	for i, j := range s.jobs {
 		if !s.failed || j.state == jobFailed || j.state == jobStopped {
@@ -395,7 +390,7 @@ func (s *runScreen) visibleJobs() []int {
 	return idx
 }
 
-func (s *runScreen) outputKey(a *App, msg tea.KeyPressMsg) tea.Cmd {
+func (s *execScreen) outputKey(a *App, msg tea.KeyPressMsg) tea.Cmd {
 	vis := s.visibleJobs()
 	pos := 0
 	for i, idx := range vis {
@@ -417,17 +412,17 @@ func (s *runScreen) outputKey(a *App, msg tea.KeyPressMsg) tea.Cmd {
 			s.cursor = vis[pos+1]
 			s.scroll = 0
 		}
-	case keys.Is(k, keymap.RunPageUp):
+	case keys.Is(k, keymap.ExecPageUp):
 		s.scroll += page
-	case keys.Is(k, keymap.RunPageDown):
+	case keys.Is(k, keymap.ExecPageDown):
 		s.scroll = max(s.scroll-page, 0)
-	case keys.Is(k, keymap.RunTop):
+	case keys.Is(k, keymap.ExecTop):
 		s.scroll = 1 << 30
-	case keys.Is(k, keymap.RunBottom):
+	case keys.Is(k, keymap.ExecBottom):
 		s.scroll = 0
-	case keys.Is(k, keymap.RunZoom):
+	case keys.Is(k, keymap.ExecZoom):
 		s.zoom = !s.zoom
-	case keys.Is(k, keymap.RunFailedOnly):
+	case keys.Is(k, keymap.ExecFailedOnly):
 		s.failed = !s.failed
 		if vis := s.visibleJobs(); len(vis) > 0 {
 			found := false
@@ -438,7 +433,7 @@ func (s *runScreen) outputKey(a *App, msg tea.KeyPressMsg) tea.Cmd {
 				s.cursor = vis[0]
 			}
 		}
-	case keys.Is(k, keymap.RunRerunFailed):
+	case keys.Is(k, keymap.ExecRerunFailed):
 		if s.running() {
 			return nil
 		}
@@ -449,23 +444,23 @@ func (s *runScreen) outputKey(a *App, msg tea.KeyPressMsg) tea.Cmd {
 			}
 		}
 		if len(redo) == 0 {
-			a.notify(levelInfo, "Nothing failed")
+			a.notify(levelNote, "Nothing failed")
 			return nil
 		}
 		return s.start(a, s.command, redo)
-	case keys.Is(k, keymap.RunRerunAll):
+	case keys.Is(k, keymap.ExecRerunAll):
 		if s.running() {
 			return nil
 		}
 		return s.start(a, s.command, nil)
-	case keys.Is(k, keymap.RunStop):
+	case keys.Is(k, keymap.ExecStop):
 		if s.running() {
 			s.stop()
 			a.notify(levelWarn, "Stopping…")
 		}
-	case keys.Is(k, keymap.RunEdit):
+	case keys.Is(k, keymap.ExecEdit):
 		if s.running() {
-			a.notify(levelWarn, "Still running; press "+keys.Key(keymap.RunStop)+" to stop first")
+			a.notify(levelWarn, "Still running; press "+keys.Key(keymap.ExecStop)+" to stop first")
 			return nil
 		}
 		s.input.SetValue(s.command)
@@ -490,7 +485,7 @@ func (s *runScreen) outputKey(a *App, msg tea.KeyPressMsg) tea.Cmd {
 
 // leave pops the screen. Output from processes still winding down is drained
 // so their goroutines can finish.
-func (s *runScreen) leave(a *App) {
+func (s *execScreen) leave(a *App) {
 	if ch := s.events; ch != nil {
 		go func() {
 			for range ch {
@@ -502,7 +497,7 @@ func (s *runScreen) leave(a *App) {
 
 // --- view --------------------------------------------------------------------------
 
-func (s *runScreen) view(a *App, w, h int) string {
+func (s *execScreen) view(a *App, w, h int) string {
 	if s.composing {
 		return s.composeView(a, w, h)
 	}
@@ -523,7 +518,7 @@ func (s *runScreen) view(a *App, w, h int) string {
 	return joinHorizontal(joinHorizontal(left, strings.Join(sep, "\n")), right)
 }
 
-func (s *runScreen) composeView(a *App, w, h int) string {
+func (s *execScreen) composeView(a *App, w, h int) string {
 	inner := w - 4
 	s.input.SetWidth(inner - labelW - 1)
 	all, branches := s.scopeCounts(a)
@@ -537,10 +532,10 @@ func (s *runScreen) composeView(a *App, w, h int) string {
 		field("command", true, s.input.View()),
 		field("in", false, opt(s.scope == scopeAll, fmt.Sprintf("every worktree (%d)", all))+stMuted.Render("   ")+
 			opt(s.scope == scopeBranches, fmt.Sprintf("main and checked-out branches (%d)", branches))),
-		field("parallel", false, stMuted.Render(fmt.Sprintf("%d at a time", a.cfg.Int(config.KeyParallelism)))),
+		field("parallel", false, stMuted.Render(fmt.Sprintf("%d at a time", a.cfg.Int(config.KeyRunJobs)))),
 		"",
 	}
-	body = append(body, note("Runs with bash -c in each worktree, with $DV_BRANCH and $DV_WORKTREE set.", inner, stMuted)...)
+	body = append(body, note("Runs with bash -c in each worktree, with $DV_WORKTREE, $DV_BRANCH, $DV_MAIN and $DV_ROOT set.", inner, stMuted)...)
 	if len(s.history) > 0 {
 		body = append(body, "", field("recent", false, ""))
 		room := h - 2 - len(body)
@@ -556,7 +551,7 @@ func (s *runScreen) composeView(a *App, w, h int) string {
 	return panel("", body, w, h, true)
 }
 
-func (s *runScreen) scopeCounts(a *App) (all, branches int) {
+func (s *execScreen) scopeCounts(a *App) (all, branches int) {
 	saved := s.scope
 	s.scope = scopeAll
 	all = len(s.targets(a))
@@ -566,7 +561,7 @@ func (s *runScreen) scopeCounts(a *App) (all, branches int) {
 	return all, branches
 }
 
-func (s *runScreen) jobsPanel(a *App, w, h int) string {
+func (s *execScreen) jobsPanel(a *App, w, h int) string {
 	inner := w - 4
 	var body []string
 	vis := s.visibleJobs()
@@ -606,7 +601,7 @@ func (s *runScreen) jobsPanel(a *App, w, h int) string {
 	return panel(title, body, w, h, false)
 }
 
-func (s *runScreen) icon(a *App, j *job) string {
+func (s *execScreen) icon(a *App, j *job) string {
 	switch j.state {
 	case jobQueued:
 		return stMuted.Render("·")
@@ -621,7 +616,7 @@ func (s *runScreen) icon(a *App, j *job) string {
 	}
 }
 
-func (s *runScreen) outputPanel(w, h int) string {
+func (s *execScreen) outputPanel(w, h int) string {
 	inner := w - 4
 	if s.cursor >= len(s.jobs) {
 		return panel("", nil, w, h, true)
@@ -654,7 +649,7 @@ func (s *runScreen) outputPanel(w, h int) string {
 // tail wraps the end of a job's output to width and returns the viewH lines
 // ending s.scroll lines above the bottom. Only as much output as needed is
 // wrapped, so huge outputs stay cheap to render.
-func (s *runScreen) tail(j *job, w, viewH int) []string {
+func (s *execScreen) tail(j *job, w, viewH int) []string {
 	src := j.out.all()
 	if len(src) == 0 {
 		if j.state == jobQueued {
@@ -687,7 +682,7 @@ func (s *runScreen) tail(j *job, w, viewH int) []string {
 	return out
 }
 
-func (s *runScreen) status(a *App) string {
+func (s *execScreen) status(a *App) string {
 	if s.composing || len(s.jobs) == 0 {
 		return ""
 	}
@@ -711,41 +706,72 @@ func (s *runScreen) status(a *App) string {
 		parts = append(parts, fmt.Sprintf("%d running", running))
 	}
 	if s.scroll > 0 {
-		parts = append(parts, stMuted.Render("scrolled — G to follow"))
+		parts = append(parts, stMuted.Render("scrolled — "+keys.Key(keymap.ExecBottom)+" to follow"))
 	}
 	return strings.Join(parts, stMuted.Render(" · "))
 }
 
-func (s *runScreen) hints(a *App) []hint {
+// How the exec screen's hints drop on a narrow row, the highest rank first;
+// running, stopping and the way back never drop.
+const (
+	rankExecWorktree = iota + 1
+	rankExecRerun
+	rankExecZoom
+	rankExecEdit
+	rankExecScroll
+	rankExecFailedOnly
+)
+
+// While composing, history drops before where.
+const (
+	rankExecWhere = iota + 1
+	rankExecHistory
+)
+
+func (s *execScreen) hints(a *App) []hint {
 	if s.composing {
-		return []hint{{keys.Key(keymap.TextSubmit), "run"}, {keys.Key(keymap.RunWhere), "where"}, {keys.Pair(keymap.RunHistoryPrev, keymap.RunHistoryNext), "history"}, {keys.Key(keymap.TextCancel), "back"}}
+		return fitHints([]rankedHint{
+			{hint{keys.Key(keymap.TextSubmit), "run"}, rankNever},
+			{hint{keys.Key(keymap.ExecWhere), "where"}, rankExecWhere},
+			{hint{keys.Pair(keymap.ExecHistoryPrev, keymap.ExecHistoryNext), "history"}, rankExecHistory},
+			{hint{keys.Key(keymap.TextCancel), "back"}, rankNever},
+		}, a.w-4)
 	}
-	worktree := hint{keys.Pair(keymap.ListUp, keymap.ListDown), "worktree"}
-	scroll := hint{keys.Pair(keymap.RunPageUp, keymap.RunPageDown), "scroll"}
-	zoom := hint{keys.Key(keymap.RunZoom), "zoom"}
-	failedOnly := hint{keys.Key(keymap.RunFailedOnly), "failed only"}
+	worktree := rankedHint{hint{keys.Pair(keymap.ListUp, keymap.ListDown), "worktree"}, rankExecWorktree}
+	scroll := rankedHint{hint{keys.Pair(keymap.ExecPageUp, keymap.ExecPageDown), "scroll"}, rankExecScroll}
+	zoom := rankedHint{hint{keys.Key(keymap.ExecZoom), "zoom"}, rankExecZoom}
+	failedOnly := rankedHint{hint{keys.Key(keymap.ExecFailedOnly), "failed only"}, rankExecFailedOnly}
 	if s.running() {
-		return []hint{worktree, scroll, zoom, {keys.Key(keymap.RunStop), "stop"}, failedOnly, {keys.Key(keymap.ListHelp), "keys"}}
+		return fitHints([]rankedHint{worktree, scroll, zoom,
+			{hint{keys.Key(keymap.ExecStop), "stop"}, rankNever},
+			failedOnly,
+			{hint{keys.Key(keymap.ListHelp), "help"}, rankNever},
+		}, a.w-4)
 	}
-	return []hint{worktree, scroll, zoom, {keys.Key(keymap.RunRerunFailed), "rerun failed"}, {keys.Key(keymap.RunEdit), "edit"}, failedOnly, {keys.Key(keymap.ListBack), "back"}}
+	return fitHints([]rankedHint{worktree, scroll, zoom,
+		{hint{keys.Key(keymap.ExecRerunFailed), "rerun failed"}, rankExecRerun},
+		{hint{keys.Key(keymap.ExecEdit), "edit"}, rankExecEdit},
+		failedOnly,
+		{hint{keys.Key(keymap.ListBack), "back"}, rankNever},
+	}, a.w-4)
 }
 
-func (s *runScreen) help() []helpSection {
-	return []helpSection{{"Compose", []hint{
+func (s *execScreen) help() []helpSection {
+	return []helpSection{{"compose", []hint{
 		{keys.Keys(keymap.TextSubmit), "run the command"},
-		{keys.Keys(keymap.RunWhere), "every worktree, or only main and checked-out branches"},
-		{keys.Keys(keymap.RunHistoryPrev) + " " + keys.Keys(keymap.RunHistoryNext), "command history"},
+		{keys.Keys(keymap.ExecWhere), "every worktree, or only main and checked-out branches"},
+		{keys.Keys(keymap.ExecHistoryPrev) + " " + keys.Keys(keymap.ExecHistoryNext), "command history"},
 		{keys.Keys(keymap.TextCancel), "back"},
-	}}, {"Output", []hint{
+	}}, {"output", []hint{
 		{keys.Keys(keymap.ListUp) + " / " + keys.Keys(keymap.ListDown), "choose a worktree"},
-		{keys.Keys(keymap.RunPageUp) + " / " + keys.Keys(keymap.RunPageDown), "scroll output"},
-		{keys.Keys(keymap.RunTop) + " / " + keys.Keys(keymap.RunBottom), "top / bottom (bottom follows new output)"},
-		{keys.Keys(keymap.RunZoom), "zoom the output"},
-		{keys.Keys(keymap.RunFailedOnly), "show failures only"},
-		{keys.Keys(keymap.RunRerunFailed), "rerun where it failed"},
-		{keys.Keys(keymap.RunRerunAll), "rerun everywhere"},
-		{keys.Keys(keymap.RunEdit), "edit the command"},
-		{keys.Keys(keymap.RunStop) + " ctrl+c", "stop"},
+		{keys.Keys(keymap.ExecPageUp) + " / " + keys.Keys(keymap.ExecPageDown), "scroll output"},
+		{keys.Keys(keymap.ExecTop) + " / " + keys.Keys(keymap.ExecBottom), "top / bottom (bottom follows new output)"},
+		{keys.Keys(keymap.ExecZoom), "zoom the output"},
+		{keys.Keys(keymap.ExecFailedOnly), "show failures only"},
+		{keys.Keys(keymap.ExecRerunFailed), "run again where it failed"},
+		{keys.Keys(keymap.ExecRerunAll), "run again everywhere"},
+		{keys.Keys(keymap.ExecEdit), "edit the command"},
+		{keys.Keys(keymap.ExecStop) + " ctrl+c", "stop"},
 		{keys.Keys(keymap.ListBack), "back"},
 	}}}
 }
@@ -772,24 +798,9 @@ func joinHorizontal(left, right string) string {
 
 const maxHistory = 100
 
-func historyPath() string {
-	dir := os.Getenv("XDG_STATE_HOME")
-	if dir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return ""
-		}
-		dir = filepath.Join(home, ".local", "state")
-	}
-	return filepath.Join(dir, "dv", "run_history")
-}
-
-func loadHistory() []string {
-	p := historyPath()
-	if p == "" {
-		return nil
-	}
-	data, err := os.ReadFile(p)
+// loadHistory reads the commands run in a context, oldest first.
+func loadHistory(path string) []string {
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil
 	}
@@ -802,14 +813,12 @@ func loadHistory() []string {
 	return out
 }
 
-// saveHistory appends command, moving an earlier copy to the end.
-func saveHistory(hist []string, command string) {
-	p := historyPath()
-	if p == "" {
-		return
-	}
+// saveHistory appends command, moving an earlier copy to the end. It writes
+// into the context's existing directory and never creates it, so a context
+// forgotten while the screen was open stays forgotten.
+func saveHistory(path string, history []string, command string) {
 	var out []string
-	for _, h := range hist {
+	for _, h := range history {
 		if h != command {
 			out = append(out, h)
 		}
@@ -818,10 +827,7 @@ func saveHistory(hist []string, command string) {
 	if len(out) > maxHistory {
 		out = out[len(out)-maxHistory:]
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return
-	}
-	_ = os.WriteFile(p, []byte(strings.Join(out, "\n")+"\n"), 0o644)
+	_ = os.WriteFile(path, []byte(strings.Join(out, "\n")+"\n"), 0o644)
 }
 
-func (s *runScreen) title() string { return "run" }
+func (s *execScreen) title() string { return "exec" }

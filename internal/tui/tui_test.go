@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,24 +14,35 @@ import (
 	"github.com/talmage89/dv/internal/config"
 	"github.com/talmage89/dv/internal/pool"
 	"github.com/talmage89/dv/internal/testrepo"
+	"github.com/talmage89/dv/keymap"
 )
 
 func newTestApp(t testing.TB) *App {
 	t.Helper()
+	return newTestAppWith(t, Options{Version: "test", CanCD: true})
+}
+
+func newTestAppWith(t testing.TB, opts Options) *App {
+	t.Helper()
 	ctx := context.Background()
-	cfg, err := config.Load(ctx)
+	location, _, _, err := config.Resolve(ctx, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	repo, err := pool.Open(ctx, cfg)
+	in, ok := location.(config.InContext)
+	if !ok {
+		t.Fatalf("the test repository resolves to %#v, not a context", location)
+	}
+	repo, err := pool.Open(ctx, in.Context)
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := newApp(ctx, cfg, repo, Options{Version: "test", CanCD: true})
+	a, err := newApp(ctx, repo.Config, repo, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(a.cancel)
+	stopClock(a, time.Now())
 	a.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	// Fill statuses synchronously instead of streaming.
 	for _, s := range a.snap.All() {
@@ -40,9 +52,28 @@ func newTestApp(t testing.TB) *App {
 	return a
 }
 
+// stopClock stops a's clock at at: it moves only as keys are pressed.
+func stopClock(a *App, at time.Time) {
+	a.now = func() time.Time { return at }
+}
+
+// readingPause is how long a person takes between two keys pressed through
+// press, by a's clock: long enough to read what the first opened.
+const readingPause = time.Second
+
+// typingPause is how long fast typing takes between two keys.
+const typingPause = 120 * time.Millisecond
+
+// press presses keys as a person does, reading the screen between them.
 func press(a *App, keys ...string) tea.Cmd {
+	return pressPaced(a, readingPause, keys...)
+}
+
+// pressPaced presses keys pause apart by a's clock.
+func pressPaced(a *App, pause time.Duration, keys ...string) tea.Cmd {
 	var last tea.Cmd
 	for _, k := range keys {
+		stopClock(a, a.now().Add(pause))
 		var msg tea.KeyPressMsg
 		switch k {
 		case "enter":
@@ -64,9 +95,15 @@ func press(a *App, keys ...string) tea.Cmd {
 	return last
 }
 
-// find runs cmd (expanding batches) and returns the first message of type T.
-// Commands are run concurrently with a deadline so timers (cursor blink,
-// ticks) cannot stall the test.
+// findHangGuard is how long find waits for one command before it gives up
+// on it: long past what git takes on a slow machine under the race
+// detector.
+const findHangGuard = time.Minute
+
+// find runs cmd (expanding batches, and unwrapping the reports of a
+// context's background work) and returns the first message of type T. Each
+// command runs to its end, however slow the machine makes git; a generous
+// deadline only guards against one that never returns.
 func find[T tea.Msg](cmd tea.Cmd) (T, bool) {
 	var zero T
 	if cmd == nil {
@@ -76,6 +113,9 @@ func find[T tea.Msg](cmd tea.Cmd) (T, bool) {
 	go func() { out <- cmd() }()
 	select {
 	case msg := <-out:
+		if bound, ok := msg.(contextMsg); ok {
+			msg = bound.msg
+		}
 		if m, ok := msg.(T); ok {
 			return m, true
 		}
@@ -86,7 +126,7 @@ func find[T tea.Msg](cmd tea.Cmd) (T, bool) {
 				}
 			}
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(findHangGuard):
 	}
 	return zero, false
 }
@@ -164,14 +204,26 @@ func TestHomeShowsWhatClaudeSessionsAreDoing(t *testing.T) {
 			t.Errorf("home is missing %q:\n%s", want, out)
 		}
 	}
-	details := map[string]string{
-		"me/first":  "Claude: first-chat busy, first-review idle",
-		"me/second": "Claude: second-agent (background) done",
+	previews := map[string][]string{
+		"me/first":  {"claude  first-chat     busy", "claude  first-review   idle"},
+		"me/second": {"claude  second-agent   done  background"},
 	}
-	for branch, want := range details {
+	details := map[string]string{
+		"me/first":  "Claude: first-chat busy, first-review",
+		"me/second": "Claude: second-agent (background)",
+	}
+	for branch, want := range previews {
 		a.Update(tea.PasteMsg{Content: branch})
-		if out := assertFrame(t, a); !strings.Contains(out, want) {
-			t.Errorf("detail for %s is missing %q:\n%s", branch, want, out)
+		a.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+		out := assertFrame(t, a)
+		for _, line := range want {
+			if !strings.Contains(out, line) {
+				t.Errorf("the preview of %s is missing %q:\n%s", branch, line, out)
+			}
+		}
+		a.Update(tea.WindowSizeMsg{Width: 60, Height: 24})
+		if out := assertFrame(t, a); !strings.Contains(out, details[branch]) {
+			t.Errorf("the compact detail of %s is missing %q:\n%s", branch, details[branch], out)
 		}
 		press(a, "esc")
 	}
@@ -181,14 +233,29 @@ func TestEveryScreenFits(t *testing.T) {
 	r := testrepo.New(t, 2)
 	r.Checkout(1, "me/a-very-long-branch-name-that-goes-on-and-on-and-on-past-the-edge-of-the-screen")
 	a := newTestApp(t)
+	screens := []keymap.Action{keymap.HomeNew, keymap.HomeSweep, keymap.HomeConfig, keymap.HomeRemove, keymap.HomeExec, keymap.HomeLog, keymap.HomeHelp}
 	for _, size := range [][2]int{{100, 30}, {60, 16}, {200, 50}} {
 		a.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-		for _, key := range []string{"N", "S", "O", "R", "C", "L", "?"} {
-			press(a, key)
+		for _, opener := range screens {
+			press(a, keys.Key(opener))
 			assertFrame(t, a)
 			press(a, "esc")
 		}
-		assertFrame(t, a)
+	}
+}
+
+// The contexts key opens the picker over home, with the context still open
+// under it.
+func TestContextsKeyOpensThePickerOverHome(t *testing.T) {
+	testrepo.New(t, 1)
+	a := newTestApp(t)
+	repo := a.repo
+	cmd := press(a, keys.Key(keymap.HomeContexts))
+	if _, quits := find[tea.QuitMsg](cmd); quits {
+		t.Fatal("the contexts key ended the interface")
+	}
+	if _, picking := a.top().(*pickerScreen); !picking || len(a.stack) != 2 || a.repo != repo {
+		t.Fatalf("the screens are %#v, open on %v; want the picker over home on the same context", a.stack, a.repo)
 	}
 }
 
@@ -244,16 +311,16 @@ func TestEnterChecksOutIdleBranch(t *testing.T) {
 	a := newTestApp(t)
 	typeText(a, "idle")
 	cmd := press(a, "enter")
-	if a.busy == "" || cmd == nil {
-		t.Fatal("expected a checkout operation to start")
+	if a.working() != 1 || cmd == nil {
+		t.Fatal("expected a checkout action to start")
 	}
-	done, ok := find[opDoneMsg](cmd)
+	done, ok := find[stepDoneMsg](cmd)
 	if !ok {
 		t.Fatal("checkout never finished")
 	}
 	a.Update(done)
-	if a.cdTarget != r.Slot(1) {
-		t.Fatalf("cd = %q, want dev-1", a.cdTarget)
+	if a.exit != ExitCD || a.cdTarget != r.Slot(1) {
+		t.Fatalf("exit = %v, cd = %q; want dev-1", a.exit, a.cdTarget)
 	}
 }
 
@@ -264,20 +331,6 @@ func TestRemoteRowOffersFetch(t *testing.T) {
 	out := assertFrame(t, a)
 	if !strings.Contains(out, "fetch teammate/new-thing from origin") {
 		t.Fatalf("missing remote row:\n%s", out)
-	}
-}
-
-func TestParkRefusesDirtyWorktreeInUI(t *testing.T) {
-	r := testrepo.New(t, 1)
-	r.Checkout(1, "me/spike")
-	r.Write(r.Slot(1), "test.md", "")
-	a := newTestApp(t)
-	press(a, "Z")
-	if a.busy != "" {
-		t.Fatal("park started despite uncommitted changes")
-	}
-	if a.toast == nil || !strings.Contains(a.toast.text, "uncommitted") {
-		t.Fatalf("toast = %+v", a.toast)
 	}
 }
 
@@ -312,15 +365,70 @@ func TestValidRefName(t *testing.T) {
 }
 
 func TestHistoryRoundTrip(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	saveHistory(nil, "git status")
-	saveHistory(loadHistory(), "npm test")
-	saveHistory(loadHistory(), "git status")
-	got := loadHistory()
+	r := testrepo.New(t, 1)
+	path := r.Context.ExecHistoryPath()
+	saveHistory(path, nil, "git status")
+	saveHistory(path, loadHistory(path), "npm test")
+	saveHistory(path, loadHistory(path), "git status")
+	got := loadHistory(path)
 	if len(got) != 2 || got[0] != "npm test" || got[1] != "git status" {
 		t.Fatalf("history = %q", got)
 	}
-	if _, err := os.Stat(filepath.Join(os.Getenv("XDG_STATE_HOME"), "dv", "run_history")); err != nil {
-		t.Fatal(err)
+	if want := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "dv", "contexts", "app", "exec-history"); path != want {
+		t.Fatalf("history lives at %s, want %s", path, want)
+	}
+
+	// Each context keeps its own.
+	other := testrepo.Build(t, filepath.Join(r.Dir, "other"), testrepo.Beside, 0)
+	if history := loadHistory(other.Register("other").ExecHistoryPath()); len(history) != 0 {
+		t.Fatalf("another context's history = %q", history)
+	}
+}
+
+func TestUpgradeNoticeShowsOnceWhenTheInterfaceOpens(t *testing.T) {
+	testrepo.New(t, 1)
+	notice := []string{
+		"dv: copied your settings from [dev] in your global git config into ~/.config/dv:",
+		"  context app  ~/code/app, pool ~/code/app-worktrees",
+	}
+	a := newTestAppWith(t, Options{Version: "test", CanCD: true, Notice: notice})
+	screen := assertFrame(t, a)
+	for _, line := range notice {
+		if !strings.Contains(screen, strings.TrimSpace(line)) {
+			t.Fatalf("the notice line %q is not on screen:\n%s", line, screen)
+		}
+	}
+	press(a, "x")
+	if screen := assertFrame(t, a); strings.Contains(screen, "copied your settings") {
+		t.Fatalf("a key did not close the notice:\n%s", screen)
+	}
+	if _, home := a.top().(*homeScreen); !home {
+		t.Fatalf("the notice is still open: %T", a.top())
+	}
+}
+
+// A word longer than the line, such as a settings path in the upgrade notice,
+// breaks across lines instead of running off the edge and being clipped.
+func TestWrapBreaksAWordLongerThanTheLine(t *testing.T) {
+	text := "copied into /home/alex/.config/dv/contexts/myproject/config: done"
+	lines := wrap(text, 20)
+	for _, line := range lines {
+		if width(line) > 20 {
+			t.Errorf("line %q is %d cells wide, want at most 20", line, width(line))
+		}
+	}
+	joined := strings.ReplaceAll(strings.Join(lines, ""), " ", "")
+	if want := strings.ReplaceAll(text, " ", ""); joined != want {
+		t.Fatalf("wrapped text = %q, want every character of %q", joined, want)
+	}
+}
+
+// A command in a message wraps between its words, never at a hyphen inside a
+// flag, so it can still be read and copied.
+func TestWrapNeverBreaksAtAHyphen(t *testing.T) {
+	lines := wrap("remove it with git config --global --remove-section dev", 40)
+	want := []string{"remove it with git config --global", "--remove-section dev"}
+	if !slices.Equal(lines, want) {
+		t.Fatalf("wrap = %q, want %q", lines, want)
 	}
 }

@@ -16,21 +16,22 @@ type SweepCandidate struct {
 	Branch   string
 	Worktree string    // holding worktree, if checked out
 	Status   Status    // of the holding worktree
-	Sessions []Session // Claude sessions running in the holding worktree
+	Sessions []Session // agent sessions running in the holding worktree
 	Gone     bool      // upstream deleted on origin; sweeping deletes the branch
 	Parked   bool
 	InMain   bool // checked out in the main worktree; never swept
 }
 
-// Selectable reports whether the candidate may be swept at all. Deleting a
-// gone branch can discard its worktree's changes; freeing a kept branch never
-// discards anything, so a dirty worktree rules it out.
+// Selectable reports whether the candidate may be swept at all: anything but
+// a branch in the main worktree, or one whose worktree's status could not be
+// read. Sweeping a worktree with changes discards or stashes them, as the
+// caller chooses.
 func (c SweepCandidate) Selectable() bool {
-	return !c.InMain && c.Status.Err == "" && (c.Gone || !c.Status.Dirty)
+	return !c.InMain && c.Status.Err == ""
 }
 
 // DefaultSelected is the initial selection: everything safe. Uncommitted
-// changes, parked branches, and running Claude sessions must be opted into.
+// changes, parked branches, and running agent sessions must be opted into.
 func (c SweepCandidate) DefaultSelected() bool {
 	return c.Selectable() && !c.Status.Dirty && !c.Parked && len(c.Sessions) == 0
 }
@@ -131,22 +132,17 @@ func (r *Repo) othersBranches(ctx context.Context, snap *Snapshot) ([]*Branch, e
 	return others, nil
 }
 
-// Sweep deletes a gone branch, freeing its worktree first, or frees the
-// worktree of a branch that is not the user's. With discard, a gone branch's
-// uncommitted changes are thrown away; without it, they are an error.
-func (r *Repo) Sweep(ctx context.Context, c SweepCandidate, discardChanges bool) error {
+// Sweep removes a gone branch, freeing its worktree first, or detaches the
+// worktree of a branch that is not the user's, keeping the branch. changes
+// says what happens to uncommitted changes in the worktree.
+func (r *Repo) Sweep(ctx context.Context, c SweepCandidate, changes Changes) (Freed, error) {
 	if c.InMain {
-		return fmt.Errorf("%s: %w", c.Branch, ErrInMain)
+		return Freed{}, fmt.Errorf("%s: %w", c.Branch, ErrInMain)
 	}
-	if !c.Gone {
-		return r.Release(ctx, c.Branch)
+	if c.Gone {
+		return r.Remove(ctx, c.Branch, changes)
 	}
-	if c.Worktree != "" && discardChanges {
-		if err := discard(ctx, c.Worktree); err != nil {
-			return fmt.Errorf("discard changes: %s", gitx.Message(err))
-		}
-	}
-	return r.Delete(ctx, c.Branch)
+	return r.Detach(ctx, c.Branch, changes)
 }
 
 // branchAuthors returns the author emails of a branch's commits beyond the

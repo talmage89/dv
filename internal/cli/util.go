@@ -5,6 +5,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
+	"text/tabwriter"
 	"time"
 )
 
@@ -32,6 +34,32 @@ func ago(t time.Time) string {
 	}
 }
 
+// tildify shortens a path under the home directory to start with ~.
+func tildify(path string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return path
+	}
+	if path == home || strings.HasPrefix(path, home+string(filepath.Separator)) {
+		return "~" + path[len(home):]
+	}
+	return path
+}
+
+// printTable prints rows as columns separated by gap spaces, without
+// trailing spaces where a row's last columns are empty.
+func printTable(rows [][]string, gap int) {
+	var aligned strings.Builder
+	table := tabwriter.NewWriter(&aligned, 0, 0, gap, ' ', 0)
+	for _, row := range rows {
+		fmt.Fprintln(table, strings.Join(row, "\t"))
+	}
+	table.Flush()
+	for line := range strings.Lines(aligned.String()) {
+		fmt.Println(strings.TrimRight(line, " \n"))
+	}
+}
+
 // removeLinks deletes every symlink under dir and returns how many it removed.
 func removeLinks(dir string) (int, error) {
 	n := 0
@@ -51,4 +79,18 @@ func removeLinks(dir string) (int, error) {
 		return nil
 	})
 	return n, err
+}
+
+// counted is a count with the noun it counts: "1 worktree", "3 worktrees".
+func counted(count int, singular, plural string) string {
+	return fmt.Sprintf("%d %s", count, forCount(count, singular, plural))
+}
+
+// forCount is the form of a word that agrees with count: singular for one,
+// plural otherwise.
+func forCount(count int, singular, plural string) string {
+	if count == 1 {
+		return singular
+	}
+	return plural
 }
