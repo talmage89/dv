@@ -195,7 +195,7 @@ func TestTypingPastTheSweepKeySweepsNoCleanCandidate(t *testing.T) {
 		t.Fatalf("typing past s left the sweep open %v, search %q; want the word in the search", a.sweep != nil, homeOf(a).query())
 	}
 	stopClock(a, a.now().Add(listenDelay))
-	runToRest(a, listed)
+	runToRest(t, a, listed)
 	if a.working() != 0 || r.Git(r.Main, "branch", "--list", "me/merged") == "" {
 		t.Fatalf("typing \"st\" in list focus swept me/merged: working %d", a.working())
 	}
@@ -237,9 +237,10 @@ func TestTypingPastTheSweepKeyIntoASweepUnderWayChoosesNothing(t *testing.T) {
 	r.Write(r.Slot(1), "untracked.txt", "untracked\n")
 	mergedBranch(r, 2, "me/landed")
 	r.Git(r.Main, "fetch", "-q", "--prune")
+	hold, releaseLanded := holdUntilReleased(t)
 	writeHook(t, r, "reference-transaction", `#!/bin/sh
 [ "$1" = prepared ] || exit 0
-grep -q ' refs/heads/me/landed$' && sleep 1
+grep -q ' refs/heads/me/landed$' && { `+hold+`; }
 exit 0
 `)
 	a := newTestApp(t)
@@ -254,6 +255,7 @@ exit 0
 	if a.sweep == nil || a.top() == a.sweep || a.sweep.anyChosen() || a.working() != 1 || homeOf(a).query() != "sa" {
 		t.Fatalf("typing past s into the sweep under way chose or swept a branch: working %d, search %q", a.working(), homeOf(a).query())
 	}
+	releaseLanded()
 	finishAction(t, a, sweeping)
 	if _, err := os.Stat(filepath.Join(r.Slot(1), "untracked.txt")); err != nil {
 		t.Fatal("typing past s discarded a change")

@@ -465,10 +465,12 @@ func TestRemovePromptCountsABranchBeingRemovedAsGone(t *testing.T) {
 	r.Git(r.Slot(1), "commit", "-qm", "unpushed work")
 	r.Git(r.Slot(1), "checkout", "-q", "--detach", "origin/main")
 	r.Git(r.Main, "branch", "me/b", "me/a")
-	// Deleting me/a takes a while, as it can behind another action's turn.
+	// Deleting me/a takes a while, as it can behind another action's turn:
+	// here until the test has read me/b's prompt.
+	hold, releaseA := holdUntilReleased(t)
 	writeHook(t, r, "reference-transaction", `#!/bin/sh
 [ "$1" = prepared ] || exit 0
-grep -q ' refs/heads/me/a$' && sleep 2
+grep -q ' refs/heads/me/a$' && { `+hold+`; }
 exit 0
 `)
 	a := newTestApp(t)
@@ -486,6 +488,7 @@ exit 0
 		t.Fatalf("prompt for me/b while me/a is being removed = %q", prompt)
 	}
 	press(a, "esc")
+	releaseA()
 	finishAction(t, a, removingA)
 }
 

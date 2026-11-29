@@ -423,7 +423,7 @@ func TestAForgottenContextClosesOnceItsActionsEnd(t *testing.T) {
 				openContext(a, project.Register("my-project"))
 			}
 			close(release)
-			runToRest(a, finishAction(t, a, working))
+			runToRest(t, a, finishAction(t, a, working))
 			switch {
 			case setUpAgain && (!a.inContext() || a.repo == forgotten):
 				t.Fatalf("set up again, my-project opened %v, the forgotten repository %v", a.inContext(), a.repo == forgotten)
@@ -537,8 +537,11 @@ func TestThePickerAndHomeAreOneProgram(t *testing.T) {
 	waitFor(t, "my-project's home screen", func() bool { return output.shows("me/feature") })
 	typeKeys(keys.Key(keymap.HomeContexts))
 	waitFor(t, "the picker over home", func() bool { return strings.Contains(stripANSI(output.drawnSince(opened)), "2 contexts") })
+	output.mutex.Lock()
+	overHome := output.drawn.Len()
+	output.mutex.Unlock()
 	typeKeys("\x1b")
-	time.Sleep(300 * time.Millisecond)
+	waitFor(t, "my-project's home screen again", func() bool { return strings.Contains(stripANSI(output.drawnSince(overHome)), "me/feature") })
 	switched := output.drawnSince(opened)
 	for _, redraw := range []string{"\x1b[2J", "\x1b[?1049l", "\x1b[?1049h"} {
 		if strings.Contains(switched, redraw) {
@@ -552,7 +555,7 @@ func TestThePickerAndHomeAreOneProgram(t *testing.T) {
 		if res.Exit != ExitQuit {
 			t.Fatalf("ctrl+c ended with %+v, want a quit", res)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("the interface did not end")
 	}
 }

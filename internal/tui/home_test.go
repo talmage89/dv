@@ -298,7 +298,7 @@ func TestASlowPreviewCommandDoesNotHoldBackTheHistory(t *testing.T) {
 	select {
 	case first := <-arrived:
 		a.Update(first)
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("the history waited for the preview command")
 	}
 	frame := assertFrame(t, a)

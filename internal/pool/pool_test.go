@@ -821,8 +821,10 @@ func TestSessionsComeFromClaudeAgents(t *testing.T) {
 	}
 }
 
-// Claude Code answers, then leaves a child holding its output open. The
-// answer must not wait for the child, only for the grace a command gets.
+// Claude Code answers, then leaves a child holding its output open for ten
+// minutes. The answer must not wait for the child, only for the grace a
+// command gets: it must come long before the child would end, however slow
+// the machine.
 func TestSessionsWaitForNoChildHoldingClaudeCodesOutput(t *testing.T) {
 	f := newFixture(t, 1)
 	children := filepath.Join(f.dir, "children")
@@ -835,14 +837,14 @@ func TestSessionsWaitForNoChildHoldingClaudeCodesOutput(t *testing.T) {
 		}
 	})
 	answer := `[{"pid": 1, "cwd": "` + f.slot(1) + `", "kind": "interactive", "name": "one", "status": "busy"}]`
-	script := "#!/bin/sh\n[ \"$1 $2\" = \"agents --json\" ] || exit 1\nsleep 30 &\necho $! >> '" + children + "'\necho '" + answer + "'\n"
+	script := "#!/bin/sh\n[ \"$1 $2\" = \"agents --json\" ] || exit 1\nsleep 600 &\necho $! >> '" + children + "'\necho '" + answer + "'\n"
 	if err := os.WriteFile(filepath.Join(f.dir, "bin", "claude"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
 	began := time.Now()
 	got := Sessions(context.Background(), []string{f.slot(1)})
-	if waited := time.Since(began); waited > runtimeGrace+2*time.Second {
+	if waited := time.Since(began); waited > time.Minute {
 		t.Fatalf("the answer took %.1fs, waiting on the child Claude Code left", waited.Seconds())
 	}
 	if len(got[f.slot(1)]) != 1 {

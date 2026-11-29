@@ -121,16 +121,16 @@ func TestPreviewOutputRunsWhereTheBranchIs(t *testing.T) {
 
 func TestPreviewOutputStopsACommandThatRunsTooLong(t *testing.T) {
 	f := newFixture(t, 0)
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
 	started := time.Now()
-	out, err := f.repo.PreviewOutput(ctx, "echo started; sleep 30 & wait", "", "main")
+	out, err := f.repo.PreviewOutput(ctx, "echo started; sleep 600 & wait", "", "main")
 	if err == nil || !strings.Contains(err.Error(), "too long") {
 		t.Fatalf("err = %v, want it to say the command took too long", err)
 	}
-	if elapsed := time.Since(started); elapsed > 5*time.Second {
-		t.Fatalf("stopping took %s", elapsed)
+	if elapsed := time.Since(started); elapsed > time.Minute {
+		t.Fatalf("stopping took %s, as if dv waited for the command's ten-minute child", elapsed)
 	}
 	if !strings.Contains(string(out), "started") {
 		t.Errorf("output before the stop = %q", out)

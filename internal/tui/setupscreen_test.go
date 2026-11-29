@@ -324,7 +324,8 @@ func TestAFailedSetUpLeavesTheCloneWhereItWas(t *testing.T) {
 }
 
 // stallGit puts a git first on the PATH that stalls the first call whose
-// arguments hold match, and returns a file that appears once it stalls.
+// arguments hold match, until the test ends, and returns a file that
+// appears once it stalls.
 func stallGit(t *testing.T, match string) (stalled string) {
 	t.Helper()
 	realGit, err := exec.LookPath("git")
@@ -333,7 +334,8 @@ func stallGit(t *testing.T, match string) (stalled string) {
 	}
 	bin := t.TempDir()
 	mark, stalled := filepath.Join(bin, "stall"), filepath.Join(bin, "stalled")
-	script := "#!/bin/sh\ncase \"$*\" in *\"" + match + "\"*) if [ -f '" + mark + "' ]; then rm '" + mark + "'; touch '" + stalled + "'; exec sleep 5; fi;; esac\nexec '" + realGit + "' \"$@\"\n"
+	hold, _ := holdUntilReleased(t)
+	script := "#!/bin/sh\ncase \"$*\" in *\"" + match + "\"*) if [ -f '" + mark + "' ]; then rm '" + mark + "'; touch '" + stalled + "'; " + hold + "; exit 0; fi;; esac\nexec '" + realGit + "' \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
