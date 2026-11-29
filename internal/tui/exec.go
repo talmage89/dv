@@ -433,7 +433,7 @@ func (s *execScreen) outputKey(a *App, msg tea.KeyPressMsg) tea.Cmd {
 				s.cursor = vis[0]
 			}
 		}
-	case keys.Is(k, keymap.ExecAgainFailed):
+	case keys.Is(k, keymap.ExecRerunFailed):
 		if s.running() {
 			return nil
 		}
@@ -448,7 +448,7 @@ func (s *execScreen) outputKey(a *App, msg tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 		return s.start(a, s.command, redo)
-	case keys.Is(k, keymap.ExecAgainAll):
+	case keys.Is(k, keymap.ExecRerunAll):
 		if s.running() {
 			return nil
 		}
@@ -722,7 +722,7 @@ func (s *execScreen) hints(a *App) []hint {
 	if s.running() {
 		return []hint{worktree, scroll, zoom, {keys.Key(keymap.ExecStop), "stop"}, failedOnly, {keys.Key(keymap.ListHelp), "keys"}}
 	}
-	return []hint{worktree, scroll, zoom, {keys.Key(keymap.ExecAgainFailed), "rerun failed"}, {keys.Key(keymap.ExecEdit), "edit"}, failedOnly, {keys.Key(keymap.ListBack), "back"}}
+	return []hint{worktree, scroll, zoom, {keys.Key(keymap.ExecRerunFailed), "rerun failed"}, {keys.Key(keymap.ExecEdit), "edit"}, failedOnly, {keys.Key(keymap.ListBack), "back"}}
 }
 
 func (s *execScreen) help() []helpSection {
@@ -737,8 +737,8 @@ func (s *execScreen) help() []helpSection {
 		{keys.Keys(keymap.ExecTop) + " / " + keys.Keys(keymap.ExecBottom), "top / bottom (bottom follows new output)"},
 		{keys.Keys(keymap.ExecZoom), "zoom the output"},
 		{keys.Keys(keymap.ExecFailedOnly), "show failures only"},
-		{keys.Keys(keymap.ExecAgainFailed), "run again where it failed"},
-		{keys.Keys(keymap.ExecAgainAll), "run again everywhere"},
+		{keys.Keys(keymap.ExecRerunFailed), "run again where it failed"},
+		{keys.Keys(keymap.ExecRerunAll), "run again everywhere"},
 		{keys.Keys(keymap.ExecEdit), "edit the command"},
 		{keys.Keys(keymap.ExecStop) + " ctrl+c", "stop"},
 		{keys.Keys(keymap.ListBack), "back"},

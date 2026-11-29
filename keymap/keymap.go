@@ -111,8 +111,8 @@ const (
 	ExecBottom      Action = "exec.bottom"
 	ExecZoom        Action = "exec.zoom"
 	ExecFailedOnly  Action = "exec.failed-only"
-	ExecAgainFailed Action = "exec.again-failed"
-	ExecAgainAll    Action = "exec.again-all"
+	ExecRerunFailed Action = "exec.rerun-failed"
+	ExecRerunAll    Action = "exec.rerun-all"
 	ExecStop        Action = "exec.stop"
 	ExecEdit        Action = "exec.edit"
 
@@ -148,7 +148,7 @@ var actions = []Action{
 	LogUndo, LogSync, LogForceSync,
 	ScaleDown, ScaleUp, ScaleErase, ScaleApply,
 	ExecWhere, ExecHistoryPrev, ExecHistoryNext, ExecPageUp, ExecPageDown, ExecTop,
-	ExecBottom, ExecZoom, ExecFailedOnly, ExecAgainFailed, ExecAgainAll, ExecStop, ExecEdit,
+	ExecBottom, ExecZoom, ExecFailedOnly, ExecRerunFailed, ExecRerunAll, ExecStop, ExecEdit,
 	PickerOpen, PickerForget, PickerBack,
 	SetupNextField, SetupPrevField, SetupNextChoice, SetupPrevChoice,
 	SetupSubmit, SetupCancel,
@@ -170,8 +170,8 @@ var renamed = map[Action]Action{
 	"run.bottom":       ExecBottom,
 	"run.zoom":         ExecZoom,
 	"run.failed-only":  ExecFailedOnly,
-	"run.rerun-failed": ExecAgainFailed,
-	"run.rerun-all":    ExecAgainAll,
+	"run.rerun-failed": ExecRerunFailed,
+	"run.rerun-all":    ExecRerunAll,
 	"run.stop":         ExecStop,
 	"run.edit":         ExecEdit,
 }
