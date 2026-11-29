@@ -352,12 +352,15 @@ func wrap(s string, w int) []string {
 }
 
 // wrapLong breaks text into lines of at most w cells, breaking a word
-// longer than a line, such as a path, where it must.
+// longer than a line, such as a path, where it must. A hyphen stays with its
+// word otherwise, so a name such as my-project is not split across lines.
 func wrapLong(text string, w int) []string {
 	if w <= 0 {
 		return nil
 	}
-	return strings.Split(ansi.Wrap(text, w, ""), "\n")
+	const heldHyphen = "\u2011" // one cell wide, like the hyphen it holds
+	held := strings.ReplaceAll(text, "-", heldHyphen)
+	return strings.Split(strings.ReplaceAll(ansi.Wrap(held, w, ""), heldHyphen, "-"), "\n")
 }
 
 // center places block (multi-line) in the middle of a w×h area.

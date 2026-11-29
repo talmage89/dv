@@ -332,6 +332,20 @@ func TestSetUpKeepsWhatMattersWhenNarrow(t *testing.T) {
 	}
 }
 
+// On a short terminal the tree gives up rows of new worktrees rather than
+// letting the lines under it fall off the screen.
+func TestSetUpKeepsTheLinesUnderTheTreeOnAShortTerminal(t *testing.T) {
+	a, _ := openSetUpHere(t)
+	typeAndPlan(t, a, "services")
+	a.Update(tea.WindowSizeMsg{Width: 60, Height: 23})
+	screen := assertFrame(t, a)
+	for _, want := range []string{"as it closes.", "│  ├─ dev-1/", "│  └─ …              2 more, to dev-3"} {
+		if !strings.Contains(screen, want) {
+			t.Errorf("at 60x23 set-up does not show %q:\n%s", want, screen)
+		}
+	}
+}
+
 // Your own template names its file the way the screen names every path.
 func TestSetUpNamesYourTemplateFileShort(t *testing.T) {
 	a, _ := openSetUpHere(t)
@@ -362,5 +376,16 @@ func TestSetUpSaysWhichWorktreesStayBehind(t *testing.T) {
 	typeAndPlan(t, a, "services")
 	if want := "1 worktree elsewhere stays where it is, and git worktree repair reconnects it."; !strings.Contains(assertFrame(t, a), want) {
 		t.Fatalf("set-up does not say %q:\n%s", want, assertFrame(t, a))
+	}
+}
+
+func TestWrapLongKeepsHyphenatedWordsWhole(t *testing.T) {
+	got := wrapLong("dv will open api-gateway from ~/code/gateway/api-gateway, or from anywhere", 50)
+	want := []string{"dv will open api-gateway from", "~/code/gateway/api-gateway, or from anywhere"}
+	if !slices.Equal(got, want) {
+		t.Errorf("wrapLong = %q, want %q", got, want)
+	}
+	if got := wrapLong("~/a-very-long-path-that-is-longer-than-the-line", 20); len(got) != 3 || got[0] != "~/a-very-long-path-t" {
+		t.Errorf("a word longer than the line should still break: %q", got)
 	}
 }

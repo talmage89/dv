@@ -37,15 +37,20 @@ func (s *setupScreen) view(a *App, w, h int) string {
 		body = append(body, stMuted.Render("Working out where everything goes…"))
 		return panel("", body, w, h, true)
 	}
-	if tree := planTree(*s.plan, inner, a.home); len(tree) > 0 {
+	var below []string
+	for _, line := range s.outcome(a) {
+		for _, wrapped := range wrapLong(line.text, inner) {
+			below = append(below, line.style.Render(wrapped))
+		}
+	}
+	// On a short terminal the tree gives up rows of new worktrees, so the
+	// lines under it still show. panel keeps its last row blank.
+	treeRows := h - 1 - len(body) - len(below)
+	if tree := planTree(*s.plan, inner, a.home, treeRows); len(tree) > 0 {
 		body = append(body, tree...)
 		body = append(body, "")
 	}
-	for _, line := range s.outcome(a) {
-		for _, wrapped := range wrapLong(line.text, inner) {
-			body = append(body, line.style.Render(wrapped))
-		}
-	}
+	body = append(body, below...)
 	return panel("", body, w, h, true)
 }
 
@@ -208,9 +213,10 @@ func (s *setupScreen) outcome(a *App) []styledLine {
 // planTree draws the plan's directories as a tree under its base, each with
 // what set-up does to it, notes aligned in a column. Of more than four new
 // worktrees it shows three, so the line standing for the rest stands for
-// two at least. A plan whose clone or template is missing or wrong has no
-// tree.
-func planTree(plan pool.SetupPlan, w int, home string) []string {
+// two at least; it shows fewer, down to one, when the tree and the blank
+// line after it would take more than room lines. A plan whose clone or
+// template is missing or wrong has no tree.
+func planTree(plan pool.SetupPlan, w int, home string, room int) []string {
 	if len(plan.Directories) == 0 {
 		return nil
 	}
@@ -220,12 +226,17 @@ func planTree(plan pool.SetupPlan, w int, home string) []string {
 		children []*node
 	}
 	const (
-		newShownOfMany = 3
-		noteGap        = 3  // between the widest directory and the notes
-		noteColumnMin  = 20 // where the notes may start at the latest, unless half the width is further
+		newRowsMost   = 4  // rows the new worktrees take at most, the line for the rest included
+		noteGap       = 3  // between the widest directory and the notes
+		noteColumnMin = 20 // where the notes may start at the latest, unless half the width is further
 	)
 	added := plan.NewWorktrees()
-	collapsed := len(added) > newShownOfMany+1
+	// The tree's own rows: the base, the "…" for everything else, the blank
+	// line after it, and each directory but the new worktrees.
+	ownRows := 3 + len(plan.Directories) - len(added)
+	newRows := min(newRowsMost, max(room-ownRows, 2))
+	collapsed := len(added) > newRows
+	newShownOfMany := newRows - 1
 
 	top := &node{}
 	byPath := map[string]*node{}
