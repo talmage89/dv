@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -295,6 +296,23 @@ func TestJumpPlacesCanBeEditedAddedAndRemoved(t *testing.T) {
 	places := a.cfg.JumpPlaces()
 	if len(places) != 2 || places[0].String() != "h home main" || places[1].String() != "r release origin/release" {
 		t.Fatalf("places = %v", places)
+	}
+}
+
+// A path is edited as its row shows it, under ~, and saved whole.
+func TestEditingAPathStartsFromItsShortForm(t *testing.T) {
+	r := testrepo.New(t, 1)
+	a, s := openConfig(t)
+	selectRow(t, a, s, "env source")
+	press(a, keys.Key(keymap.ConfigEdit))
+	short := tildify(filepath.Join(r.Root, ".env"), a.home)
+	if got := s.input.Value(); got != short || !strings.HasPrefix(got, "~/") {
+		t.Fatalf("editing the env source starts from %q, want %q", got, short)
+	}
+	typeText(a, ".shared")
+	saved(t, a, press(a, keys.Key(keymap.TextSubmit)))
+	if got, want := a.cfg.String(config.KeyEnvSource), filepath.Join(r.Root, ".env.shared"); got != want {
+		t.Fatalf("saved env source = %q, want %q", got, want)
 	}
 }
 

@@ -324,7 +324,12 @@ func (s *configScreen) edit(a *App, row configRow) tea.Cmd {
 	if row.cycles() {
 		return s.changeSetting(a, row, 1)
 	}
-	return s.startEditing(a.cfg.String(row.key), "")
+	value := a.cfg.String(row.key)
+	if row.spec().Kind == config.KindPath {
+		// Shown as the row shows it; dv expands ~ when it saves a path.
+		value = tildify(value, a.home)
+	}
+	return s.startEditing(value, "")
 }
 
 func (s *configScreen) startEditing(value, placeholder string) tea.Cmd {
