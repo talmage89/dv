@@ -536,6 +536,41 @@ func TestSyncEnvPropagatesANewerSuffix(t *testing.T) {
 	}
 }
 
+// After an env suffix edit, sync rewrites only the .env files that hold
+// what dv wrote with the suffix before it, whatever their age, and creates
+// missing ones; a .env edited by hand stays and is reported.
+func TestSyncEnvAfterSuffixEditKeepsWhatDvDidNotWrite(t *testing.T) {
+	f := newFixture(t, 3)
+	f.write(f.root, ".env", "A=1\n")
+	before := "PORT={name}\n"
+	suffix := f.context.EnvSuffixPath()
+	f.write(filepath.Dir(suffix), filepath.Base(suffix), before)
+	if report := f.repo.SyncEnv([]string{f.slot(1), f.slot(2)}, SyncForce); len(report.Changes) != 2 {
+		t.Fatalf("first sync = %+v", report)
+	}
+	f.write(f.slot(2), ".env", "A=1\nPORT=dev-2\nHAND=1\n")
+	// The hand-edited .env is older than the edit, so the staleness rule
+	// alone would overwrite it.
+	hourAgo := time.Now().Add(-time.Hour)
+	os.Chtimes(filepath.Join(f.slot(2), ".env"), hourAgo, hourAgo)
+	f.write(filepath.Dir(suffix), filepath.Base(suffix), before+"DEBUG=1\n")
+
+	report := f.repo.SyncEnvAfterSuffixEdit([]string{f.slot(1), f.slot(2), f.slot(3)}, before)
+	if strings.Join(report.Changes, ", ") != "dev-1: wrote .env, dev-3: wrote .env" || len(report.Issues) != 1 || report.Issues[0].Worktree != "dev-2" ||
+		!strings.Contains(report.Issues[0].Message, "not what dv wrote with the env suffix before this edit") {
+		t.Fatalf("sync after the edit = %+v", report)
+	}
+	for worktree, want := range map[string]string{
+		f.slot(1): "A=1\nPORT=dev-1\nDEBUG=1\n",
+		f.slot(2): "A=1\nPORT=dev-2\nHAND=1\n",
+		f.slot(3): "A=1\nPORT=dev-3\nDEBUG=1\n",
+	} {
+		if got, _ := os.ReadFile(filepath.Join(worktree, ".env")); string(got) != want {
+			t.Errorf("%s/.env = %q, want %q", filepath.Base(worktree), got, want)
+		}
+	}
+}
+
 func TestExpectedEnv(t *testing.T) {
 	for _, example := range []struct {
 		source, suffix, want string

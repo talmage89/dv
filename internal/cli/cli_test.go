@@ -537,6 +537,39 @@ func TestConfigEnvEditsTheSuffixAndSyncs(t *testing.T) {
 	}
 }
 
+// dv config env rewrites only the .env files dv wrote, and reports one
+// edited by hand for a force sync rather than overwrite it.
+func TestConfigEnvKeepsAHandEditedEnv(t *testing.T) {
+	r := testrepo.New(t, 2)
+	ctx := context.Background()
+	if err := config.Set(ctx, r.Context.File(), config.KeySyncEnv, "true"); err != nil {
+		t.Fatal(err)
+	}
+	r.Write(r.Root, ".env", "SHARED=1\n")
+	if code, _, stderr := run(t, "sync", "env"); code != 0 {
+		t.Fatalf("dv sync env: exit %d, %q", code, stderr)
+	}
+	handEdited := filepath.Join(r.Slot(2), ".env")
+	r.Write(r.Slot(2), ".env", "SHARED=1\nHAND=1\n")
+	hourAgo := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(handEdited, hourAgo, hourAgo); err != nil {
+		t.Fatal(err)
+	}
+	editor := filepath.Join(t.TempDir(), "editor")
+	if err := os.WriteFile(editor, []byte("#!/bin/sh\necho 'PORT_{name}=1' >> \"$1\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EDITOR", editor)
+
+	code, stdout, stderr := run(t, "config", "env")
+	if code != 1 || !strings.Contains(stdout, "dev-1: wrote .env") || !strings.Contains(stderr, "dev-2 env: .env is not what dv wrote") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if env, _ := os.ReadFile(handEdited); string(env) != "SHARED=1\nHAND=1\n" {
+		t.Fatalf("dev-2's .env = %q", env)
+	}
+}
+
 func TestTildifyWithinShortensTheHomeDirectoryAndPathsUnderIt(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

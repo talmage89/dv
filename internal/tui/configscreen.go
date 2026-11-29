@@ -377,7 +377,8 @@ func (s *configScreen) editEnvSuffix(a *App) tea.Cmd {
 }
 
 // envSuffixEdited syncs every worktree's .env once the editor changed the
-// env suffix, when syncEnv is on.
+// env suffix, when syncEnv is on, rewriting only those that hold what dv
+// wrote with the suffix before.
 func (s *configScreen) envSuffixEdited(a *App, msg envSuffixEditedMsg) tea.Cmd {
 	path := tildify(a.repo.Context.EnvSuffixPath(), a.home)
 	if msg.err != nil {
@@ -398,6 +399,29 @@ func (s *configScreen) envSuffixEdited(a *App, msg envSuffixEditedMsg) tea.Cmd {
 		a.notify(levelInfo, "Saved the env suffix. syncEnv is off, so no .env changed.")
 		return nil
 	}
+	if a.syncing {
+		a.notify(levelWarn, "Saved the env suffix. A sync is running, so no .env changed; sync again once it ends.")
+		return nil
+	}
 	a.notify(levelInfo, "Saved the env suffix; syncing every worktree's .env")
-	return a.syncCmd(pool.SyncAuto)
+	a.syncing = true
+	repo, paths, before := a.repo, a.syncTargets(), msg.before
+	return func() tea.Msg {
+		return syncDoneMsg{report: repo.SyncEnvAfterSuffixEdit(paths, before), suffixEdited: true}
+	}
+}
+
+// envSuffixSynced says how syncing the .env files after an env suffix edit
+// went: the .env files dv rewrote, and each it left because it holds
+// something dv did not write.
+func envSuffixSynced(report pool.SyncReport) (level, string) {
+	said := "Saved the env suffix and rewrote " + plural(len(report.Changes), ".env file", ".env files")
+	if len(report.Issues) == 0 {
+		return levelInfo, said + "."
+	}
+	var issues []string
+	for _, issue := range report.Issues {
+		issues = append(issues, issue.String())
+	}
+	return levelWarn, said + "; " + strings.Join(issues, "; ")
 }

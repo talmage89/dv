@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/talmage89/dv/internal/config"
-	"github.com/talmage89/dv/internal/pool"
 )
 
 // config shows and changes settings. Inside a context it shows the settings
@@ -208,7 +207,8 @@ func firstLine(text string) string {
 }
 
 // editEnvSuffix opens the context's env suffix in $EDITOR and, once the
-// editor closes having changed it, syncs every worktree's .env.
+// editor closes having changed it, rewrites every worktree's .env that holds
+// what dv wrote with the suffix before, reporting any other.
 func (s *session) editEnvSuffix(location config.Location) int {
 	in, ok := location.(config.InContext)
 	if !ok {
@@ -245,5 +245,5 @@ func (s *session) editEnvSuffix(location config.Location) int {
 	if err != nil {
 		return fail(err)
 	}
-	return printSyncReport(repo.SyncEnv(paths, pool.SyncAuto))
+	return printSyncReport(repo.SyncEnvAfterSuffixEdit(paths, before))
 }

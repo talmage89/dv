@@ -372,6 +372,36 @@ func TestEditingTheEnvSuffixSyncs(t *testing.T) {
 	}
 }
 
+// Editing the env suffix on the config screen rewrites only the .env files
+// dv wrote, and says which it left.
+func TestEditingTheEnvSuffixKeepsAHandEditedEnv(t *testing.T) {
+	r := testrepo.New(t, 2)
+	a, s := openConfig(t)
+	selectRow(t, a, s, "syncEnv")
+	saved(t, a, press(a, "right"))
+	r.Write(r.Root, ".env", "SHARED=1\n")
+	r.Write(r.Slot(1), ".env", "SHARED=1\n")
+	r.Write(r.Slot(2), ".env", "SHARED=1\nHAND=1\n")
+	hourAgo := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(r.Slot(2)+"/.env", hourAgo, hourAgo); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Context.SetEnvSuffix("PORT=3{name}\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	a.Update(mustFind[syncDoneMsg](t, s.update(a, envSuffixEditedMsg{before: "", editor: "vi"})))
+	if env := read(t, r.Slot(1)+"/.env"); env != "SHARED=1\nPORT=3dev-1\n" {
+		t.Fatalf("dev-1's .env = %q", env)
+	}
+	if env := read(t, r.Slot(2)+"/.env"); env != "SHARED=1\nHAND=1\n" {
+		t.Fatalf("dev-2's .env = %q", env)
+	}
+	if a.toast.level != levelWarn || !strings.Contains(a.toast.text, "rewrote 2 .env files; dev-2 env: .env is not what dv wrote") {
+		t.Fatalf("toast = %q", a.toast.text)
+	}
+}
+
 func TestConfigFitsEveryWidth(t *testing.T) {
 	r := testrepo.New(t, 2)
 	r.Checkout(1, "me/a-very-long-branch-name-that-goes-on-and-on-and-on-past-the-edge-of-the-screen")

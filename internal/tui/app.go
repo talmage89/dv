@@ -424,7 +424,10 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			a.logf(lvl, "sync %s", i)
 		}
-		if msg.force && len(msg.report.Issues) == 0 {
+		switch {
+		case msg.suffixEdited:
+			a.notify(envSuffixSynced(msg.report))
+		case msg.force && len(msg.report.Issues) == 0:
 			a.notify(levelInfo, fmt.Sprintf("Synced (%s)", plural(len(msg.report.Changes), "change", "changes")))
 		}
 	case stepDoneMsg:
@@ -859,6 +862,9 @@ func (a *App) maybeFetch(force bool) tea.Cmd {
 type syncDoneMsg struct {
 	report pool.SyncReport
 	force  bool
+	// suffixEdited is true for the sync after an env suffix edit, which says
+	// how it went.
+	suffixEdited bool
 }
 
 // syncCmd syncs .env and .claude across main and every pool slot.
