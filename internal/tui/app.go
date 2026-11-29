@@ -1289,7 +1289,7 @@ func (a *App) goneCounts() (total, holding int) {
 }
 
 // slotLabel names a worktree for places that must identify one without a
-// branch (run output, scale plans).
+// branch (exec output, scale plans).
 func (a *App) slotLabel(s pool.Slot) string {
 	switch {
 	case s.Main:

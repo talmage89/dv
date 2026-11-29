@@ -413,7 +413,7 @@ func TestLowercaseLettersRunCommandsOnlyInTheList(t *testing.T) {
 	}
 
 	press(a, "x")
-	if _, ok := a.top().(*runScreen); !ok {
+	if _, ok := a.top().(*execScreen); !ok {
 		t.Fatalf("x in the list opened %T, want exec", a.top())
 	}
 }

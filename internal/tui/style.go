@@ -347,7 +347,7 @@ func ago(t time.Time) string {
 	}
 }
 
-// duration formats an elapsed time for the run screen: 850ms, 12.3s, 4m05s.
+// duration formats an elapsed time for the exec screen: 850ms, 12.3s, 4m05s.
 func duration(d time.Duration) string {
 	switch {
 	case d < time.Second:

@@ -328,7 +328,7 @@ func (h *homeScreen) run(a *App, action keymap.Action) tea.Cmd {
 	case keymap.HomeSweep:
 		return a.openSweep()
 	case keymap.HomeExec:
-		return a.push(newRun(a))
+		return a.push(newExec(a))
 	case keymap.HomeContexts:
 		return a.openPicker()
 	case keymap.HomeConfig:

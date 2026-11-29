@@ -31,7 +31,7 @@ const (
 	ScopeConfig    Scope = "config"
 	ScopeLog       Scope = "log"
 	ScopeScale     Scope = "scale"
-	ScopeRun       Scope = "run"
+	ScopeExec      Scope = "exec"
 	ScopePicker    Scope = "picker"
 	ScopeSetup     Scope = "setup"
 	ScopeModal     Scope = "modal"
@@ -102,19 +102,19 @@ const (
 	ScaleErase Action = "scale.erase"
 	ScaleApply Action = "scale.apply"
 
-	RunWhere       Action = "run.where"
-	RunHistoryPrev Action = "run.history-prev"
-	RunHistoryNext Action = "run.history-next"
-	RunPageUp      Action = "run.page-up"
-	RunPageDown    Action = "run.page-down"
-	RunTop         Action = "run.top"
-	RunBottom      Action = "run.bottom"
-	RunZoom        Action = "run.zoom"
-	RunFailedOnly  Action = "run.failed-only"
-	RunRerunFailed Action = "run.rerun-failed"
-	RunRerunAll    Action = "run.rerun-all"
-	RunStop        Action = "run.stop"
-	RunEdit        Action = "run.edit"
+	ExecWhere       Action = "exec.where"
+	ExecHistoryPrev Action = "exec.history-prev"
+	ExecHistoryNext Action = "exec.history-next"
+	ExecPageUp      Action = "exec.page-up"
+	ExecPageDown    Action = "exec.page-down"
+	ExecTop         Action = "exec.top"
+	ExecBottom      Action = "exec.bottom"
+	ExecZoom        Action = "exec.zoom"
+	ExecFailedOnly  Action = "exec.failed-only"
+	ExecAgainFailed Action = "exec.again-failed"
+	ExecAgainAll    Action = "exec.again-all"
+	ExecStop        Action = "exec.stop"
+	ExecEdit        Action = "exec.edit"
 
 	PickerOpen   Action = "picker.open"
 	PickerForget Action = "picker.forget"
@@ -147,8 +147,8 @@ var actions = []Action{
 	ConfigEdit, ConfigPrev, ConfigNext, ConfigReset,
 	LogUndo, LogSync, LogForceSync,
 	ScaleDown, ScaleUp, ScaleErase, ScaleApply,
-	RunWhere, RunHistoryPrev, RunHistoryNext, RunPageUp, RunPageDown, RunTop,
-	RunBottom, RunZoom, RunFailedOnly, RunRerunFailed, RunRerunAll, RunStop, RunEdit,
+	ExecWhere, ExecHistoryPrev, ExecHistoryNext, ExecPageUp, ExecPageDown, ExecTop,
+	ExecBottom, ExecZoom, ExecFailedOnly, ExecAgainFailed, ExecAgainAll, ExecStop, ExecEdit,
 	PickerOpen, PickerForget, PickerBack,
 	SetupNextField, SetupPrevField, SetupNextChoice, SetupPrevChoice,
 	SetupSubmit, SetupCancel,
@@ -160,6 +160,20 @@ var actions = []Action{
 var renamed = map[Action]Action{
 	"home.run":    HomeExec,
 	"home.delete": HomeRemove,
+
+	"run.where":        ExecWhere,
+	"run.history-prev": ExecHistoryPrev,
+	"run.history-next": ExecHistoryNext,
+	"run.page-up":      ExecPageUp,
+	"run.page-down":    ExecPageDown,
+	"run.top":          ExecTop,
+	"run.bottom":       ExecBottom,
+	"run.zoom":         ExecZoom,
+	"run.failed-only":  ExecFailedOnly,
+	"run.rerun-failed": ExecAgainFailed,
+	"run.rerun-all":    ExecAgainAll,
+	"run.stop":         ExecStop,
+	"run.edit":         ExecEdit,
 }
 
 // removed maps actions that no longer exist to where their behavior went,

@@ -135,3 +135,20 @@ func TestBoundListsAKeysActionsWithTheWinnerFirst(t *testing.T) {
 		t.Fatalf("Bound(space) = %v", bound)
 	}
 }
+
+// The run screen became the exec screen, so its actions carry exec's name;
+// an override written for the old names still applies.
+func TestRunScreenOverridesApplyToTheExecScreen(t *testing.T) {
+	keymap := loadDefaults(t, "run.stop K\nrun.rerun-failed ctrl+r\nlog.clear c\n")
+	if !keymap.Is("K", ExecStop) || !keymap.Is("ctrl+r", ExecAgainFailed) {
+		t.Errorf("exec.stop = %v, exec.again-failed = %v", keymap.bindings[ExecStop], keymap.bindings[ExecAgainFailed])
+	}
+	want := []string{
+		"overrides.conf: line 1: run.stop is exec.stop now; its keys apply to exec.stop",
+		"overrides.conf: line 2: run.rerun-failed is exec.again-failed now; its keys apply to exec.again-failed",
+		"overrides.conf: line 3: log.clear was removed: the log lists the actions dv took, which it keeps, so there is nothing to clear",
+	}
+	if strings.Join(keymap.Warnings, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("warnings =\n%s\nwant\n%s", strings.Join(keymap.Warnings, "\n"), strings.Join(want, "\n"))
+	}
+}
