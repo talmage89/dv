@@ -333,3 +333,33 @@ func TestSweepCancelsWhileFetchingAndReturnsWhileWorking(t *testing.T) {
 	}
 	finishAction(t, a, started)
 }
+
+// Sweep removes a branch whose remote branch is gone. Undoing that keeps
+// the branch, so the restored branch must not be a candidate the next sweep
+// removes at once: it comes back tracking nothing, and the message says so.
+func TestAnUndoneSweepRemovalIsNotSweptAgain(t *testing.T) {
+	r := testrepo.New(t, 1)
+	mergedBranch(r, 1, "me/merged")
+	r.Git(r.Main, "fetch", "-q", "--prune")
+	a := newTestApp(t)
+	finishAction(t, a, openSweep(t, a))
+	if entries := sweepEntries(t, a); len(entries) != 1 || entries[0].Kind != pool.ActionRemove {
+		t.Fatalf("entries = %+v, want the sweep's remove", entries)
+	}
+	press(a, keys.Key(keymap.ListBack))
+
+	press(a, keys.Key(keymap.HomeLog))
+	finishAction(t, a, press(a, keys.Key(keymap.LogUndo)))
+	if a.toast == nil || !strings.Contains(a.toast.text, "without its upstream, which is gone from origin") {
+		t.Fatalf("toast = %+v, want it to say the upstream was left off", a.toast)
+	}
+	candidates, err := a.repo.SweepCandidates(a.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, candidate := range candidates {
+		if candidate.Branch == "me/merged" {
+			t.Fatalf("after undoing its sweep, me/merged is a sweep candidate again: %+v", candidate)
+		}
+	}
+}

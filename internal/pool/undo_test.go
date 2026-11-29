@@ -241,6 +241,38 @@ func TestUndoingARemoveRestoresItsUpstream(t *testing.T) {
 	}
 }
 
+// A branch whose remote branch was deleted is a sweep candidate. Undoing
+// its remove must not make it one again by setting an upstream that is
+// gone: the restored branch tracks nothing.
+func TestUndoingARemoveLeavesAGoneUpstreamOff(t *testing.T) {
+	f := newFixture(t, 1)
+	ctx := context.Background()
+	f.branch("me/done")
+	f.git(f.main, "push", "-q", "-u", "origin", "me/done")
+	f.git(f.main, "push", "-q", "origin", "--delete", "me/done")
+	f.git(f.main, "fetch", "-q", "--prune")
+	freed, err := f.repo.Remove(ctx, "me/done", RefuseChanges)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if freed.Upstream == (Upstream{}) {
+		t.Fatal("the remove did not record the upstream")
+	}
+
+	entry := freed.Entry(ActionRemove, "me/done")
+	entry.Time = time.Now()
+	undone, err := f.repo.Undo(ctx, entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if undone.Upstream != (Upstream{}) {
+		t.Fatalf("undone.Upstream = %+v, want none", undone.Upstream)
+	}
+	if branch := f.snap().Branches["me/done"]; branch == nil || branch.Upstream != "" || branch.Gone {
+		t.Fatalf("me/done = %+v, want it restored tracking nothing", branch)
+	}
+}
+
 // A branch of the removed one's name made since is someone's work: the undo
 // leaves it alone.
 func TestUndoingARemoveLeavesANewBranchOfTheSameNameAlone(t *testing.T) {

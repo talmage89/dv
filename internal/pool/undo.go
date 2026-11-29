@@ -103,6 +103,10 @@ type Undone struct {
 	// Done lists the steps that put back what they meant to, in order. An
 	// undo that stopped partway lists fewer steps than UndoSteps.
 	Done []UndoStep
+	// Upstream is the upstream the restored branch tracks again: zero when
+	// it had none, or when the remote branch it tracked is gone, which would
+	// make the branch a sweep candidate again.
+	Upstream Upstream
 }
 
 // UndoEntry is the action log entry for having undone action as far as
@@ -156,7 +160,7 @@ func (r *Repo) Undo(ctx context.Context, action Action) (Undone, error) {
 		var err error
 		switch step {
 		case RestoreBranch:
-			err = r.restoreBranch(ctx, action.Branch, action.Commit, action.Upstream)
+			undone.Upstream, err = r.restoreBranch(ctx, action.Branch, action.Commit, action.Upstream)
 			if err == nil {
 				putBack = append(putBack, "restored "+action.Branch+" at "+ShortCommit(action.Commit))
 			}
@@ -185,34 +189,50 @@ func (r *Repo) Undo(ctx context.Context, action Action) (Undone, error) {
 	return undone, nil
 }
 
-// restoreBranch creates branch at commit, with upstream unless that is
-// zero. A branch already there at that commit needs nothing; one at another
-// commit is someone else's work, which dv leaves alone.
-func (r *Repo) restoreBranch(ctx context.Context, branch, commit string, upstream Upstream) error {
+// restoreBranch creates branch at commit, tracking upstream while that
+// remote branch still exists, and returns the upstream it tracks. A branch
+// already there at that commit needs nothing; one at another commit is
+// someone else's work, which dv leaves alone.
+func (r *Repo) restoreBranch(ctx context.Context, branch, commit string, upstream Upstream) (Upstream, error) {
 	poolChange.Lock()
 	defer poolChange.Unlock()
 	existing, err := gitx.Run(ctx, r.Main, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
 	switch {
 	case err == nil && existing == commit:
-		return nil
+		return Upstream{}, nil
 	case err == nil:
-		return fmt.Errorf("restore %s: a branch of that name exists again, at %s", branch, ShortCommit(existing))
+		return Upstream{}, fmt.Errorf("restore %s: a branch of that name exists again, at %s", branch, ShortCommit(existing))
 	}
 	if _, err := gitx.Run(ctx, r.Main, "branch", branch, commit); err != nil {
-		return fmt.Errorf("restore %s at %s: %s", branch, ShortCommit(commit), gitx.Message(err))
+		return Upstream{}, fmt.Errorf("restore %s at %s: %s", branch, ShortCommit(commit), gitx.Message(err))
 	}
 	if upstream == (Upstream{}) {
-		return nil
+		return Upstream{}, nil
 	}
+	return r.trackAgain(ctx, branch, commit, upstream)
+}
+
+// trackAgain sets upstream as restored branch's upstream, and takes it off
+// again when git finds that remote branch gone, as it finds a branch whose
+// remote branch was deleted. It returns the upstream branch tracks.
+func (r *Repo) trackAgain(ctx context.Context, branch, commit string, upstream Upstream) (Upstream, error) {
+	withoutUpstream := branch + " is restored at " + ShortCommit(commit) + " without its upstream"
 	for key, value := range map[string]string{"remote": upstream.Remote, "merge": upstream.Merge} {
 		if _, err := gitx.Run(ctx, r.Main, "config", "--local", "branch."+branch+"."+key, value); err != nil {
-			return &Remains{
-				Failure: fmt.Errorf("set the upstream of %s: %s", branch, gitx.Message(err)),
-				Left:    branch + " is restored at " + ShortCommit(commit) + " without its upstream",
-			}
+			return Upstream{}, &Remains{Failure: fmt.Errorf("set the upstream of %s: %s", branch, gitx.Message(err)), Left: withoutUpstream}
 		}
 	}
-	return nil
+	track, err := gitx.Run(ctx, r.Main, "for-each-ref", "--format=%(upstream:track,nobracket)", "refs/heads/"+branch)
+	if err == nil && track != "gone" {
+		return upstream, nil
+	}
+	if _, unsetErr := gitx.Run(ctx, r.Main, "branch", "--unset-upstream", branch); unsetErr != nil {
+		return upstream, &Remains{
+			Failure: fmt.Errorf("take off the upstream of %s, which is gone: %s", branch, gitx.Message(unsetErr)),
+			Left:    branch + " is restored tracking a remote branch that is gone, so a sweep removes it",
+		}
+	}
+	return Upstream{}, nil
 }
 
 // checkOutAgain checks branch out into worktree when that is a free pool
