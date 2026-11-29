@@ -847,12 +847,15 @@ func (s *session) scale(r *pool.Repo, args []string) int {
 		fmt.Println("created", slot.Path)
 	}
 	for _, sl := range plan.Remove {
-		if err := r.RemoveSlot(s.ctx, sl); err != nil {
+		removed, err := r.RemoveSlot(s.ctx, sl)
+		if err != nil {
 			fmt.Fprintln(os.Stderr, "dv:", err)
 			code = 1
 			continue
 		}
-		fmt.Println("removed", sl.Path)
+		if removed {
+			fmt.Println("removed", sl.Path)
+		}
 	}
 	if plan.Shortfall > 0 {
 		fmt.Fprintf(os.Stderr, "dv: kept %d worktrees that hold branches, have changes, or run Claude\n", plan.Shortfall)

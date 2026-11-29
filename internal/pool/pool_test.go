@@ -406,8 +406,12 @@ func TestPlanScale(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := f.repo.RemoveSlot(ctx, down.Remove[0]); err != nil {
-		t.Fatal(err)
+	if removed, err := f.repo.RemoveSlot(ctx, down.Remove[0]); err != nil || !removed {
+		t.Fatalf("removing %s: %v, %v", down.Remove[0].Name, removed, err)
+	}
+	// A slot already gone from the pool needs nothing, and nothing is removed.
+	if removed, err := f.repo.RemoveSlot(ctx, down.Remove[0]); err != nil || removed {
+		t.Fatalf("removing %s again: %v, %v", down.Remove[0].Name, removed, err)
 	}
 	if got, want := slotNames(f.snap()), slotNames(predicted); got != want {
 		t.Fatalf("slots = %s; the prediction said %s", got, want)
@@ -441,7 +445,7 @@ func TestRemoveSlotJudgesTheSlotAgainWhenItsTurnComes(t *testing.T) {
 	f.write(f.dir, filepath.Base(testrepo.ClaudeAgentsPath(f.dir)), `[{"pid": 1, "cwd": "`+f.slot(2)+`", "kind": "interactive", "status": "busy"}]`)
 	failures := map[string]string{}
 	for _, planned := range plan.Remove {
-		if err := f.repo.RemoveSlot(ctx, planned); err != nil {
+		if _, err := f.repo.RemoveSlot(ctx, planned); err != nil {
 			failures[planned.Name] = err.Error()
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -74,10 +75,20 @@ func (s *configScreen) applyPoolSize(a *App) tea.Cmd {
 // resizePool is the action that adds and removes the plan's worktrees.
 // Adding fetches the base ref first, which every worktree added needs; each
 // worktree added or removed after that stands alone, and the worktrees
-// added get .env and .claude synced into them last.
+// added get .env and .claude synced into them last. The action log gets an
+// entry, as scale's, for each worktree added or removed.
 func resizePool(a *App, plan pool.ScalePlan) action {
 	const verb = "scaling"
 	repo := a.repo
+	// The steps' work runs in turn on one goroutine, so done reads every
+	// entry the work failed to record.
+	var unrecorded []error
+	record := func(kind pool.ActionKind, worktree string) {
+		entry := pool.Action{Time: time.Now(), Kind: kind, By: pool.ActionScale, Worktree: worktree}
+		if err := repo.RecordAction(entry); err != nil {
+			unrecorded = append(unrecorded, err)
+		}
+	}
 	var steps []step
 	if len(plan.Add) > 0 {
 		steps = append(steps, step{row: poolSizeRow, verb: verb, work: func(ctx context.Context) opResult { return opResult{err: repo.PrepareAdd(ctx)} }})
@@ -95,6 +106,7 @@ func resizePool(a *App, plan pool.ScalePlan) action {
 				if err := repo.AddSlot(ctx, slot.Path); err != nil {
 					return opResult{err: err}
 				}
+				record(pool.ActionAddWorktree, slot.Path)
 				added = append(added, slot.Path)
 				return opResult{touched: []string{slot.Path}}
 			},
@@ -106,7 +118,13 @@ func resizePool(a *App, plan pool.ScalePlan) action {
 			verb:        verb,
 			independent: true,
 			edits:       []pool.Edit{pool.SlotRemoved(slot)},
-			work:        func(ctx context.Context) opResult { return opResult{err: repo.RemoveSlot(ctx, slot)} },
+			work: func(ctx context.Context) opResult {
+				removed, err := repo.RemoveSlot(ctx, slot)
+				if removed {
+					record(pool.ActionRemoveWorktree, slot.Path)
+				}
+				return opResult{err: err}
+			},
 		})
 	}
 	var report pool.SyncReport
@@ -136,13 +154,16 @@ func resizePool(a *App, plan pool.ScalePlan) action {
 					failed++
 				}
 			}
+			scaled := "Scaled to " + plural(plan.Target, "worktree", "worktrees")
 			switch {
 			case failed > 0:
 				a.notify(levelError, fmt.Sprintf("%d of %d worktree changes failed; %s shows why", failed, changes, keys.Key(keymap.HomeLog)))
+			case len(unrecorded) > 0:
+				a.notify(levelWarn, fmt.Sprintf("%s, but dv could not record %d of the changes in the action log: %v", scaled, len(unrecorded), unrecorded[0]))
 			case len(report.Issues) > 0:
-				a.notify(levelWarn, "Scaled to "+plural(plan.Target, "worktree", "worktrees")+"; sync reported issues")
+				a.notify(levelWarn, scaled+"; sync reported issues")
 			default:
-				a.notify(levelInfo, "Scaled to "+plural(plan.Target, "worktree", "worktrees"))
+				a.notify(levelInfo, scaled)
 			}
 			return nil
 		},

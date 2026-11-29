@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -175,6 +176,38 @@ func TestPoolSizeRowRemovesOnlyFreeWorktrees(t *testing.T) {
 		if _, err := os.Stat(r.Slot(slot)); (err == nil) != kept {
 			t.Errorf("dev-%d: kept %v, want %v", slot, err == nil, kept)
 		}
+	}
+}
+
+// The pool size row records each worktree it adds or removes in the action
+// log, as scale's, so the log shows them.
+func TestThePoolSizeRowRecordsItsChangesAsScales(t *testing.T) {
+	r := testrepo.New(t, 1)
+	a, _ := openConfig(t)
+	runToRest(a, a.refreshStatuses(nil))
+	press(a, "right", "right")
+	finishAction(t, a, press(a, keys.Key(keymap.ConfigEdit)))
+	runToRest(a, a.refreshStatuses(nil))
+	press(a, "down", "up", "left")
+	finishAction(t, a, press(a, keys.Key(keymap.ConfigEdit)))
+
+	actions, err := a.repo.Actions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, action := range slices.Backward(actions) {
+		got = append(got, fmt.Sprintf("%s by %s %s", action.Kind, action.By, filepath.Base(action.Worktree)))
+		if action.Time.IsZero() || action.Branch != "" {
+			t.Errorf("entry %+v", action)
+		}
+	}
+	want := "add-worktree by scale dev-2, add-worktree by scale dev-3, remove-worktree by scale dev-3"
+	if strings.Join(got, ", ") != want {
+		t.Fatalf("the action log holds %q, want %q", got, want)
+	}
+	if _, err := os.Stat(r.Slot(3)); err == nil {
+		t.Fatal("dev-3 was not removed")
 	}
 }
 
