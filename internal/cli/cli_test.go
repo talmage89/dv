@@ -428,6 +428,11 @@ func TestExecRunsInEveryWorktree(t *testing.T) {
 	if code, _, _ := run(t, "exec"); code != 2 {
 		t.Fatalf("dv exec without a command: exit %d", code)
 	}
+	// It hands each command the environment the exec screen does.
+	code, stdout, stderr := run(t, "exec", "-x", "dev-2", "sh", "-c", `echo "$DV_WORKTREE|$DV_BRANCH|$DV_MAIN|$DV_ROOT"`)
+	if want := r.Main + "|main|" + r.Main + "|" + r.Root + "\n" + r.Slot(1) + "||" + r.Main + "|" + r.Root + "\n"; code != 0 || stdout != want {
+		t.Fatalf("dv exec: exit %d, stdout %q, stderr %q, want %q", code, stdout, stderr, want)
+	}
 }
 
 func TestLogListsActionsNewestFirst(t *testing.T) {

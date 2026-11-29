@@ -596,8 +596,7 @@ func (s *session) exec(r *pool.Repo, args []string) int {
 		cmd := exec.CommandContext(s.ctx, args[0], args[1:]...)
 		cmd.Dir = sl.Path
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-		cmd.Env = append(os.Environ(), "DV_WORKTREE="+sl.Path, "DV_BRANCH="+sl.Branch,
-			"DV_MAIN="+r.Main, "DV_ROOT="+r.Root)
+		cmd.Env = r.CommandEnv(sl.Path, sl.Branch)
 		if err := cmd.Run(); err != nil {
 			failed++
 			fmt.Fprintf(os.Stderr, "dv: %s: %v\n", sl.Name, err)
