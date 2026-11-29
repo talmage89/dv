@@ -245,7 +245,7 @@ func TestUpgradeChangesNothingAUserSees(t *testing.T) {
 			if want := []string{r.Slot(1), r.Slot(2), r.Slot(3)}; snap.Main.Path != r.Main || !slices.Equal(slots, want) {
 				t.Fatalf("snapshot: main %s, free %v; want %s, %v", snap.Main.Path, slots, r.Main, want)
 			}
-			if free, err := freeSlot(context.Background(), snap, slotSessions(context.Background(), snap)); err != nil || free.Path != r.Slot(1) {
+			if free, err := freeSlot(context.Background(), snap, slotSessions(context.Background(), snap), nil); err != nil || free.Path != r.Slot(1) {
 				t.Fatalf("the next free worktree is %s, %v", free.Path, err)
 			}
 

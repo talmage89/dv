@@ -452,7 +452,7 @@ func isSubcommand(name string) bool {
 // --- subcommands -------------------------------------------------------------------
 
 func (s *session) checkout(r *pool.Repo, branch string) int {
-	res, err := r.Checkout(s.ctx, branch)
+	res, err := r.Checkout(s.ctx, branch, r.NearnessTo(s.ctx, "refs/heads/"+branch))
 	if err != nil {
 		return fail(err)
 	}
@@ -479,7 +479,7 @@ func (s *session) newBranch(r *pool.Repo, args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: dv new [--base <ref>] <branch>")
 		return 2
 	}
-	path, err := r.NewBranch(s.ctx, fs.Arg(0), *base)
+	path, err := r.NewBranch(s.ctx, fs.Arg(0), *base, r.NearnessTo(s.ctx, cmp.Or(*base, r.Base)))
 	if err != nil {
 		return fail(err)
 	}

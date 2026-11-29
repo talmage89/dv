@@ -69,12 +69,12 @@ func TestNextFreeSlotAgreesWithTheSlotCheckoutChooses(t *testing.T) {
 	}
 	sessions := Sessions(ctx, []string{f.slot(3)})
 
-	predicted, ok := snap.NextFreeSlot(statuses, sessions)
+	predicted, ok := snap.NextFreeSlot(statuses, sessions, nil)
 	if !ok || predicted.Path != f.slot(4) {
 		t.Fatalf("predicted %v, %v; want dev-4", predicted.Path, ok)
 	}
 	f.branch("me/next")
-	if actual, err := f.repo.Checkout(ctx, "me/next"); err != nil || actual.Path != predicted.Path {
+	if actual, err := f.repo.Checkout(ctx, "me/next", nil); err != nil || actual.Path != predicted.Path {
 		t.Fatalf("checkout chose %v, %v; the prediction said %s", actual.Path, err, predicted.Path)
 	}
 }

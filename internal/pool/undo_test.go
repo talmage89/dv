@@ -119,14 +119,14 @@ func TestSlotToCheckOutAgainPrefersTheWorktreeTheActionFreed(t *testing.T) {
 		Slots: []Slot{{Path: "/p/dev-1", Num: 1}, {Path: "/p/dev-2", Num: 2}},
 	}
 	statuses := map[string]Status{"/p/dev-1": clean, "/p/dev-2": clean}
-	if slot, free := snap.SlotToCheckOutAgain("/p/dev-2", statuses, nil); !free || slot.Path != "/p/dev-2" {
+	if slot, free := snap.SlotToCheckOutAgain("/p/dev-2", statuses, nil, nil); !free || slot.Path != "/p/dev-2" {
 		t.Errorf("with the freed worktree free: %s, %v", slot.Path, free)
 	}
 	busy := map[string][]Session{"/p/dev-2": {{Activity: ActivityIdle}}}
-	if slot, free := snap.SlotToCheckOutAgain("/p/dev-2", statuses, busy); !free || slot.Path != "/p/dev-1" {
+	if slot, free := snap.SlotToCheckOutAgain("/p/dev-2", statuses, busy, nil); !free || slot.Path != "/p/dev-1" {
 		t.Errorf("with a session in the freed worktree: %s, %v", slot.Path, free)
 	}
-	if slot, free := snap.SlotToCheckOutAgain("/p/main", statuses, nil); !free || slot.Path != "/p/dev-1" {
+	if slot, free := snap.SlotToCheckOutAgain("/p/main", statuses, nil, nil); !free || slot.Path != "/p/dev-1" {
 		t.Errorf("for the main worktree: %s, %v", slot.Path, free)
 	}
 }
@@ -142,7 +142,7 @@ func TestUndoingADetachPutsTheBranchAndItsChangesBack(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	undone, err := f.repo.Undo(ctx, workEntry(ActionDetach, freed))
+	undone, err := f.repo.Undo(ctx, workEntry(ActionDetach, freed), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestUndoingADetachUsesAnotherWorktreeWhenItsOwnIsTaken(t *testing.T) {
 	}
 	f.git(f.slot(1), "checkout", "-q", "-b", "me/other", "origin/main")
 
-	undone, err := f.repo.Undo(ctx, workEntry(ActionDetach, freed))
+	undone, err := f.repo.Undo(ctx, workEntry(ActionDetach, freed), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func TestUndoNeverAppliesAStashIntoAWorktreeWithChanges(t *testing.T) {
 	}
 	entry := workEntry(ActionDetach, freed)
 
-	_, err = f.repo.Undo(ctx, entry)
+	_, err = f.repo.Undo(ctx, entry, nil)
 	if err == nil || !strings.Contains(err.Error(), "git stash apply --index "+freed.Stash) {
 		t.Fatalf("err = %v, want it to say how to apply the stash once the worktree is clean", err)
 	}
@@ -202,14 +202,14 @@ func TestUndoNeverAppliesAStashIntoAWorktreeWithChanges(t *testing.T) {
 		t.Fatalf("dev-1 =\n%s\nwant only the hook's file: the stash must not be applied over it", status)
 	}
 
-	retried, err := f.repo.Undo(ctx, entry)
+	retried, err := f.repo.Undo(ctx, entry, nil)
 	if err == nil || len(LeftBehind(err)) != 0 || len(retried.Changed) != 0 || !slices.Equal(retried.Done, []UndoStep{CheckOutAgain}) {
 		t.Fatalf("a retry with the stray file still there: %+v, %v; want it to change nothing and say nothing was put back", retried, err)
 	}
 
 	os.Remove(filepath.Join(hooks, "post-checkout"))
 	os.Remove(filepath.Join(f.slot(1), "stray.txt"))
-	finished, err := f.repo.Undo(ctx, entry)
+	finished, err := f.repo.Undo(ctx, entry, nil)
 	if err != nil {
 		t.Fatalf("undoing again: %v", err)
 	}
@@ -228,7 +228,7 @@ func TestAStepThatFailedPartwayCountsAsDone(t *testing.T) {
 	f := newFixture(t, 1)
 	ctx := context.Background()
 	f.branch("me/work")
-	if _, err := f.repo.Checkout(ctx, "me/work"); err != nil {
+	if _, err := f.repo.Checkout(ctx, "me/work", nil); err != nil {
 		t.Fatal(err)
 	}
 	freed, err := f.repo.Park(ctx, "me/work", RefuseChanges)
@@ -239,7 +239,7 @@ func TestAStepThatFailedPartwayCountsAsDone(t *testing.T) {
 	f.write(common, "config.lock", "")
 
 	entry := workEntry(ActionPark, freed)
-	undone, err := f.repo.Undo(ctx, entry)
+	undone, err := f.repo.Undo(ctx, entry, nil)
 	if left := LeftBehind(err); len(left) != 1 || !strings.Contains(left[0], "still marked parked") {
 		t.Fatalf("err = %v, want it to say the park mark stayed", err)
 	}
@@ -265,7 +265,7 @@ func TestUndoingARemoveRestoresTheBranchAtItsCommit(t *testing.T) {
 		t.Fatalf("freed.Commit = %s, want the tip %s", freed.Commit, tip)
 	}
 
-	if _, err := f.repo.Undo(ctx, workEntry(ActionRemove, freed)); err != nil {
+	if _, err := f.repo.Undo(ctx, workEntry(ActionRemove, freed), nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.git(f.main, "rev-parse", "me/work"); got != tip {
@@ -280,7 +280,7 @@ func TestUndoingARemoveRestoresItsUpstream(t *testing.T) {
 	f := newFixture(t, 1)
 	ctx := context.Background()
 	f.branch("me/done")
-	if _, err := f.repo.Checkout(ctx, "me/done"); err != nil {
+	if _, err := f.repo.Checkout(ctx, "me/done", nil); err != nil {
 		t.Fatal(err)
 	}
 	f.git(f.slot(1), "push", "-q", "-u", "origin", "me/done")
@@ -295,7 +295,7 @@ func TestUndoingARemoveRestoresItsUpstream(t *testing.T) {
 
 	entry := freed.Entry(ActionRemove, "me/done")
 	entry.Time = time.Now()
-	if _, err := f.repo.Undo(ctx, entry); err != nil {
+	if _, err := f.repo.Undo(ctx, entry, nil); err != nil {
 		t.Fatal(err)
 	}
 	if branch := f.snap().Branches["me/done"]; branch == nil || branch.Upstream != "origin/me/done" || branch.Gone {
@@ -323,7 +323,7 @@ func TestUndoingARemoveLeavesAGoneUpstreamOff(t *testing.T) {
 
 	entry := freed.Entry(ActionRemove, "me/done")
 	entry.Time = time.Now()
-	undone, err := f.repo.Undo(ctx, entry)
+	undone, err := f.repo.Undo(ctx, entry, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,7 +354,7 @@ func TestUndoingARemoveOfAParkedBranchParksItAgain(t *testing.T) {
 
 	entry := freed.Entry(ActionRemove, "me/parked")
 	entry.Time = time.Now()
-	if _, err := f.repo.Undo(ctx, entry); err != nil {
+	if _, err := f.repo.Undo(ctx, entry, nil); err != nil {
 		t.Fatal(err)
 	}
 	if branch := f.snap().Branches["me/parked"]; branch == nil || !branch.Parked {
@@ -373,7 +373,7 @@ func TestUndoingARemoveLeavesANewBranchOfTheSameNameAlone(t *testing.T) {
 	f.git(f.main, "commit", "-qm", "other")
 	removed := Action{Kind: ActionRemove, Branch: "me/x", Commit: f.git(f.main, "rev-parse", "HEAD")}
 
-	_, err := f.repo.Undo(ctx, removed)
+	_, err := f.repo.Undo(ctx, removed, nil)
 	if err == nil || !strings.Contains(err.Error(), "exists again") {
 		t.Fatalf("err = %v, want the existing branch named", err)
 	}
@@ -384,7 +384,7 @@ func TestUndoingARemoveLeavesANewBranchOfTheSameNameAlone(t *testing.T) {
 
 func TestUndoingACheckoutHasNothingToDo(t *testing.T) {
 	f := newFixture(t, 1)
-	if _, err := f.repo.Undo(context.Background(), Action{Kind: ActionCheckout, Branch: "main"}); !errors.Is(err, ErrNothingToUndo) {
+	if _, err := f.repo.Undo(context.Background(), Action{Kind: ActionCheckout, Branch: "main"}, nil); !errors.Is(err, ErrNothingToUndo) {
 		t.Fatalf("err = %v, want ErrNothingToUndo", err)
 	}
 }

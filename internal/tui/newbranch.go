@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"strings"
 
@@ -87,14 +88,16 @@ func (s *newBranchScreen) submit(a *App) tea.Cmd {
 	repo := a.repo
 	if a.snap.Branches[name] != nil {
 		// Already exists: open it rather than fail.
-		checkout := step{row: name, verb: "checking out", work: checkoutWork(repo, name, "Opened "+name), after: s.showFailure}
+		nearness := a.nearnessTo(a.snap.Branches[name].Commit)
+		checkout := step{row: name, verb: "checking out", work: checkoutWork(repo, name, "Opened "+name, nearness), after: s.showFailure}
 		return a.runOp(action{label: "checking out " + name, steps: []step{checkout}})
 	}
+	nearness := a.nearnessToRef(cmp.Or(base, repo.Base))
 	create := step{
 		row:  name,
 		verb: "creating",
 		work: func(ctx context.Context) opResult {
-			path, err := repo.NewBranch(ctx, name, base)
+			path, err := repo.NewBranch(ctx, name, base, nearness)
 			if err != nil {
 				return opResult{err: friendly(err)}
 			}

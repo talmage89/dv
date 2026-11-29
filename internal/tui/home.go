@@ -416,8 +416,12 @@ func (h *homeScreen) activate(a *App) tea.Cmd {
 	if selected.kind == rowRemote {
 		verb = "fetching"
 	}
-	checkout := step{row: name, verb: verb, work: checkoutWork(a.repo, name, "Checked out "+name)}
-	if slot, ok := a.snap.NextFreeSlot(a.statuses, a.sessions); ok {
+	var nearness pool.Nearness
+	if selected.branch != nil {
+		nearness = a.nearnessTo(selected.branch.Commit)
+	}
+	checkout := step{row: name, verb: verb, work: checkoutWork(a.repo, name, "Checked out "+name, nearness)}
+	if slot, ok := a.snap.NextFreeSlot(a.statuses, a.sessions, nearness); ok {
 		checkout.edits = []pool.Edit{pool.CheckedOut(name, slot.Path)}
 	}
 	return a.runOp(action{label: verb + " " + name, steps: []step{checkout}})

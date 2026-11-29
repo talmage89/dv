@@ -113,12 +113,12 @@ func (s *logScreen) undo(a *App) tea.Cmd {
 		a.notify(levelNote, "Already undone")
 		return nil
 	}
-	repo := a.repo
+	repo, nearness := a.repo, a.nearnessTo(entry.Commit)
 	undoStep := step{
 		row:  entry.Branch,
 		verb: "undoing",
 		work: func(ctx context.Context) opResult {
-			undone, err := repo.Undo(ctx, entry)
+			undone, err := repo.Undo(ctx, entry, nearness)
 			var res opResult
 			if undone.Worktree != "" {
 				res.touched = []string{undone.Worktree}
@@ -142,7 +142,7 @@ func (s *logScreen) undo(a *App) tea.Cmd {
 		},
 	}
 	checksOutAgain := slices.Contains(entry.UndoSteps(), pool.CheckOutAgain)
-	if slot, free := a.snap.SlotToCheckOutAgain(entry.Worktree, a.statuses, a.sessions); checksOutAgain && free {
+	if slot, free := a.snap.SlotToCheckOutAgain(entry.Worktree, a.statuses, a.sessions, nearness); checksOutAgain && free {
 		undoStep.edits = []pool.Edit{pool.CheckedOut(entry.Branch, slot.Path)}
 	}
 	return a.runOp(action{label: "undoing " + string(entry.Kind) + " " + entry.Branch, steps: []step{undoStep}})

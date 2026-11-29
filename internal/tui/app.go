@@ -155,6 +155,16 @@ type App struct {
 	agents        bool // an agent runtime is installed, so the home list shows the sessions column
 	issues        []pool.SyncIssue
 
+	// filesApart counts, for a free worktree's HEAD and a commit a checkout
+	// might put there, the files that differ, as the background measures of
+	// nearness found them; refCommits are the commits the base and the jump
+	// places' refs pointed at when last resolved, which is still to do again
+	// unless refsResolved. measuring is set while a measure runs.
+	filesApart   map[pool.CommitPair]int
+	refCommits   map[string]string
+	refsResolved bool
+	measuring    bool
+
 	w, h  int
 	stack []screen
 	modal *modal
@@ -212,6 +222,7 @@ func newApp(ctx context.Context, cfg *config.Config, repo *pool.Repo, opts Optio
 	a := newAppShowing(ctx, cfg, opts, newHome())
 	a.repo = repo
 	a.fresh = map[string]bool{}
+	a.filesApart = map[pool.CommitPair]int{}
 	a.sessions = cache.Sessions
 	a.agents = agentRuntimeInstalled()
 	a.observed.snap, a.observed.statuses, a.observed.passes = snap, cache.Statuses, map[string]int{}
@@ -292,7 +303,7 @@ func (a *App) watchPool() tea.Cmd {
 	if !a.inContext() {
 		return nil
 	}
-	return tea.Batch(a.loadSessions(), a.refreshStatuses(nil), a.maybeFetch(false), a.syncCmd(pool.SyncAuto))
+	return tea.Batch(a.loadSessions(), a.refreshStatuses(nil), a.maybeFetch(false), a.syncCmd(pool.SyncAuto), a.measureNearness())
 }
 
 // rereadPool reads an open context's worktrees and sessions again. Outside
@@ -410,9 +421,12 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case snapshotMsg:
 		if msg.err != nil {
 			a.notify(levelError, "dv could not read the pool again: "+msg.err.Error())
-		} else {
-			a.observeSnapshot(msg.snap, msg.read)
+			return a, nil
 		}
+		a.observeSnapshot(msg.snap, msg.read)
+		return a, a.measureNearness()
+	case nearnessMeasuredMsg:
+		a.tookNearness(msg)
 	case statusMsg:
 		a.observeStatus(msg.path, msg.st, msg.pass)
 		a.fresh[msg.path] = true
@@ -430,7 +444,7 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.fetchErr = msg.err.Error()
 			return a, a.routeSweep(msg)
 		}
-		a.fetchErr = ""
+		a.fetchErr, a.refsResolved = "", false
 		return a, tea.Batch(a.reloadSnapshot(), a.routeSweep(msg))
 	case sweepFetchMsg, sweepListMsg, sweepCloseMsg:
 		return a, a.routeSweep(msg)

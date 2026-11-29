@@ -160,8 +160,8 @@ func (a *App) takeSettings(msg configSavedMsg) tea.Cmd {
 		a.notify(levelError, msg.err.Error())
 		return nil
 	}
-	a.cfg, a.repo = msg.repo.Config, msg.repo
+	a.cfg, a.repo, a.refsResolved = msg.repo.Config, msg.repo, false
 	a.replaceSnapshot(msg.snap)
 	a.notify(levelInfo, msg.toast)
-	return tea.Batch(a.loadSessions(), a.refreshStatuses(nil), a.startAnimation())
+	return tea.Batch(a.loadSessions(), a.refreshStatuses(nil), a.startAnimation(), a.measureNearness())
 }

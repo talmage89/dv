@@ -128,20 +128,29 @@ func (s *Snapshot) eachSlot(visit func(*Slot)) {
 // NextFreeSlot returns the worktree the next checkout would land in, judged
 // from the caller's latest statuses and sessions rather than fresh reads, so
 // an interface can show it before git runs; a worktree whose status is not
-// known yet counts as clean. Checkout decides for real, by the same rule.
-func (s *Snapshot) NextFreeSlot(statuses map[string]Status, sessions map[string][]Session) (Slot, bool) {
-	return s.firstFreeSlot(sessions, func(path string) Status { return statuses[path] })
+// known yet counts as clean. Checkout decides for real, by the same rule and
+// the nearness the caller hands both.
+func (s *Snapshot) NextFreeSlot(statuses map[string]Status, sessions map[string][]Session, nearness Nearness) (Slot, bool) {
+	return s.nearestFreeSlot(nearness, sessions, func(path string) Status { return statuses[path] })
 }
 
-// firstFreeSlot returns the lowest-numbered slot that is detached, present on
-// disk, clean by statusOf, and has no agent session running.
-func (s *Snapshot) firstFreeSlot(sessions map[string][]Session, statusOf func(path string) Status) (Slot, bool) {
+// nearestFreeSlot returns, of the slots that are detached, present on disk,
+// clean by statusOf, and have no agent session running, the nearest by
+// nearness: the one with fewest files to change, any of known nearness before
+// one of unknown, and the lowest-numbered of equals. It asks statusOf about
+// the nearest first and stops at the first clean one, since a fresh status
+// is the costly part.
+func (s *Snapshot) nearestFreeSlot(nearness Nearness, sessions map[string][]Session, statusOf func(path string) Status) (Slot, bool) {
+	var candidates []Slot
 	for _, slot := range s.Slots {
 		holdsBranch := !slot.Detached()
 		hasSession := len(sessions[slot.Path]) > 0
-		if holdsBranch || slot.Missing || hasSession {
-			continue
+		if !holdsBranch && !slot.Missing && !hasSession {
+			candidates = append(candidates, slot)
 		}
+	}
+	slices.SortStableFunc(candidates, func(a, b Slot) int { return nearness.compare(a.Head, b.Head) })
+	for _, slot := range candidates {
 		status := statusOf(slot.Path)
 		clean := status.Err == "" && !status.Dirty
 		if clean {
