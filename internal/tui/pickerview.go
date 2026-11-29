@@ -23,7 +23,7 @@ func (p *pickerScreen) view(a *App, w, h int) string {
 	settings := tildify(p.settingsIn, a.home)
 	body := []string{spreadOrLeft(stMuted.Render("contexts, most recently opened first"), stMuted.Render(settings), inner), ""}
 	if p.loadErr != nil {
-		body = append(body, wrap(stErr.Render(p.loadErr.Error()), inner)...)
+		body = append(body, wrapLong(stErr.Render(p.loadErr.Error()), inner)...)
 		body = append(body, "")
 	}
 
@@ -147,10 +147,11 @@ func (p *pickerScreen) countsOf(row pickerRow, room int) string {
 	return ""
 }
 
-// detail is what the lines under the list say about the selected row.
+// detail is what the lines under the list say about the selected row,
+// wrapped without splitting a word or a path that fits on a line.
 func (p *pickerScreen) detail(a *App, row pickerRow, w int) []string {
 	var lines []string
-	add := func(text string) { lines = append(lines, wrap(text, w)...) }
+	add := func(text string) { lines = append(lines, wrapLong(text, w)...) }
 	switch row.kind {
 	case rowSetUpHere:
 		add(stMuted.Render("This directory is a git clone that dv does not manage yet."))
@@ -182,7 +183,7 @@ func (p *pickerScreen) detail(a *App, row pickerRow, w int) []string {
 				about += more
 			}
 		}
-		lines = append(lines, truncate(about, w))
+		add(about)
 		add(stMuted.Render("dv opens " + row.name() + " " + opensFrom(registration.OpensFrom(), a.home) + "."))
 	}
 	return lines

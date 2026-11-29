@@ -5,11 +5,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/talmage89/dv/internal/config"
 	"github.com/talmage89/dv/internal/testrepo"
@@ -377,6 +379,37 @@ func TestThePickerShortensItsCountsWhenNarrow(t *testing.T) {
 		row := strings.Join(strings.Fields(lineWith(t, assertFrame(t, a), "my-project")), " ")
 		if row != want {
 			t.Errorf("at %d columns my-project's row = %q, want %q", columns, row, want)
+		}
+	}
+}
+
+// The lines under the list wrap without splitting a word or a path at any
+// width: every word they show is a whole word of what they say, unless that
+// word is wider than a line, and none is cut short.
+func TestThePickerDetailLinesKeepWordsWhole(t *testing.T) {
+	_, unregistered := twoContexts(t)
+	docs := filepath.Join(filepath.Dir(unregistered.Main), "docs-site")
+	if err := os.Rename(docs, docs+"-away"); err != nil {
+		t.Fatal(err)
+	}
+	a := newTestPicker(t, config.InRepository{Main: unregistered.Main})
+	p := a.top().(*pickerScreen)
+	for _, row := range p.rows() {
+		words := strings.Fields(ansi.Strip(strings.Join(p.detail(a, row, 1000), " ")))
+		for columns := 24; columns <= 80; columns++ {
+			lines := p.detail(a, row, columns)
+			for _, line := range lines {
+				plain := ansi.Strip(line)
+				if width(plain) > columns {
+					t.Fatalf("at %d columns, a line under %s is %d wide: %q", columns, row.key(), width(plain), plain)
+				}
+				for _, shown := range strings.Fields(plain) {
+					tooWide := slices.ContainsFunc(words, func(word string) bool { return width(word) > columns && strings.Contains(word, shown) })
+					if !slices.Contains(words, shown) && !tooWide {
+						t.Errorf("at %d columns, the lines under %s show %q, part of a word:\n%s", columns, row.key(), shown, ansi.Strip(strings.Join(lines, "\n")))
+					}
+				}
+			}
 		}
 	}
 }
