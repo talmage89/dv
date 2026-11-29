@@ -432,6 +432,9 @@ type toast struct {
 	text  string
 	level level
 	until time.Time
+	// on is the screen on top when the message came, which alone shows it:
+	// opening another screen, or leaving that one, hides it.
+	on screen
 }
 
 func (t *toast) render() string {

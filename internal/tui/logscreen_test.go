@@ -254,6 +254,41 @@ func TestTheLogHasNothingToUndoForACheckout(t *testing.T) {
 	if a.toast == nil || a.toast.text != "Nothing to undo for this entry" || a.working() != 0 {
 		t.Fatalf("toast %+v, %d working", a.toast, a.working())
 	}
+
+	// The message belongs to the log: neither home nor config shows it.
+	press(a, keys.Key(keymap.ListBack))
+	if out := assertFrame(t, a); strings.Contains(out, "Nothing to undo") {
+		t.Fatalf("home shows the log's message:\n%s", out)
+	}
+	press(a, keys.Key(keymap.HomeConfig))
+	if out := assertFrame(t, a); strings.Contains(out, "Nothing to undo") {
+		t.Fatalf("config shows the log's message:\n%s", out)
+	}
+}
+
+// A note on how keys work goes once the person types into the search, and
+// a message from home goes once another screen opens.
+func TestHomesMessagesGoWhenThePersonMovesOn(t *testing.T) {
+	testrepo.New(t, 1)
+	a := newTestApp(t)
+	press(a, "esc", "M")
+	if out := assertFrame(t, a); !strings.Contains(out, "Main and fresh are jump places now") {
+		t.Fatalf("M does not say where main went:\n%s", out)
+	}
+	press(a, keys.Key(keymap.HomeSearch), "x")
+	if out := assertFrame(t, a); strings.Contains(out, "Main and fresh are jump places now") {
+		t.Fatalf("the note on M stayed while the person typed:\n%s", out)
+	}
+
+	a.notify(levelInfo, "Parked me/feature")
+	press(a, "esc", keys.Key(keymap.HomeLog))
+	if out := assertFrame(t, a); strings.Contains(out, "Parked me/feature") {
+		t.Fatalf("the log shows home's message:\n%s", out)
+	}
+	press(a, keys.Key(keymap.ListBack))
+	if out := assertFrame(t, a); strings.Contains(out, "Parked me/feature") {
+		t.Fatalf("home's message came back after another screen opened:\n%s", out)
+	}
 }
 
 // The log keeps sync issues in view, as the screen it replaced did.

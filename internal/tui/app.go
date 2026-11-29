@@ -469,8 +469,10 @@ func (a *App) startAnimation() tea.Cmd {
 
 func (a *App) top() screen { return a.stack[len(a.stack)-1] }
 
+// push opens s on top. The message line's message belongs to the screen
+// it came on, so opening another clears it.
 func (a *App) push(s screen) tea.Cmd {
-	a.stack = append(a.stack, s)
+	a.stack, a.toast = append(a.stack, s), nil
 	if i, ok := s.(initializer); ok {
 		return i.init(a)
 	}
@@ -790,11 +792,12 @@ func (a *App) counts(maxWidth int) string {
 func (a *App) renderStatus(w int) string {
 	left := ""
 	provider, hasStatus := a.top().(statusProvider)
+	message, showing := a.message()
 	switch {
 	case a.leaving:
 		left = a.leavingStatus()
-	case a.toast != nil:
-		left = a.toast.render()
+	case showing:
+		left = message.render()
 	case hasStatus:
 		left = provider.status(a)
 	}
@@ -829,7 +832,7 @@ func (a *App) renderStatus(w int) string {
 	// activity, which the row's spinner still marks; the screen's resting
 	// status stays up, so it yields to the activity instead.
 	place := spread
-	if a.leaving || a.toast != nil {
+	if a.leaving || showing {
 		place = spreadOrLeft
 	}
 	return "  " + place(left, strings.Join(right, "  "), w-4) + "  "
@@ -852,9 +855,19 @@ func (a *App) leavingStatus() string {
 	return after + work + stMuted.Render(" · ctrl+c cancels "+them)
 }
 
-// notify shows a transient message in the status line.
+// notify shows a transient message in the status line, on the screen on
+// top now.
 func (a *App) notify(lvl level, text string) {
-	a.toast = &toast{text: text, level: lvl, until: time.Now().Add(5 * time.Second)}
+	a.toast = &toast{text: text, level: lvl, until: time.Now().Add(5 * time.Second), on: a.top()}
+}
+
+// message is the message the status line shows: the latest, while the
+// screen it came on is on top.
+func (a *App) message() (*toast, bool) {
+	if a.toast == nil || a.toast.on != a.top() {
+		return nil, false
+	}
+	return a.toast, true
 }
 
 // open quits the TUI, asking the shell to change into path.
