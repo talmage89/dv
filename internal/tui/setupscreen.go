@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -41,6 +42,9 @@ type setupScreen struct {
 	origin setupOrigin
 	source textinput.Model // the URL or the clone's path, when the origin takes one
 	pool   textinput.Model
+	// poolEdited is set once the person changes the pool name, which until
+	// then follows the repository's name as dv init and dv clone name a pool.
+	poolEdited bool
 	// poolExample is the name the pool name's placeholder suggests.
 	poolExample string
 
@@ -80,6 +84,9 @@ func newSetupScreen(a *App, picker *pickerScreen, origin setupOrigin) *setupScre
 		return template.Name == a.cfg.String(config.KeyTemplate)
 	}))
 	s.suggestPoolName()
+	if here, ok := origin.(setUpHere); ok {
+		s.fillPoolName(filepath.Base(here.clone))
+	}
 	s.focusField()
 	return s
 }
@@ -177,6 +184,9 @@ func (s *setupScreen) update(a *App, msg tea.Msg) tea.Cmd {
 		}
 		s.plan, s.planned = &msg.plan, msg.request
 		s.suggestPoolName()
+		if s.fillPoolName(msg.plan.Repo) {
+			return s.changed()
+		}
 		return nil
 	case tea.PasteMsg:
 		input := s.input()
@@ -187,6 +197,7 @@ func (s *setupScreen) update(a *App, msg tea.Msg) tea.Cmd {
 		msg.Content = strings.TrimSpace(text)
 		var cmd tea.Cmd
 		*input, cmd = input.Update(msg)
+		s.poolEdited = s.poolEdited || input == &s.pool
 		return tea.Batch(cmd, s.changed())
 	case tea.KeyPressMsg:
 		return s.key(a, msg)
@@ -203,6 +214,18 @@ func (s *setupScreen) suggestPoolName() {
 	}
 	s.poolExample = example
 	s.pool.Placeholder = "a name for the new pool directory, such as " + example
+}
+
+// fillPoolName names the pool after repo, as dv init and dv clone do without
+// --pool, until the person changes the name, reporting whether it changed.
+func (s *setupScreen) fillPoolName(repo string) bool {
+	name := config.BesidePoolName(repo)
+	if s.poolEdited || repo == "" || s.pool.Value() == name {
+		return false
+	}
+	s.pool.SetValue(name)
+	s.pool.CursorEnd()
+	return true
 }
 
 // input is the text input of the focused field, or nil on a choice.
@@ -249,6 +272,7 @@ func (s *setupScreen) key(a *App, msg tea.KeyPressMsg) tea.Cmd {
 		var cmd tea.Cmd
 		*input, cmd = input.Update(msg)
 		if input.Value() != before {
+			s.poolEdited = s.poolEdited || input == &s.pool
 			return tea.Batch(cmd, s.changed())
 		}
 		return cmd

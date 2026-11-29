@@ -165,7 +165,7 @@ func (p *pickerScreen) detail(a *App, row pickerRow, w int) []string {
 	case rowSetUpOnDisk:
 		add(stMuted.Render("Sets up a clone from anywhere on disk. dv shows the directories as they will be first."))
 	case rowSettingUp:
-		add(stMuted.Render("dv is setting " + row.name() + " up. It opens once set-up finishes."))
+		add(stMuted.Render("dv is setting " + row.name() + " up; " + keys.Key(keymap.PickerOpen) + " opens it once set-up finishes."))
 	case rowContext:
 		if row.listed.err != nil {
 			add(stErr.Render(row.listed.err.Error()))

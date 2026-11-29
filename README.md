@@ -203,11 +203,13 @@ its clone, worktrees and pool directory as they are. dv never registers a
 forgotten repository again unless you set it up again.
 
 The set-up screen asks for the clone's path (or the URL), a template, a name for
-the pool directory and how many worktrees to start with. As you type, it draws
+the pool directory and how many worktrees to start with. The name starts as the
+one `dv init` and `dv clone` use, the repository's name plus `-worktrees`, and
+you can change it. As you type, it draws
 the directories as they will be, marking what is new, what moves and what
 already exists, and lists any problem under its field. Nothing changes on disk
 until `enter`. The set-up then runs on the picker's row, and the context
-appears there when it is done.
+appears there when it is done; `enter` on it then opens it.
 
 ```
   dv  ›  contexts  ›  set up
