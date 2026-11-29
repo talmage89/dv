@@ -22,11 +22,12 @@ type SweepCandidate struct {
 	InMain   bool // checked out in the main worktree; never swept
 }
 
-// Selectable reports whether the candidate may be swept at all. Deleting a
-// gone branch can discard its worktree's changes; freeing a kept branch never
-// discards anything, so a dirty worktree rules it out.
+// Selectable reports whether the candidate may be swept at all: anything but
+// a branch in the main worktree, or one whose worktree's status could not be
+// read. Sweeping a worktree with changes discards or stashes them, as the
+// caller chooses.
 func (c SweepCandidate) Selectable() bool {
-	return !c.InMain && c.Status.Err == "" && (c.Gone || !c.Status.Dirty)
+	return !c.InMain && c.Status.Err == ""
 }
 
 // DefaultSelected is the initial selection: everything safe. Uncommitted

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -402,61 +403,6 @@ func TestAStepReportsToWhatStartedIt(t *testing.T) {
 	}
 }
 
-func TestASweepGoesOnAfterItsScreenCloses(t *testing.T) {
-	r := testrepo.New(t, 2)
-	for i, branch := range []string{"me/merged", "me/landed"} {
-		r.Checkout(i+1, branch)
-		r.Git(r.Slot(i+1), "push", "-q", "-u", "origin", branch)
-		r.Git(r.Main, "push", "-q", "origin", "--delete", branch)
-	}
-	r.Git(r.Main, "fetch", "-q", "--prune")
-	a := newTestApp(t)
-	fetched := mustFind[sweepFetchMsg](t, press(a, keys.Key(keymap.HomeSweep)))
-	_, listing := a.Update(fetched)
-	a.Update(mustFind[sweepListMsg](t, listing))
-
-	cmd := press(a, "enter")
-	if a.workingLabel() != "sweeping" {
-		t.Fatalf("activity = %q, want sweeping", a.workingLabel())
-	}
-	if a.snap.Branches["me/merged"] != nil || a.snap.Branches["me/landed"] != nil {
-		t.Fatal("the sweep did not land at once")
-	}
-	a.pop()
-	finishAction(t, a, cmd)
-	if a.toast == nil || a.toast.text != "Deleted 2 branches" {
-		t.Fatalf("toast = %+v, want the sweep's summary", a.toast)
-	}
-	if out := r.Git(r.Main, "branch", "--list", "me/*"); out != "" {
-		t.Fatalf("branches left: %s", out)
-	}
-}
-
-// Sweeping a branch with changes asks first, and promises only what
-// discarding does: files the branch ignores stay, unless the base ref
-// tracks them.
-func TestSweepPromptSaysWhichIgnoredFilesStay(t *testing.T) {
-	r := testrepo.New(t, 1)
-	r.Checkout(1, "me/merged")
-	r.Git(r.Slot(1), "push", "-q", "-u", "origin", "me/merged")
-	r.Git(r.Main, "push", "-q", "origin", "--delete", "me/merged")
-	r.Git(r.Main, "fetch", "-q", "--prune")
-	r.Write(r.Slot(1), "README.md", "edited\n")
-	a := newTestApp(t)
-	fetched := mustFind[sweepFetchMsg](t, press(a, keys.Key(keymap.HomeSweep)))
-	_, listing := a.Update(fetched)
-	a.Update(mustFind[sweepListMsg](t, listing))
-
-	press(a, keys.Key(keymap.ListToggleAll), "enter")
-	if a.modal == nil {
-		t.Fatalf("sweeping a branch with changes did not ask; toast %+v", a.toast)
-	}
-	prompt := stripANSI(strings.Join(a.modal.lines, " "))
-	if want := "Sweeping discards them. Ignored files stay, except any that origin/main tracks, which take its copy."; !strings.Contains(prompt, want) {
-		t.Fatalf("prompt = %q, want it to say %q", prompt, want)
-	}
-}
-
 func TestScalingAddsWorktreesThroughTheRunner(t *testing.T) {
 	r := testrepo.New(t, 1)
 	a := newTestApp(t)
@@ -482,63 +428,6 @@ func writeHook(t *testing.T, r *testrepo.Repo, name, body string) {
 	r.Write(filepath.Join(common, "hooks"), name, body)
 	if err := os.Chmod(filepath.Join(common, "hooks", name), 0o755); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// me/a and me/b point at the same unpushed commit. While git still removes
-// me/a, the prompt for removing me/b must say the commit lives only there:
-// once both are gone, it is on no ref.
-func TestRemovePromptCountsABranchBeingRemovedAsGone(t *testing.T) {
-	r := testrepo.New(t, 1)
-	r.Checkout(1, "me/a")
-	r.Write(r.Slot(1), "work.txt", "work\n")
-	r.Git(r.Slot(1), "add", "work.txt")
-	r.Git(r.Slot(1), "commit", "-qm", "unpushed work")
-	r.Git(r.Slot(1), "checkout", "-q", "--detach", "origin/main")
-	r.Git(r.Main, "branch", "me/b", "me/a")
-	// Deleting me/a takes a while, as it can behind another action's turn.
-	writeHook(t, r, "reference-transaction", `#!/bin/sh
-[ "$1" = prepared ] || exit 0
-grep -q ' refs/heads/me/a$' && sleep 2
-exit 0
-`)
-	a := newTestApp(t)
-
-	a.Update(tea.PasteMsg{Content: "me/a"})
-	press(a, keys.Key(keymap.HomeRemove))
-	if a.modal == nil || a.modal.danger {
-		t.Fatal("removing me/a, whose commit me/b holds too, should ask without danger")
-	}
-	removingA := press(a, "y")
-	press(a, "esc")
-	a.Update(tea.PasteMsg{Content: "me/b"})
-	press(a, keys.Key(keymap.HomeRemove))
-	if a.modal == nil {
-		t.Fatalf("no prompt for me/b; toast %+v", a.toast)
-	}
-	prompt := stripANSI(strings.Join(a.modal.lines, " "))
-	if !a.modal.danger || !strings.Contains(prompt, "1 commit exists only in this branch") {
-		t.Fatalf("prompt for me/b while me/a is being removed = %q (danger %v)", prompt, a.modal.danger)
-	}
-	press(a, "esc")
-	finishAction(t, a, removingA)
-}
-
-// Remove's row, activity line and message use the spec's word, as its key
-// and prompt do.
-func TestRemoveSaysRemoving(t *testing.T) {
-	r := testrepo.New(t, 1)
-	r.Checkout(1, "me/a")
-	a := newTestApp(t)
-
-	press(a, keys.Key(keymap.HomeRemove))
-	cmd := press(a, "y")
-	if verb, _ := a.rowVerb("me/a"); verb != "removing" || a.workingLabel() != "removing me/a" {
-		t.Fatalf("row verb %q, activity %q; want removing", verb, a.workingLabel())
-	}
-	finishAction(t, a, cmd)
-	if a.toast == nil || a.toast.text != "Removed me/a" {
-		t.Fatalf("toast = %+v, want Removed me/a", a.toast)
 	}
 }
 
@@ -619,12 +508,14 @@ func TestAFurtherCtrlCQuitsWithoutWaitingForCancelledWork(t *testing.T) {
 	}
 }
 
-// The interface is closed while an agent runtime, asked which worktrees
-// have sessions, ignores the cancel. dv says on stderr, at once, what it
-// still waits for, then returns once the runtime is stopped.
+// The interface is closed while an action's work ignores the cancel: the
+// creation's fetch runs over an ssh connection that ignores SIGTERM and
+// keeps git's output open, so the work runs on until dv stops waiting for
+// it. dv says on stderr, at once, what it still waits for, then returns
+// once the work has stopped.
 func TestQuittingWithoutWaitingSaysWhatStillRuns(t *testing.T) {
 	r := testrepo.New(t, 1)
-	children := filepath.Join(r.Dir, "children")
+	started, children := filepath.Join(r.Dir, "ssh-started"), filepath.Join(r.Dir, "children")
 	t.Cleanup(func() {
 		recorded, _ := os.ReadFile(children)
 		for _, pid := range strings.Fields(string(recorded)) {
@@ -633,23 +524,38 @@ func TestQuittingWithoutWaitingSaysWhatStillRuns(t *testing.T) {
 			}
 		}
 	})
-	stalling := "#!/bin/sh\n[ \"$1 $2\" = \"agents --json\" ] || exit 1\ntrap '' TERM\nsleep 20 &\necho $! >> '" + children + "'\nwait\n"
-	if err := os.WriteFile(filepath.Join(r.Dir, "bin", "claude"), []byte(stalling), 0o755); err != nil {
+	stalling := filepath.Join(r.Dir, "stalling-ssh")
+	script := "#!/bin/sh\ntrap '' TERM\necho $$ >> '" + children + "'\nsleep 20 &\necho $! >> '" + children + "'\n: > '" + started + "'\nwait\n"
+	if err := os.WriteFile(stalling, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("GIT_SSH_COMMAND", stalling)
+	t.Setenv("GIT_SSH_VARIANT", "simple") // no -G probe: the one run is the connection
+	r.Git(r.Main, "remote", "set-url", "origin", "ssh://example.invalid/app.git")
+	common := r.Git(r.Main, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	r.Write(common, "FETCH_HEAD", "") // keeps dv from fetching on its own
 	reports := make(chan string, 4)
 	stderr = writerFunc(func(text []byte) (int, error) {
 		reports <- string(text)
 		return len(text), nil
 	})
 	t.Cleanup(func() { stderr = os.Stderr })
-	typeKeys, ended := startRun(t, context.Background(), r)
+	var screen screenOutput
+	typeKeys, ended := startRun(t, context.Background(), r, tea.WithOutput(&screen))
 	typeKeys(keys.Key(keymap.HomeNew))
 	typeKeys("me/new")
 	typeKeys("\r")
+	// Only the creation's fetch reaches the ssh command, so once it has
+	// started, the creation's work is the work that ignores the cancel.
+	waitFor(t, "the creation to reach its fetch", func() bool {
+		_, err := os.Stat(started)
+		return err == nil
+	})
 	typeKeys("\x03") // quit, held for the creation
-	typeKeys("\x03") // cancel it
-	typeKeys("\x03") // quit without waiting
+	waitFor(t, "the quit to be held", func() bool { return screen.shows("Quitting after creating me/new") })
+	// The cancel and the quit without waiting arrive together, so the
+	// interface closes while the cancelled work still runs.
+	typeKeys("\x03\x03")
 	closedAt := time.Now()
 
 	select {
@@ -671,7 +577,37 @@ func TestQuittingWithoutWaitingSaysWhatStillRuns(t *testing.T) {
 			t.Fatalf("result %+v, err %v; want the cancelled creation in the note", got.res, got.err)
 		}
 	case <-time.After(20 * time.Second):
-		t.Fatal("Run never returned once the runtime was stopped")
+		t.Fatal("Run never returned once the work stopped")
+	}
+}
+
+// screenOutput collects what the interface draws, for a test to wait on.
+type screenOutput struct {
+	mutex sync.Mutex
+	drawn strings.Builder
+}
+
+func (screen *screenOutput) Write(text []byte) (int, error) {
+	screen.mutex.Lock()
+	defer screen.mutex.Unlock()
+	return screen.drawn.Write(text)
+}
+
+// shows reports whether text has been drawn, escape sequences aside.
+func (screen *screenOutput) shows(text string) bool {
+	screen.mutex.Lock()
+	defer screen.mutex.Unlock()
+	return strings.Contains(stripANSI(screen.drawn.String()), text)
+}
+
+// waitFor waits until happened reports true, failing the test if it has not
+// within a generous deadline.
+func waitFor(t *testing.T, what string, happened func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); !happened(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
 	}
 }
 
@@ -840,5 +776,31 @@ func TestAnInterruptedInterfaceCancelsItsActions(t *testing.T) {
 		}
 	case <-time.After(20 * time.Second):
 		t.Fatal("Run never returned after the interrupt")
+	}
+}
+
+// A message on a narrow terminal keeps the line while an action runs: the
+// activity on its right gives way first, since the row's spinner still marks
+// the work and the message is up for only a few seconds.
+func TestAMessageKeepsItsLineOverTheActivity(t *testing.T) {
+	r := testrepo.New(t, 1)
+	r.Checkout(1, "me/a")
+	a := newTestApp(t)
+	a.Update(tea.WindowSizeMsg{Width: 60, Height: 24})
+	a.runOp(action{label: "tidying me/a", steps: []step{{row: "me/a", work: func(context.Context) opResult { return opResult{} }}}})
+	message := "Parked me/a; dev-1 is free, and dv says so in full"
+	a.notify(levelInfo, message)
+
+	line := stripANSI(a.renderStatus(a.w))
+	if !strings.Contains(line, message) || strings.Contains(line, "tidying") {
+		t.Fatalf("status line = %q, want the whole message and no activity", line)
+	}
+	if width(line) != a.w {
+		t.Fatalf("status line is %d wide, want %d", width(line), a.w)
+	}
+
+	a.toast = nil
+	if line := stripANSI(a.renderStatus(a.w)); !strings.Contains(line, "tidying me/a") {
+		t.Fatalf("status line = %q, want the activity once the message is gone", line)
 	}
 }

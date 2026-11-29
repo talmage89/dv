@@ -2,12 +2,10 @@ package tui
 
 import (
 	"strings"
-
-	"fmt"
-	"github.com/charmbracelet/x/ansi"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/talmage89/dv/keymap"
 )
@@ -39,143 +37,318 @@ type helpSection struct {
 
 // --- modal ---------------------------------------------------------------------
 
-// modal is a dialog drawn over the body: a yes/no confirmation or a help
-// sheet dismissed by any key.
+// modal is a prompt drawn over the dimmed screen: y goes ahead and n
+// cancels. A prompt about what an action puts at stake can offer s, stashing
+// uncommitted changes before going ahead. Where going ahead loses something
+// no undo brings back, only the key its hint names goes ahead, never another
+// key bound to yes such as enter, which is easy to press out of habit.
+//
+// A prompt opens on one key, so typing that runs on past that key must never
+// answer it: its guard ignores the answers until it listens, and a prompt
+// that discards hands any other key, with what was typed since it opened, to
+// the screen under it when that screen takes typing.
 type modal struct {
 	title   string
-	lines   []string
-	confirm bool
-	danger  bool
+	body    promptBody
 	yesText string
 	onYes   func() tea.Cmd
-	hang    int // continuation indent for wrapped lines (help sheets)
+	// stashText and onStash are the s choice; a prompt without onStash
+	// offers none.
+	stashText string
+	onStash   func() tea.Cmd
+	guard     keyGuard
+	// typing takes the keys typed into a prompt that discards, when the
+	// screen it opened over takes typing; typed is that text, starting with
+	// the key that opened the prompt.
+	typing func(typed string) tea.Cmd
+	typed  string
+}
+
+// promptBody is what a prompt says, which may change while it is open.
+type promptBody interface {
+	lines() []string
+	// danger reports whether going ahead loses something no undo brings
+	// back.
+	danger() bool
+}
+
+// fixedBody is a prompt body that never changes.
+type fixedBody struct {
+	text      []string
+	dangerous bool
+}
+
+func (body fixedBody) lines() []string { return body.text }
+
+func (body fixedBody) danger() bool { return body.dangerous }
+
+// prompt opens m, which takes its answers once its guard listens.
+func (a *App) prompt(m *modal) {
+	m.guard.start(a.now())
+	a.modal = m
 }
 
 func (a *App) confirm(title string, lines []string, danger bool, yesText string, onYes func() tea.Cmd) {
-	a.modal = &modal{title: title, lines: lines, confirm: true, danger: danger, yesText: yesText, onYes: onYes}
+	a.prompt(&modal{title: title, body: fixedBody{text: lines, dangerous: danger}, yesText: yesText, onYes: onYes})
 }
 
-func (a *App) openHelp() {
-	var lines []string
-	secs := a.top().help()
-	keyW := 0
-	for _, sec := range secs {
-		for _, k := range sec.keys {
-			keyW = max(keyW, width(k.key))
-		}
-	}
-	for i, sec := range secs {
-		if i > 0 {
-			lines = append(lines, "")
-		}
-		lines = append(lines, stMuted.Render(strings.ToLower(sec.title)))
-		for _, k := range sec.keys {
-			lines = append(lines, pad(k.key, keyW)+"   "+stMuted.Render(k.desc))
-		}
-	}
-	a.modal = &modal{title: "keys", lines: lines, hang: keyW + 3}
+// takeTyping hands the keys typed into the prompt, starting with opener,
+// the text of the key that opened it, to typing should the prompt discard.
+func (m *modal) takeTyping(opener string, typing func(typed string) tea.Cmd) {
+	m.typed, m.typing = opener, typing
 }
 
 func (m *modal) update(a *App, msg tea.KeyPressMsg) tea.Cmd {
-	if !m.confirm {
+	pressed := msg.String()
+	if pressed == "ctrl+c" {
 		a.modal = nil
 		return nil
 	}
-	switch k := msg.String(); {
-	case keys.Is(k, keymap.ModalYes):
+	listening, redraw := m.guard.press(a.now())
+	m.typed += msg.Text
+	switch {
+	case !m.answers(pressed):
+		return tea.Batch(redraw, m.typedPast(a))
+	case !listening:
+		return redraw
+	case m.goesAhead(pressed):
 		a.modal = nil
 		if m.onYes != nil {
 			return m.onYes()
 		}
-	case k == "ctrl+c", keys.Is(k, keymap.ModalNo):
+	case keys.Is(pressed, keymap.ModalStash):
 		a.modal = nil
+		return m.onStash()
+	case keys.Is(pressed, keymap.ModalNo):
+		a.modal = nil
+	default:
+		a.notify(levelNote, "Press "+keys.Key(keymap.ModalYes)+" to "+m.yesLabel()+", or "+keys.Key(keymap.ModalNo)+" to cancel")
 	}
 	return nil
 }
 
-func (m *modal) view(w, h int) string {
-	if !m.confirm {
-		return m.sheet(w, h)
+// answers reports whether pressed is bound to one of the prompt's answers,
+// whether or not it goes ahead here.
+func (m *modal) answers(pressed string) bool {
+	stash := m.onStash != nil && keys.Is(pressed, keymap.ModalStash)
+	return keys.Is(pressed, keymap.ModalYes) || stash || keys.Is(pressed, keymap.ModalNo)
+}
+
+// typedPast takes a key that answers nothing. A prompt that discards was
+// opened by typing that went on, so it closes, and what was typed goes to
+// the screen under it, as if it had never opened. Any other prompt ignores
+// the key.
+func (m *modal) typedPast(a *App) tea.Cmd {
+	if !m.body.danger() || m.typing == nil {
+		return nil
 	}
-	boxW := 44
-	for _, l := range m.lines {
-		boxW = max(boxW, width(l)+6)
+	a.modal = nil
+	a.notify(levelNote, "Did not "+m.yesLabel()+": what you typed went to the search")
+	return m.typing(m.typed)
+}
+
+// goesAhead reports whether pressed answers yes: any key bound to yes, or
+// only the one the hint names when going ahead cannot be undone.
+func (m *modal) goesAhead(pressed string) bool {
+	if m.body.danger() {
+		return keys.IsHinted(pressed, keymap.ModalYes)
 	}
-	boxW = min(boxW, 90, w-4)
-	var body []string
-	body = append(body, "")
-	avail := boxW - 6
-	for _, l := range m.lines {
-		if m.hang == 0 || width(l) <= avail || m.hang >= avail {
-			body = append(body, wrap(l, avail)...)
+	return keys.Is(pressed, keymap.ModalYes)
+}
+
+// yesLabel names going ahead.
+func (m *modal) yesLabel() string {
+	if m.yesText == "" {
+		return "confirm"
+	}
+	return m.yesText
+}
+
+// listenDelay is how long a prompt or screen opened by one key ignores the
+// keys that answer it, and how long more after each key pressed meanwhile.
+// Fast typing presses keys 100 to 200 ms apart and slow typing rarely more
+// than 400, so a word typed past the opening key never reaches an answer;
+// reading a prompt and deciding takes well over half a second, so a person
+// who means to answer never meets the guard.
+const listenDelay = 500 * time.Millisecond
+
+// keyGuard keeps the keys that answer a prompt or screen opened by one key
+// from acting until listenDelay has passed with no key pressed.
+type keyGuard struct {
+	until   time.Time // when it starts listening
+	refused bool      // a key came while it was not listening
+}
+
+func (g *keyGuard) start(now time.Time) { *g = keyGuard{until: now.Add(listenDelay)} }
+
+// press takes a key pressed at now and reports whether the keys that answer
+// may act on it. A key pressed before then makes it wait listenDelay more,
+// and redraw redraws the screen once that wait is over, so it stops saying
+// it is not listening.
+func (g *keyGuard) press(now time.Time) (listening bool, redraw tea.Cmd) {
+	if !now.Before(g.until) {
+		return true, nil
+	}
+	g.until, g.refused = now.Add(listenDelay), true
+	return false, tea.Tick(listenDelay, func(time.Time) tea.Msg { return listeningMsg{} })
+}
+
+// deaf reports whether, at now, a key has come while the guard was not
+// listening and the wait it started is not over, so the screen says so.
+func (g *keyGuard) deaf(now time.Time) bool { return g.refused && now.Before(g.until) }
+
+// listeningMsg redraws a screen whose guard may have started listening.
+type listeningMsg struct{}
+
+// notListening is the hint row of a prompt or screen that ignored a key
+// because it was not listening yet.
+var notListening = hint{"", "not listening yet…"}
+
+const (
+	// promptWidth is the widest a prompt's box grows.
+	promptWidth = 62
+	// rankStashAnswer drops the stash answer from a narrow hint row before
+	// yes and cancel, which never drop.
+	rankStashAnswer = 1
+)
+
+// promptLayout is how a prompt's box is laid out: the least room left on
+// either side of it, the room between its sides and its lines, whether a
+// blank row pads its top and bottom, and whether a blank row separates its
+// paragraphs.
+type promptLayout struct {
+	margin, indent int
+	padded, spaced bool
+}
+
+// promptLayouts are the layouts a prompt tries, roomiest first, taking the
+// first whose box fits above the message line. On the smallest terminal dv
+// draws, the last keeps every sentence, wrapped, by giving up the space
+// around them.
+var promptLayouts = []promptLayout{
+	{margin: 3, indent: 2, padded: true, spaced: true},
+	{margin: 3, indent: 2, padded: false, spaced: true},
+	{margin: 1, indent: 1, padded: false, spaced: true},
+	{margin: 1, indent: 1, padded: false, spaced: false},
+}
+
+// overlay draws the prompt's box over frame, the screen's rows above the
+// message line, dimming them so the prompt stands out. A box too tall to sit
+// below the header covers it.
+func (m *modal) overlay(frame []string, w int) {
+	var box []string
+	var boxW int
+	for _, layout := range promptLayouts {
+		boxW = min(promptWidth, w-2*layout.margin)
+		box = m.box(boxW, layout)
+		if len(box) <= len(frame) {
+			break
+		}
+	}
+	top := max(1, (len(frame)+2-len(box))/2-1)
+	if top+len(box) > len(frame) {
+		top = max(len(frame)-len(box), 0)
+	}
+	left := (w - boxW) / 2
+	for i, line := range frame {
+		plainLine := pad(ansi.Strip(line), w)
+		row := i - top
+		if row < 0 || row >= len(box) {
+			frame[i] = stMuted.Render(plainLine)
 			continue
 		}
-		head := ansi.Cut(l, 0, m.hang)
-		for i, part := range wrap(ansi.Cut(l, m.hang, width(l)), avail-m.hang) {
-			if i == 0 {
-				body = append(body, head+part)
-			} else {
-				body = append(body, strings.Repeat(" ", m.hang)+part)
-			}
-		}
+		frame[i] = stMuted.Render(ansi.Cut(plainLine, 0, left)) + box[row] + stMuted.Render(ansi.Cut(plainLine, left+boxW, w))
 	}
-	body = append(body, "")
-	if m.confirm {
-		yes := m.yesText
-		if yes == "" {
-			yes = "confirm"
-		}
-		ys := plain
-		if m.danger {
-			ys = stErr
-		}
-		body = append(body, keys.Key(keymap.ModalYes)+" "+ys.Render(yes)+"   "+keys.Key(keymap.ModalNo)+" "+stMuted.Render("cancel"))
-	} else {
-		body = append(body, stMuted.Render("press any key to close"))
-	}
-	boxH := min(len(body)+2, h)
-	indented := make([]string, len(body))
-	for i, l := range body {
-		indented[i] = " " + l
-	}
-	b := box(m.title, indented, boxW, boxH, true)
-	return center(b, w, h)
 }
 
-// sheet renders a help sheet as a plain page, like every other screen.
-func (m *modal) sheet(w, h int) string {
-	avail := w - 4
-	var body []string
-	for _, l := range m.lines {
-		if width(l) <= avail || m.hang >= avail {
-			body = append(body, truncate(l, avail))
+// box is the prompt in a rounded box w cells wide, laid out as layout says,
+// its title set into the top border.
+func (m *modal) box(w int, layout promptLayout) []string {
+	inner := w - 2
+	title := " " + truncate(m.title, max(inner-4, 0)) + " "
+	side := func(line string) string {
+		return stMuted.Render("│") + pad(line, inner) + stMuted.Render("│")
+	}
+	out := []string{stMuted.Render("╭─") + stBold.Render(title) + stMuted.Render(strings.Repeat("─", max(inner-1-width(title), 0))+"╮")}
+	if layout.padded {
+		out = append(out, side(""))
+	}
+	indent := strings.Repeat(" ", layout.indent)
+	for _, line := range m.content(inner-2*layout.indent, layout.spaced) {
+		out = append(out, side(indent+line))
+	}
+	if layout.padded {
+		out = append(out, side(""))
+	}
+	return append(out, stMuted.Render("╰"+strings.Repeat("─", inner)+"╯"))
+}
+
+// content is the prompt's lines wrapped to w cells, with the blank lines
+// between its paragraphs unless spaced is false.
+func (m *modal) content(w int, spaced bool) []string {
+	var wrapped []string
+	for _, line := range m.body.lines() {
+		if line == "" && !spaced {
 			continue
 		}
-		head := ansi.Cut(l, 0, m.hang)
-		for i, part := range wrap(ansi.Cut(l, m.hang, width(l)), avail-m.hang) {
-			if i == 0 {
-				body = append(body, head+part)
-			} else {
-				body = append(body, strings.Repeat(" ", m.hang)+part)
-			}
+		wrapped = append(wrapped, wrap(line, w)...)
+	}
+	return wrapped
+}
+
+// hints are the prompt's answers fitted to w cells, or, while it ignores
+// keys at now, that it is not listening. Yes and cancel always stay; the
+// stash answer shortens to its key's verb, then drops.
+func (m *modal) hints(now time.Time, w int) []hint {
+	if m.guard.deaf(now) {
+		return []hint{notListening}
+	}
+	yes := m.yesLabel()
+	if m.body.danger() {
+		yes = stErr.Render(yes)
+	}
+	answers := func(stash string) []rankedHint {
+		ranked := []rankedHint{{hint{keys.Key(keymap.ModalYes), yes}, rankNever}}
+		if m.onStash != nil {
+			ranked = append(ranked, rankedHint{hint{keys.Key(keymap.ModalStash), stash}, rankStashAnswer})
 		}
+		return append(ranked, rankedHint{hint{keys.Key(keymap.ModalNo), "cancel"}, rankNever})
 	}
-	return panel("", body, w, h, true)
+	full := answers(m.stashText)
+	if hintsWidth(full) <= w {
+		return fitHints(full, w)
+	}
+	return fitHints(answers("stash"), w)
 }
 
-func (m *modal) hints() []hint {
-	if m.confirm {
-		return []hint{{keys.Key(keymap.ModalYes), "confirm"}, {keys.Key(keymap.ModalNo), "cancel"}}
+// --- screens over others ---------------------------------------------------
+
+// overScreen is embedded in a screen that opens over another, such as the
+// help sheet: the screen under it goes on receiving everything but keys, so
+// its background work carries on, and ctrl+c closes it and reaches the
+// screen under it.
+type overScreen struct{}
+
+// under is the screen this one opened over.
+func (overScreen) under(a *App) screen { return a.stack[len(a.stack)-2] }
+
+func (overScreen) interrupt(a *App) tea.Cmd {
+	a.pop()
+	if under, ok := a.top().(interrupter); ok {
+		return under.interrupt(a)
 	}
-	return []hint{{"any key", "close"}}
+	return tea.Quit
 }
 
-// --- toast & log -----------------------------------------------------------------
+// --- toast ---------------------------------------------------------------------
 
 type level int
 
 const (
 	levelInfo level = iota
+	// levelNote is a message that only says how things stand or where a
+	// key went, with nothing done: drawn quieter than news of an action.
+	levelNote
 	levelWarn
 	levelError
 )
@@ -192,31 +365,19 @@ func (t *toast) render() string {
 		return stErr.Render(t.text)
 	case levelWarn:
 		return stWarn.Render(t.text)
+	case levelNote:
+		return stMuted.Render(t.text)
 	default:
 		return t.text
 	}
 }
 
-type logEntry struct {
-	at    time.Time
-	level level
-	text  string
-}
-
-const maxLog = 500
-
-func (a *App) logf(lvl level, format string, args ...any) {
-	a.log = append(a.log, logEntry{at: time.Now(), level: lvl, text: fmt.Sprintf(format, args...)})
-	if len(a.log) > maxLog {
-		a.log = a.log[len(a.log)-maxLog:]
-	}
-}
-
 var (
 	_ statusProvider = (*homeScreen)(nil)
-	_ statusProvider = (*sweepScreen)(nil)
-	_ statusProvider = (*runScreen)(nil)
+	_ statusProvider = (*execScreen)(nil)
 	_ initializer    = (*sweepScreen)(nil)
 	_ initializer    = (*scaleScreen)(nil)
-	_ interrupter    = (*runScreen)(nil)
+	_ interrupter    = (*execScreen)(nil)
+	_ interrupter    = (*helpScreen)(nil)
+	_ interrupter    = (*noticeScreen)(nil)
 )

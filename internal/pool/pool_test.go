@@ -319,6 +319,53 @@ func TestRemoveFreesSlot(t *testing.T) {
 	}
 }
 
+// RemoveLosingAtMost counts the commits only on the branch as it removes
+// it: one made since anything read the pool stops a remove that may lose
+// none, and it touches nothing; one that may lose it, or once origin holds
+// that commit too, removes the branch.
+func TestRemoveLosingAtMostCountsAtTheBranchsTip(t *testing.T) {
+	f := newFixture(t, 1)
+	ctx := context.Background()
+	f.branch("me/done")
+	if _, err := f.repo.Checkout(ctx, "me/done"); err != nil {
+		t.Fatal(err)
+	}
+	f.write(f.slot(1), "late.txt", "x")
+	f.git(f.slot(1), "add", "late.txt")
+	f.git(f.slot(1), "commit", "-qm", "made after the pool was read")
+
+	_, err := f.repo.RemoveLosingAtMost(ctx, "me/done", RefuseChanges, 0)
+	var onlyOnBranch *CommitsOnlyOnBranchError
+	if !errors.As(err, &onlyOnBranch) || onlyOnBranch.Count != 1 {
+		t.Fatalf("err = %v, want 1 commit only on me/done", err)
+	}
+	if branch := f.snap().Branches["me/done"]; branch == nil || branch.Worktree != f.slot(1) {
+		t.Fatalf("me/done = %+v, want it untouched in dev-1", branch)
+	}
+
+	f.git(f.slot(1), "push", "-q", "origin", "me/done")
+	if _, err := f.repo.RemoveLosingAtMost(ctx, "me/done", RefuseChanges, 0); err != nil {
+		t.Fatal(err)
+	}
+	if f.snap().Branches["me/done"] != nil {
+		t.Fatal("me/done survived a remove that lost nothing")
+	}
+
+	f.branch("me/said")
+	if _, err := f.repo.Checkout(ctx, "me/said"); err != nil {
+		t.Fatal(err)
+	}
+	f.write(f.slot(1), "said.txt", "x")
+	f.git(f.slot(1), "add", "said.txt")
+	f.git(f.slot(1), "commit", "-qm", "the one commit the prompt named")
+	if _, err := f.repo.RemoveLosingAtMost(ctx, "me/said", RefuseChanges, 1); err != nil {
+		t.Fatal(err)
+	}
+	if f.snap().Branches["me/said"] != nil {
+		t.Fatal("me/said survived a remove that may lose its one commit")
+	}
+}
+
 func TestRemoveRefusesMainWorktree(t *testing.T) {
 	f := newFixture(t, 1)
 	if _, err := f.repo.Remove(context.Background(), "main", DiscardChanges); !errors.Is(err, ErrInMain) {

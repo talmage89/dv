@@ -42,6 +42,7 @@ func newTestAppWith(t testing.TB, opts Options) *App {
 		t.Fatal(err)
 	}
 	t.Cleanup(a.cancel)
+	stopClock(a, time.Now())
 	a.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	// Fill statuses synchronously instead of streaming.
 	for _, s := range a.snap.All() {
@@ -51,9 +52,28 @@ func newTestAppWith(t testing.TB, opts Options) *App {
 	return a
 }
 
+// stopClock stops a's clock at at: it moves only as keys are pressed.
+func stopClock(a *App, at time.Time) {
+	a.now = func() time.Time { return at }
+}
+
+// readingPause is how long a person takes between two keys pressed through
+// press, by a's clock: long enough to read what the first opened.
+const readingPause = time.Second
+
+// typingPause is how long fast typing takes between two keys.
+const typingPause = 120 * time.Millisecond
+
+// press presses keys as a person does, reading the screen between them.
 func press(a *App, keys ...string) tea.Cmd {
+	return pressPaced(a, readingPause, keys...)
+}
+
+// pressPaced presses keys pause apart by a's clock.
+func pressPaced(a *App, pause time.Duration, keys ...string) tea.Cmd {
 	var last tea.Cmd
 	for _, k := range keys {
+		stopClock(a, a.now().Add(pause))
 		var msg tea.KeyPressMsg
 		switch k {
 		case "enter":
@@ -175,14 +195,26 @@ func TestHomeShowsWhatClaudeSessionsAreDoing(t *testing.T) {
 			t.Errorf("home is missing %q:\n%s", want, out)
 		}
 	}
-	details := map[string]string{
-		"me/first":  "claude: first-chat busy, first-review idle",
-		"me/second": "claude: second-agent (background) done",
+	previews := map[string][]string{
+		"me/first":  {"claude  first-chat     busy", "claude  first-review   idle"},
+		"me/second": {"claude  second-agent   done  background"},
 	}
-	for branch, want := range details {
+	details := map[string]string{
+		"me/first":  "Claude: first-chat busy, first-review",
+		"me/second": "Claude: second-agent (background)",
+	}
+	for branch, want := range previews {
 		a.Update(tea.PasteMsg{Content: branch})
-		if out := assertFrame(t, a); !strings.Contains(out, want) {
-			t.Errorf("detail for %s is missing %q:\n%s", branch, want, out)
+		a.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+		out := assertFrame(t, a)
+		for _, line := range want {
+			if !strings.Contains(out, line) {
+				t.Errorf("the preview of %s is missing %q:\n%s", branch, line, out)
+			}
+		}
+		a.Update(tea.WindowSizeMsg{Width: 60, Height: 24})
+		if out := assertFrame(t, a); !strings.Contains(out, details[branch]) {
+			t.Errorf("the compact detail of %s is missing %q:\n%s", branch, details[branch], out)
 		}
 		press(a, "esc")
 	}
@@ -307,20 +339,6 @@ func TestRemoteRowOffersFetch(t *testing.T) {
 	}
 }
 
-func TestParkRefusesDirtyWorktreeInUI(t *testing.T) {
-	r := testrepo.New(t, 1)
-	r.Checkout(1, "me/spike")
-	r.Write(r.Slot(1), "test.md", "")
-	a := newTestApp(t)
-	press(a, keys.Key(keymap.HomePark))
-	if len(a.actions) != 0 {
-		t.Fatal("park started despite uncommitted changes")
-	}
-	if a.toast == nil || !strings.Contains(a.toast.text, "uncommitted") {
-		t.Fatalf("toast = %+v", a.toast)
-	}
-}
-
 func TestOutBuf(t *testing.T) {
 	var o outBuf
 	o.write([]byte("progress 10%\rprogress 100%\nred \x1b[31mtext\x1b[0m\x1b[2K done\r\n"))
@@ -432,7 +450,33 @@ func TestUpgradeNoticeShowsOnceWhenTheInterfaceOpens(t *testing.T) {
 	if screen := assertFrame(t, a); strings.Contains(screen, "copied your settings") {
 		t.Fatalf("a key did not close the notice:\n%s", screen)
 	}
-	if a.modal != nil {
-		t.Fatal("the notice is still open")
+	if _, home := a.top().(*homeScreen); !home {
+		t.Fatalf("the notice is still open: %T", a.top())
+	}
+}
+
+// A word longer than the line, such as a settings path in the upgrade notice,
+// breaks across lines instead of running off the edge and being clipped.
+func TestWrapBreaksAWordLongerThanTheLine(t *testing.T) {
+	text := "copied into /home/alex/.config/dv/contexts/myproject/config: done"
+	lines := wrap(text, 20)
+	for _, line := range lines {
+		if width(line) > 20 {
+			t.Errorf("line %q is %d cells wide, want at most 20", line, width(line))
+		}
+	}
+	joined := strings.ReplaceAll(strings.Join(lines, ""), " ", "")
+	if want := strings.ReplaceAll(text, " ", ""); joined != want {
+		t.Fatalf("wrapped text = %q, want every character of %q", joined, want)
+	}
+}
+
+// A command in a message wraps between its words, never at a hyphen inside a
+// flag, so it can still be read and copied.
+func TestWrapNeverBreaksAtAHyphen(t *testing.T) {
+	lines := wrap("remove it with git config --global --remove-section dev", 40)
+	want := []string{"remove it with git config --global", "--remove-section dev"}
+	if !slices.Equal(lines, want) {
+		t.Fatalf("wrap = %q, want %q", lines, want)
 	}
 }

@@ -24,18 +24,23 @@ type Stake struct {
 	Sessions []Session
 }
 
-// FreeAtOnce reports whether detaching or parking can go ahead without
-// asking: the branch holds no worktree, or its worktree's status has been
-// read without error, shows no uncommitted changes, and no session runs in
-// it.
-func (s Stake) FreeAtOnce() bool {
+// ChangesAtStake reports whether freeing the branch may lose uncommitted
+// changes: its worktree has them, or its status is unread or could not be
+// read, which is never taken for clean.
+func (s Stake) ChangesAtStake() bool {
 	if s.Worktree == "" {
-		return true
+		return false
 	}
-	read := s.Status.Known() && s.Status.Err == ""
-	clean := !s.Status.Dirty
+	unread := !s.Status.Known() || s.Status.Err != ""
+	return s.Status.Dirty || unread
+}
+
+// FreeAtOnce reports whether detaching or parking can go ahead without
+// asking: no uncommitted changes are at stake, and no session runs in the
+// branch's worktree.
+func (s Stake) FreeAtOnce() bool {
 	idle := len(s.Sessions) == 0
-	return read && clean && idle
+	return !s.ChangesAtStake() && idle
 }
 
 // RemoveAtOnce reports whether removing can go ahead without asking: freeing
@@ -85,4 +90,29 @@ func (r *Repo) commitsOnlyOn(ctx context.Context, snap *Snapshot, branch string)
 		return 0, fmt.Errorf("commits only on %s: %s", branch, gitx.Message(err))
 	}
 	return strconv.Atoi(strings.TrimSpace(string(out)))
+}
+
+// OnlyOnBranchAtMost bounds what Stake would count for OnlyOnBranch from
+// what snap already holds, without running git, so an interface can decide
+// at once whether removing branch needs asking. Commits ahead of the
+// branch's upstream on a remote, or ahead of the base ref when that is a
+// remote's branch, include every commit only on the branch, so the smaller
+// of the two bounds the count. known is false when neither applies: no
+// upstream on a remote, and no position against the base.
+func (r *Repo) OnlyOnBranchAtMost(snap *Snapshot, branch string) (count int, known bool) {
+	local := snap.Branches[branch]
+	if local == nil {
+		return 0, false
+	}
+	remoteBranch := func(ref string) bool {
+		_, namesLocalBranch := snap.Branches[ref]
+		return strings.Contains(ref, "/") && !namesLocalBranch
+	}
+	if local.Upstream != "" && !local.Gone && remoteBranch(local.Upstream) {
+		count, known = local.Ahead, true
+	}
+	if local.HasBase && remoteBranch(r.Base) && (!known || local.BaseAhead < count) {
+		count, known = local.BaseAhead, true
+	}
+	return count, known
 }

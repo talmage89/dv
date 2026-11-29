@@ -7,6 +7,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/talmage89/dv/internal/pool"
 	"github.com/talmage89/dv/keymap"
 )
 
@@ -86,18 +87,7 @@ func (s *newBranchScreen) submit(a *App) tea.Cmd {
 	repo := a.repo
 	if a.snap.Branches[name] != nil {
 		// Already exists: open it rather than fail.
-		checkout := step{
-			row:  name,
-			verb: "checking out",
-			work: func(ctx context.Context) opResult {
-				res, err := repo.Checkout(ctx, name)
-				if err != nil {
-					return opResult{err: friendly(err)}
-				}
-				return opResult{cd: res.Path, touched: []string{res.Path}, toast: "Opened " + name}
-			},
-			after: s.showFailure,
-		}
+		checkout := step{row: name, verb: "checking out", work: checkoutWork(repo, name, "Opened "+name), after: s.showFailure}
 		return a.runOp(action{label: "checking out " + name, steps: []step{checkout}})
 	}
 	create := step{
@@ -108,7 +98,12 @@ func (s *newBranchScreen) submit(a *App) tea.Cmd {
 			if err != nil {
 				return opResult{err: friendly(err)}
 			}
-			return opResult{cd: path, touched: []string{path}, toast: "Created " + name}
+			return opResult{
+				cd:      path,
+				touched: []string{path},
+				toast:   "Created " + name,
+				warning: record(repo, pool.Action{Kind: pool.ActionNew, Branch: name, Worktree: path}),
+			}
 		},
 		after: s.showFailure,
 	}
@@ -174,7 +169,7 @@ func (s *newBranchScreen) hints(a *App) []hint {
 }
 
 func (s *newBranchScreen) help() []helpSection {
-	return []helpSection{{"New branch", []hint{
+	return []helpSection{{"new branch", []hint{
 		{keys.Keys(keymap.TextSubmit), "create the branch and open it (opens it if it already exists)"},
 		{keys.Keys(keymap.NewBranchSwitch), "switch between name and base"},
 		{keys.Keys(keymap.TextCancel), "back"},

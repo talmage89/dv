@@ -117,3 +117,68 @@ func TestIsPlaceMatchesEitherCase(t *testing.T) {
 		}
 	}
 }
+
+func TestBoundListsAKeysActionsWithTheWinnerFirst(t *testing.T) {
+	keymap := loadDefaults(t, "home.detach P\n")
+	want := "P is bound to both home.park and home.detach; home.park wins where both apply"
+	if !strings.Contains(strings.Join(keymap.Warnings, "\n"), want) {
+		t.Fatalf("warnings = %q, want %q", keymap.Warnings, want)
+	}
+	bound := keymap.Bound("P", ScopeHome)
+	if len(bound) != 2 || bound[0] != HomePark || bound[1] != HomeDetach {
+		t.Fatalf("Bound(P) = %v, want the warning's winner first", bound)
+	}
+	if bound := keymap.Bound("P", ScopeList); len(bound) != 0 {
+		t.Fatalf("Bound(P) in the list scope = %v", bound)
+	}
+	if bound := keymap.Bound(" ", ScopeList); len(bound) != 1 || bound[0] != ListToggle {
+		t.Fatalf("Bound(space) = %v", bound)
+	}
+}
+
+func TestIsHintedNamesOnlyTheFirstKey(t *testing.T) {
+	keymap := loadDefaults(t, "list.toggle space x\n")
+	if !keymap.IsHinted("y", ModalYes) || keymap.IsHinted("Y", ModalYes) || keymap.IsHinted("enter", ModalYes) {
+		t.Fatal("IsHinted(modal.yes) holds for a key besides the first, y")
+	}
+	if !keymap.IsHinted(" ", ListToggle) || keymap.IsHinted("x", ListToggle) {
+		t.Fatal("IsHinted(list.toggle) does not hold for space alone")
+	}
+}
+
+// The run screen became the exec screen, so its actions carry exec's name;
+// an override written for the old names still applies.
+func TestRunScreenOverridesApplyToTheExecScreen(t *testing.T) {
+	keymap := loadDefaults(t, "run.stop K\nrun.rerun-failed ctrl+r\nlog.clear c\nrun.rerun-all ctrl+a\n")
+	if !keymap.Is("K", ExecStop) || !keymap.Is("ctrl+r", ExecRerunFailed) || !keymap.Is("ctrl+a", ExecRerunAll) {
+		t.Errorf("exec.stop = %v, exec.rerun-failed = %v, exec.rerun-all = %v", keymap.bindings[ExecStop], keymap.bindings[ExecRerunFailed], keymap.bindings[ExecRerunAll])
+	}
+	want := []string{
+		"overrides.conf: line 1: run.stop is exec.stop now; its keys apply to exec.stop",
+		"overrides.conf: line 2: run.rerun-failed is exec.rerun-failed now; its keys apply to exec.rerun-failed",
+		"overrides.conf: line 3: log.clear was removed: the log lists the actions dv took, which it keeps, so there is nothing to clear",
+		"overrides.conf: line 4: run.rerun-all is exec.rerun-all now; its keys apply to exec.rerun-all",
+	}
+	if strings.Join(keymap.Warnings, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("warnings =\n%s\nwant\n%s", strings.Join(keymap.Warnings, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// Arrow pairs read as one glyph pair, as the hint rows draw them; any other
+// pair keeps a slash between its keys.
+func TestPairJoinsArrowsSideBySide(t *testing.T) {
+	keymap := loadDefaults(t, "list.up k\n")
+	for _, test := range []struct {
+		first, second Action
+		want          string
+	}{
+		{ExecHistoryPrev, ExecHistoryNext, "↑↓"},
+		{SetupPrevChoice, SetupNextChoice, "←→"},
+		{ExecPageUp, ExecPageDown, "pgup/pgdn"},
+		{ListUp, ListDown, "k/↓"},
+	} {
+		if got := keymap.Pair(test.first, test.second); got != test.want {
+			t.Errorf("Pair(%s, %s) = %q, want %q", test.first, test.second, got, test.want)
+		}
+	}
+}

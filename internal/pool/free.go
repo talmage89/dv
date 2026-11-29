@@ -44,9 +44,22 @@ type Freed struct {
 	Stash string
 	// Discarded counts the changed and untracked paths thrown away.
 	Discarded int
+	// Upstream is the upstream a removed branch had, which brings it back
+	// along with Commit; Remove sets it, and detach and park, which keep
+	// the branch and its upstream, leave it empty.
+	Upstream Upstream
+	// Parked marks a removed branch that was parked, which git unmarks as it
+	// deletes the branch; Remove sets it.
+	Parked bool
 	// Warning is what git reported from a step that still did its work, such
 	// as a failing post-checkout hook after the worktree moved.
 	Warning string
+}
+
+// Entry is the action log entry for kind having freed branch as f says,
+// unstamped: the caller sets its Time, and By for one change of a sweep.
+func (f Freed) Entry(kind ActionKind, branch string) Action {
+	return Action{Kind: kind, Branch: branch, Commit: f.Commit, Worktree: f.Worktree, Stash: f.Stash, Discarded: f.Discarded, Upstream: f.Upstream, Parked: f.Parked}
 }
 
 func (f *Freed) warn(text string) {
@@ -154,6 +167,57 @@ func (r *Repo) Remove(ctx context.Context, branch string, changes Changes) (Free
 	if err != nil {
 		return Freed{}, err
 	}
+	return r.remove(ctx, snap, branch, changes)
+}
+
+// CommitsOnlyOnBranchError is RemoveLosingAtMost refusing a branch that
+// more commits exist only on than it may lose.
+type CommitsOnlyOnBranchError struct {
+	Branch string
+	Count  int // commits only on Branch, which removing it would lose
+}
+
+func (e *CommitsOnlyOnBranchError) Error() string {
+	return fmt.Sprintf("remove %s: %d commits exist only on it", e.Branch, e.Count)
+}
+
+// RemoveLosingAtMost removes branch as Remove does, but only while at most
+// atMost commits exist only on it: the most an interface has said removing
+// it loses. The commits are counted as Stake counts them, in the pool's
+// turn, at the branch's tip as it is removed, so a branch that gained a
+// commit after the interface last looked never loses it unsaid. When there
+// are more, it touches nothing and returns a *CommitsOnlyOnBranchError.
+func (r *Repo) RemoveLosingAtMost(ctx context.Context, branch string, changes Changes, atMost int) (Freed, error) {
+	poolChange.Lock()
+	defer poolChange.Unlock()
+	snap, err := r.Snapshot(ctx)
+	if err != nil {
+		return Freed{}, err
+	}
+	if _, err := localBranch(snap, branch); err != nil {
+		return Freed{}, err
+	}
+	onlyOnBranch, err := r.commitsOnlyOn(ctx, snap, branch)
+	if err != nil {
+		return Freed{}, err
+	}
+	if onlyOnBranch > atMost {
+		return Freed{}, &CommitsOnlyOnBranchError{Branch: branch, Count: onlyOnBranch}
+	}
+	return r.remove(ctx, snap, branch, changes)
+}
+
+// remove frees branch's worktree and deletes branch, as Remove describes,
+// in the pool's turn the caller holds, from snap read in it.
+func (r *Repo) remove(ctx context.Context, snap *Snapshot, branch string, changes Changes) (Freed, error) {
+	local, err := localBranch(snap, branch)
+	if err != nil {
+		return Freed{}, err
+	}
+	upstream, err := r.upstreamOf(ctx, branch)
+	if err != nil {
+		return Freed{}, err
+	}
 	freed, err := r.free(ctx, snap, branch, "remove", changes)
 	if err != nil {
 		return freed, err
@@ -161,8 +225,30 @@ func (r *Repo) Remove(ctx context.Context, branch string, changes Changes) (Free
 	if _, err := gitx.Run(ctx, r.Main, "branch", "-D", branch); err != nil {
 		return r.unfree(ctx, branch, freed, fmt.Errorf("remove %s: %s", branch, gitx.Message(err)))
 	}
+	freed.Upstream, freed.Parked = upstream, local.Parked
 	return freed, nil
 }
+
+// upstreamOf reads branch's upstream from its config: the zero Upstream when
+// it has none.
+func (r *Repo) upstreamOf(ctx context.Context, branch string) (Upstream, error) {
+	var upstream Upstream
+	for key, value := range map[string]*string{"remote": &upstream.Remote, "merge": &upstream.Merge} {
+		got, err := gitx.Run(ctx, r.Main, "config", "--get", "branch."+branch+"."+key)
+		if err != nil && gitx.ExitCode(err) != configKeyMissing {
+			return Upstream{}, fmt.Errorf("upstream of %s: %s", branch, gitx.Message(err))
+		}
+		*value = got
+	}
+	if upstream.Remote == "" || upstream.Merge == "" {
+		return Upstream{}, nil
+	}
+	return upstream, nil
+}
+
+// configKeyMissing is git config --get's exit status for a key that is not
+// set.
+const configKeyMissing = 1
 
 // free detaches the worktree holding branch at the base ref, first dealing
 // with its uncommitted changes as changes says. verb names the action in a
@@ -195,7 +281,11 @@ func (r *Repo) free(ctx context.Context, snap *Snapshot, branch, verb string, ch
 	case changes == StashChanges:
 		return detachStashing(ctx, freed, verb, branch, target, verb+" from "+slot.Name)
 	}
-	return Freed{}, fmt.Errorf("%s: %w (%d files)", branch, ErrDirty, status.Files)
+	files := "files"
+	if status.Files == 1 {
+		files = "file"
+	}
+	return Freed{}, fmt.Errorf("%s: %w (%d %s)", branch, ErrDirty, status.Files, files)
 }
 
 // detachKeeping detaches a worktree without forcing, so git refuses rather

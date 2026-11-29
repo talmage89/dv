@@ -25,6 +25,30 @@ type Action struct {
 	Commit   string     `json:"commit,omitempty"`   // full hash the branch pointed at
 	Worktree string     `json:"worktree,omitempty"` // path of the worktree it acted in
 	Stash    string     `json:"stash,omitempty"`    // commit of the stash dv made first
+	// Upstream is the upstream a removed branch had, which git deletes along
+	// with the branch; undoing the remove sets it again.
+	Upstream Upstream `json:"upstream,omitzero"`
+	// Parked marks a removed branch that was parked, which git unmarks along
+	// with the branch; undoing the remove marks it parked again.
+	Parked bool `json:"parked,omitempty"`
+	// Discarded counts the changed and untracked paths the action threw
+	// away, which no undo brings back.
+	Discarded int `json:"discarded,omitempty"`
+	// Failed marks an action that failed yet left the worktree's changes in
+	// the stash it made, recorded so the log can reach the stash. The branch
+	// is still there.
+	Failed bool `json:"failed,omitempty"`
+	// Undoes is the Time of the entry this one undid, for an action that
+	// undid another.
+	Undoes time.Time `json:"undoes,omitzero"`
+}
+
+// Upstream is a branch's upstream as its config names it: the remote, and
+// the ref there that the branch merges (branch.<name>.remote and
+// branch.<name>.merge). The JSON keys are the log's file format.
+type Upstream struct {
+	Remote string `json:"remote"`
+	Merge  string `json:"merge"`
 }
 
 // ActionKind names what an action did. The log keeps it as written, so a kind
@@ -38,6 +62,12 @@ const (
 	ActionUnpark   ActionKind = "unpark"
 	ActionDetach   ActionKind = "detach"
 	ActionRemove   ActionKind = "remove"
+	// ActionRestore is a removed branch created again at its commit, by
+	// undoing its removal.
+	ActionRestore ActionKind = "restore"
+	// ActionApplyStash is a freeing's stash applied again by undoing it,
+	// when that was all its undo had left to do.
+	ActionApplyStash ActionKind = "apply-stash"
 	// ActionAddWorktree and ActionRemoveWorktree are a worktree added to the
 	// pool and a free one removed from it. They name no branch.
 	ActionAddWorktree    ActionKind = "add-worktree"

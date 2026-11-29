@@ -18,7 +18,6 @@ import (
 
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/x/ansi"
 
 	"github.com/talmage89/dv/internal/config"
 	"github.com/talmage89/dv/internal/pool"
@@ -98,6 +97,9 @@ type App struct {
 	cfg    *config.Config
 	repo   *pool.Repo
 	home   string // $HOME, for abbreviating paths
+	// now is the time a key arrives, by which a prompt or screen opened by
+	// a key decides whether it listens yet.
+	now func() time.Time
 
 	// observed is the pool as git last reported it. snap and statuses are
 	// what screens show: observed with every running action's prediction
@@ -121,8 +123,11 @@ type App struct {
 	stack   []screen
 	modal   *modal
 	toast   *toast
-	log     []logEntry
 	spinner spinner.Model
+
+	// sweep is the sweep under way, kept from its start until it ends, on
+	// screen or not.
+	sweep *sweepScreen
 
 	actions        []*runningAction
 	actionsStarted int
@@ -149,6 +154,9 @@ type App struct {
 	spinning  bool
 	animating bool // the gradient animation loop is scheduled
 	blurred   bool // the terminal reported losing focus
+	// darkBackground is whether the terminal's background is dark, as it
+	// reports when asked; dark until it answers.
+	darkBackground bool
 }
 
 func newApp(ctx context.Context, cfg *config.Config, repo *pool.Repo, opts Options) (*App, error) {
@@ -166,20 +174,20 @@ func newApp(ctx context.Context, cfg *config.Config, repo *pool.Repo, opts Optio
 		cfg:      cfg,
 		repo:     repo,
 		home:     home,
+		now:      time.Now,
 		fresh:    map[string]bool{},
 		sessions: cache.Sessions,
 		agents:   agentRuntimeInstalled(),
 		spinner:  spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(plain)),
+
+		darkBackground: true,
 	}
 	a.observed.snap, a.observed.statuses, a.observed.passes = snap, cache.Statuses, map[string]int{}
 	a.reshow()
 	a.pruneCache()
-	for _, warning := range keys.Warnings {
-		a.logf(levelWarn, "keymap: %s", warning)
-	}
 	a.stack = []screen{newHome()}
 	if len(opts.Notice) > 0 {
-		a.modal = &modal{title: "upgrade", lines: opts.Notice}
+		a.stack = append(a.stack, &noticeScreen{lines: opts.Notice})
 	}
 	return a, nil
 }
@@ -221,6 +229,7 @@ func (a *App) Init() tea.Cmd {
 		a.syncCmd(pool.SyncAuto),
 		tick(1),
 		a.startAnimation(),
+		tea.RequestBackgroundColor,
 	)
 }
 
@@ -235,7 +244,7 @@ func animate() tea.Cmd {
 }
 
 func (a *App) startAnimation() tea.Cmd {
-	setPalette(a.cfg.String(config.KeyPalette))
+	setPalette(a.cfg.String(config.KeyPalette), a.darkBackground)
 	if gradientStill || a.animating {
 		return nil
 	}
@@ -309,6 +318,12 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		gradientShift = math.Mod(gradientShift+gradientSpeed*animFrame.Seconds(), gradientPeriod*1000)
 		return a, animate()
+	case tea.BackgroundColorMsg:
+		a.darkBackground = msg.IsDark()
+		setPalette(a.cfg.String(config.KeyPalette), a.darkBackground)
+	case previewDueMsg, previewLoadedMsg:
+		// The preview belongs to the home screen, which may be under another.
+		return a, a.stack[0].update(a, msg)
 	case tea.BlurMsg:
 		a.blurred = true // the animation loop stops at its next frame
 	case tea.FocusMsg:
@@ -324,7 +339,7 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, tea.Batch(cmds...)
 	case snapshotMsg:
 		if msg.err != nil {
-			a.logf(levelError, "reload: %v", msg.err)
+			a.notify(levelError, "dv could not read the pool again: "+msg.err.Error())
 		} else {
 			a.observeSnapshot(msg.snap, msg.read)
 		}
@@ -343,30 +358,25 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.lastFetch = time.Now()
 		if msg.err != nil {
 			a.fetchErr = msg.err.Error()
-			a.logf(levelWarn, "%v", msg.err)
-			return a, a.forward(msg)
+			return a, a.routeSweep(msg)
 		}
 		a.fetchErr = ""
-		a.logf(levelInfo, "fetched origin")
-		return a, tea.Batch(a.reloadSnapshot(), a.forward(msg))
+		return a, tea.Batch(a.reloadSnapshot(), a.routeSweep(msg))
+	case sweepFetchMsg, sweepListMsg, sweepCloseMsg:
+		return a, a.routeSweep(msg)
 	case syncDoneMsg:
 		a.syncing = false
 		a.issues = msg.report.Issues
-		for _, c := range msg.report.Changes {
-			a.logf(levelInfo, "sync %s", c)
-		}
-		for _, i := range msg.report.Issues {
-			lvl := levelWarn
-			if i.Severity == pool.SeverityError {
-				lvl = levelError
-			}
-			a.logf(lvl, "sync %s", i)
-		}
 		if msg.force && len(msg.report.Issues) == 0 {
 			a.notify(levelInfo, fmt.Sprintf("Synced (%s)", plural(len(msg.report.Changes), "change", "changes")))
 		}
 	case stepDoneMsg:
 		return a, a.stepDone(msg)
+	case listeningMsg:
+		return a, nil // the redraw is all it asks for
+	case commitsCountedMsg:
+		msg.prompt.counted(msg.count, msg.err)
+		return a, nil
 	case quitHeldMsg:
 		a.quitting, a.modal = true, nil
 		return a, nil
@@ -426,37 +436,30 @@ func (a *App) View() tea.View {
 	return v
 }
 
-// maxWidth caps the content column so nothing drifts to the far edge of a
-// wide terminal.
-const maxWidth = 120
+// frameRows are the rows the frame keeps for itself: the header and a blank
+// row at the top, the message and activity line and the key hints at the
+// bottom.
+const frameRows = 4
 
-// frame lays the screen out top-down: header, the screen's content, then the
-// status line and key hints right under it. Space left over stays empty at the
-// bottom rather than separating the hints from what they describe.
+// frame lays the screen out in fixed rows, the screen's content between the
+// frame's own. Nothing the content does moves the header or the bottom rows.
+// A prompt dims everything above the message line.
 func (a *App) frame() string {
-	cw := min(a.w, maxWidth)
-	header := a.renderHeader(cw)
-	bodyH := a.h - len(header) - 3 // blank row, status, hints
-	var body string
+	lines := strings.Split(a.top().view(a, a.w, a.h-frameRows), "\n")
+	out := make([]string, 0, a.h)
+	out = append(out, a.renderHeader(a.w), "")
+	for i := range a.h - frameRows {
+		out = append(out, at(lines, i))
+	}
+	out = append(out, a.renderStatus(a.w), renderHints(a.hints(), a.w))
+	for i, line := range out {
+		out[i] = pad(line, a.w)
+	}
 	if a.modal != nil {
-		body = a.modal.view(cw, bodyH)
-	} else {
-		body = a.top().view(a, cw, bodyH)
+		aboveMessageLine := out[:len(out)-2]
+		a.modal.overlay(aboveMessageLine, a.w)
 	}
-	lines := strings.Split(body, "\n")
-	for len(lines) > 0 && strings.TrimSpace(ansi.Strip(lines[len(lines)-1])) == "" {
-		lines = lines[:len(lines)-1]
-	}
-	out := append([]string{}, header...)
-	out = append(out, lines...)
-	out = append(out, "", a.renderStatus(cw), renderHints(a.hints(), cw))
-	for len(out) < a.h {
-		out = append(out, "")
-	}
-	for i, l := range out {
-		out[i] = pad(l, a.w)
-	}
-	return strings.Join(out[:a.h], "\n")
+	return strings.Join(out, "\n")
 }
 
 func (a *App) hints() []hint {
@@ -466,41 +469,63 @@ func (a *App) hints() []hint {
 	case a.quitting:
 		return []hint{{"ctrl+c", "cancel"}}
 	case a.modal != nil:
-		return a.modal.hints()
+		return a.modal.hints(a.now(), a.w-4)
 	}
 	return a.top().hints(a)
 }
 
-// renderHeader is a breadcrumb (dv, the repo, the current screen) with
-// anything that needs attention on the right. When nothing does, the right
-// side stays empty.
-func (a *App) renderHeader(w int) []string {
+// renderHeader is a breadcrumb (dv, the context, the current screen) with
+// the pool's counts on the right, shortened to fit.
+func (a *App) renderHeader(w int) string {
 	title := stBold.Render("dv") + "  " + a.repo.Name()
-	if t, ok := a.top().(titled); ok {
+	if t, ok := a.top().(titled); ok && t.title() != "" {
 		title += stMuted.Render("  ›  ") + t.title()
 	}
-	if a.modal != nil && !a.modal.confirm {
-		title += stMuted.Render("  ›  ") + a.modal.title
-	}
-	var right []string
-	base := shortRef(a.repo.Base)
-	st := a.statuses[a.snap.Main.Path]
-	switch {
-	case a.snap.Main.Branch != base:
-		label := a.snap.Main.Branch
-		if label == "" {
-			label = "detached"
-		}
-		right = append(right, stMuted.Render("main worktree on ")+label)
-	case st.Dirty:
-		right = append(right, stMuted.Render("main worktree has changes"))
-	}
-	if !a.opts.CanCD {
-		right = append(right, stWarn.Render("no shell integration"))
-	}
+	const gap = 4 // between the breadcrumb and the counts
 	inner := w - 4
-	line := spread(title, strings.Join(right, stMuted.Render("  ·  ")), inner)
-	return []string{"  " + pad(line, inner) + "  ", ""}
+	line := spread(title, a.counts(inner-width(title)-gap), inner)
+	return "  " + pad(line, inner) + "  "
+}
+
+// counts summarizes the pool in the longest of its forms that fits in
+// maxWidth cells: every count in full, then the same in short words, then
+// only the free worktrees. Nothing fits below that.
+func (a *App) counts(maxWidth int) string {
+	checkedOut := len(a.snap.CheckedOut())
+	parked := len(a.snap.Parked())
+	gone, _ := a.goneCounts()
+	free, known := a.freeCount()
+	freeWords := func(none, counting string) string {
+		switch {
+		case !known:
+			return stMuted.Render(counting)
+		case free == 0:
+			return stWarn.Render(none)
+		}
+		return stMuted.Render(fmt.Sprintf("%d free", free))
+	}
+	separator := stMuted.Render(" · ")
+	form := func(checkedOutWords, none, counting, goneWords string) string {
+		parts := []string{stMuted.Render(fmt.Sprintf("%d %s", checkedOut, checkedOutWords)), freeWords(none, counting)}
+		if parked > 0 {
+			parts = append(parts, stMuted.Render(fmt.Sprintf("%d parked", parked)))
+		}
+		if gone > 0 {
+			parts = append(parts, stWarn.Render(fmt.Sprintf("%d %s", gone, goneWords)))
+		}
+		return strings.Join(parts, separator)
+	}
+	forms := []string{
+		form("checked out", "no free worktrees", "counting free…", "deleted on origin"),
+		form("out", "none free", "counting…", "gone"),
+		freeWords("none free", "counting…"),
+	}
+	for _, counts := range forms {
+		if width(counts) <= maxWidth {
+			return counts
+		}
+	}
+	return ""
 }
 
 // renderStatus draws the line above the key hints: a toast if one is showing,
@@ -531,12 +556,23 @@ func (a *App) renderStatus(w int) string {
 	case a.syncing:
 		right = append(right, a.spinner.View()+" syncing")
 	}
-	if n := len(a.issues); n > 0 {
-		right = append(right, stWarn.Render(plural(n, "sync issue", "sync issues"))+stMuted.Render(", "+keys.Key(keymap.HomeLog)+" shows"))
-	} else if a.fetchErr != "" && !a.fetching {
-		right = append(right, stWarn.Render("fetch failed")+stMuted.Render(", "+keys.Key(keymap.HomeLog)+" shows"))
+	shows := stMuted.Render(", " + keys.Key(keymap.HomeLog) + " shows")
+	switch {
+	case len(a.issues) > 0:
+		right = append(right, stWarn.Render(plural(len(a.issues), "sync issue", "sync issues"))+shows)
+	case a.fetchErr != "" && !a.fetching:
+		right = append(right, stWarn.Render("fetch failed")+shows)
+	case len(keys.Warnings) > 0:
+		right = append(right, stWarn.Render(plural(len(keys.Warnings), "keymap warning", "keymap warnings"))+shows)
 	}
-	return spread("  "+left, strings.Join(right, "  ")+"  ", w)
+	// A message is up for a few seconds, so it wins the line over the
+	// activity, which the row's spinner still marks; the screen's resting
+	// status stays up, so it yields to the activity instead.
+	place := spread
+	if a.quitting || a.toast != nil {
+		place = spreadOrLeft
+	}
+	return "  " + place(left, strings.Join(right, "  "), w-4) + "  "
 }
 
 // quittingStatus says what quitting waits for, and how to stop waiting.
@@ -551,20 +587,29 @@ func (a *App) quittingStatus() string {
 	return "Quitting after " + work + stMuted.Render(" · ctrl+c cancels "+them)
 }
 
-// notify shows a transient message in the status line and records it.
+// notify shows a transient message in the status line.
 func (a *App) notify(lvl level, text string) {
 	a.toast = &toast{text: text, level: lvl, until: time.Now().Add(5 * time.Second)}
-	a.logf(lvl, "%s", text)
 }
 
 // open quits the TUI, asking the shell to change into path.
 func (a *App) open(path string) tea.Cmd {
-	if !a.opts.CanCD {
-		a.notify(levelWarn, "Shell integration is not installed, so dv cannot change your directory. Run `dv install`.")
+	if a.refuseWithoutShellIntegration() {
 		return nil
 	}
 	a.exit, a.cdTarget = ExitCD, path
 	return tea.Quit
+}
+
+// refuseWithoutShellIntegration says so and reports true when dv runs
+// without the shell integration, which it needs to change the shell's
+// directory.
+func (a *App) refuseWithoutShellIntegration() bool {
+	if a.opts.CanCD {
+		return false
+	}
+	a.notify(levelWarn, "Shell integration is not installed, so dv cannot change your directory. Run `dv install`.")
+	return true
 }
 
 // openPicker quits the TUI, asking the command line to open the context
@@ -851,10 +896,24 @@ type step struct {
 
 // opResult is what a step's work reports back.
 type opResult struct {
-	toast   string
+	toast string
+	// warning is what the work could not do although it succeeded, such as
+	// a hook git ran failing; the message line shows it after the toast.
+	warning string
 	err     error
 	cd      string   // open this directory (quits the TUI)
 	touched []string // worktrees whose status should be recomputed
+}
+
+// message is what the message line says about a step that succeeded.
+func (res opResult) message() (level, string) {
+	switch {
+	case res.warning == "":
+		return levelInfo, res.toast
+	case res.toast == "":
+		return levelWarn, res.warning
+	}
+	return levelWarn, res.toast + "; " + res.warning
 }
 
 // runningAction follows an action from its start until git's reads show what
@@ -1017,8 +1076,8 @@ func (a *App) stepDone(msg stepDoneMsg) tea.Cmd {
 		}
 	} else {
 		ran.snapshotAfter = a.snapshotReads
-		if res.toast != "" {
-			a.notify(levelInfo, res.toast)
+		if lvl, text := res.message(); text != "" {
+			a.notify(lvl, text)
 		}
 	}
 	if len(recheck) > 0 {
@@ -1213,7 +1272,7 @@ func (a *App) goneCounts() (total, holding int) {
 }
 
 // slotLabel names a worktree for places that must identify one without a
-// branch (run output, scale plans).
+// branch (exec output, scale plans).
 func (a *App) slotLabel(s pool.Slot) string {
 	switch {
 	case s.Main:

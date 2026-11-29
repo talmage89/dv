@@ -31,7 +31,7 @@ const (
 	ScopeConfig    Scope = "config"
 	ScopeLog       Scope = "log"
 	ScopeScale     Scope = "scale"
-	ScopeRun       Scope = "run"
+	ScopeExec      Scope = "exec"
 	ScopePicker    Scope = "picker"
 	ScopeSetup     Scope = "setup"
 	ScopeModal     Scope = "modal"
@@ -96,26 +96,25 @@ const (
 	LogUndo      Action = "log.undo"
 	LogSync      Action = "log.sync"
 	LogForceSync Action = "log.force-sync"
-	LogClear     Action = "log.clear"
 
 	ScaleDown  Action = "scale.down"
 	ScaleUp    Action = "scale.up"
 	ScaleErase Action = "scale.erase"
 	ScaleApply Action = "scale.apply"
 
-	RunWhere       Action = "run.where"
-	RunHistoryPrev Action = "run.history-prev"
-	RunHistoryNext Action = "run.history-next"
-	RunPageUp      Action = "run.page-up"
-	RunPageDown    Action = "run.page-down"
-	RunTop         Action = "run.top"
-	RunBottom      Action = "run.bottom"
-	RunZoom        Action = "run.zoom"
-	RunFailedOnly  Action = "run.failed-only"
-	RunRerunFailed Action = "run.rerun-failed"
-	RunRerunAll    Action = "run.rerun-all"
-	RunStop        Action = "run.stop"
-	RunEdit        Action = "run.edit"
+	ExecWhere       Action = "exec.where"
+	ExecHistoryPrev Action = "exec.history-prev"
+	ExecHistoryNext Action = "exec.history-next"
+	ExecPageUp      Action = "exec.page-up"
+	ExecPageDown    Action = "exec.page-down"
+	ExecTop         Action = "exec.top"
+	ExecBottom      Action = "exec.bottom"
+	ExecZoom        Action = "exec.zoom"
+	ExecFailedOnly  Action = "exec.failed-only"
+	ExecRerunFailed Action = "exec.rerun-failed"
+	ExecRerunAll    Action = "exec.rerun-all"
+	ExecStop        Action = "exec.stop"
+	ExecEdit        Action = "exec.edit"
 
 	PickerOpen   Action = "picker.open"
 	PickerForget Action = "picker.forget"
@@ -146,10 +145,10 @@ var actions = []Action{
 	TextSubmit, TextCancel,
 	NewBranchSwitch,
 	ConfigEdit, ConfigPrev, ConfigNext, ConfigReset,
-	LogUndo, LogSync, LogForceSync, LogClear,
+	LogUndo, LogSync, LogForceSync,
 	ScaleDown, ScaleUp, ScaleErase, ScaleApply,
-	RunWhere, RunHistoryPrev, RunHistoryNext, RunPageUp, RunPageDown, RunTop,
-	RunBottom, RunZoom, RunFailedOnly, RunRerunFailed, RunRerunAll, RunStop, RunEdit,
+	ExecWhere, ExecHistoryPrev, ExecHistoryNext, ExecPageUp, ExecPageDown, ExecTop,
+	ExecBottom, ExecZoom, ExecFailedOnly, ExecRerunFailed, ExecRerunAll, ExecStop, ExecEdit,
 	PickerOpen, PickerForget, PickerBack,
 	SetupNextField, SetupPrevField, SetupNextChoice, SetupPrevChoice,
 	SetupSubmit, SetupCancel,
@@ -161,6 +160,20 @@ var actions = []Action{
 var renamed = map[Action]Action{
 	"home.run":    HomeExec,
 	"home.delete": HomeRemove,
+
+	"run.where":        ExecWhere,
+	"run.history-prev": ExecHistoryPrev,
+	"run.history-next": ExecHistoryNext,
+	"run.page-up":      ExecPageUp,
+	"run.page-down":    ExecPageDown,
+	"run.top":          ExecTop,
+	"run.bottom":       ExecBottom,
+	"run.zoom":         ExecZoom,
+	"run.failed-only":  ExecFailedOnly,
+	"run.rerun-failed": ExecRerunFailed,
+	"run.rerun-all":    ExecRerunAll,
+	"run.stop":         ExecStop,
+	"run.edit":         ExecEdit,
 }
 
 // removed maps actions that no longer exist to where their behavior went,
@@ -169,6 +182,7 @@ var removed = map[Action]string{
 	"home.fresh": "a free worktree at the base ref is a jump place now (" + string(HomeJump) + ")",
 	"home.main":  "the main worktree is a jump place now (" + string(HomeJump) + ")",
 	"home.scale": "the pool size is the first row of config now (" + string(HomeConfig) + ")",
+	"log.clear":  "the log lists the actions dv took, which it keeps, so there is nothing to clear",
 }
 
 // Keymap maps actions to the keys that trigger them.
@@ -270,6 +284,32 @@ func (k *Keymap) Is(key string, action Action) bool {
 	return slices.Contains(k.bindings[action], key)
 }
 
+// IsHinted reports whether key, as bubbletea names a key press, is the key
+// hints name for action: the first bound to it.
+func (k *Keymap) IsHinted(key string, action Action) bool {
+	if key == " " {
+		key = "space"
+	}
+	bound := k.bindings[action]
+	return len(bound) > 0 && bound[0] == key
+}
+
+// Bound returns the actions of scope that key triggers, in the order the
+// conflict warnings settle a shared key: the first one wins where several
+// apply. A screen dispatches a key to the first of them it acts on.
+func (k *Keymap) Bound(key string, scope Scope) []Action {
+	if key == " " {
+		key = "space"
+	}
+	var bound []Action
+	for _, action := range actions {
+		if action.Scope() == scope && slices.Contains(k.bindings[action], key) {
+			bound = append(bound, action)
+		}
+	}
+	return bound
+}
+
 // ListFocus returns the key a screen acts on while its list has focus.
 // Letters no longer type into a search there, so a lowercase letter stands
 // for its uppercase form, and p runs what P runs, unless an action in scope
@@ -326,9 +366,19 @@ func (k *Keymap) Keys(action Action) string {
 	return strings.Join(names, " ")
 }
 
-// Pair joins the first keys of two actions, as in "↑/↓".
+// Pair joins the first keys of two actions: two arrows side by side, as in
+// "↑↓", and any other keys with a slash, as in "pgup/pgdn".
 func (k *Keymap) Pair(first, second Action) string {
-	return k.Key(first) + "/" + k.Key(second)
+	firstKey, secondKey := k.Key(first), k.Key(second)
+	if isArrow(firstKey) && isArrow(secondKey) {
+		return firstKey + secondKey
+	}
+	return firstKey + "/" + secondKey
+}
+
+func isArrow(displayed string) bool {
+	return displayed == symbols["up"] || displayed == symbols["down"] ||
+		displayed == symbols["left"] || displayed == symbols["right"]
 }
 
 var symbols = map[string]string{
