@@ -503,7 +503,7 @@ func (h *homeScreen) help() []helpSection {
 		{"search", []hint{
 			{"type, paste", "filter; a pasted full name finds any branch"},
 			{keys.Key(keymap.HomeOpen), "open the selected branch"},
-			{keys.Key(keymap.HomeUp) + " " + keys.Key(keymap.HomeDown), "move"},
+			{searchMoveKeys(), "move"},
 			{keys.Key(keymap.HomeEscape), "clear the search and go to the list"},
 		}},
 		{"list", []hint{
@@ -535,6 +535,18 @@ func (h *homeScreen) help() []helpSection {
 			{keys.Key(keymap.HomeHelp), "this help"},
 		}},
 	}
+}
+
+// searchMoveKeys names the keys that move through the list while searching:
+// the arrows, then the last key bound to moving down, tab by default, which
+// is easy to miss among the arrows.
+func searchMoveKeys() string {
+	arrows := keys.Key(keymap.HomeUp) + " " + keys.Key(keymap.HomeDown)
+	downKeys := strings.Fields(keys.Keys(keymap.HomeDown))
+	if len(downKeys) < 2 {
+		return arrows
+	}
+	return arrows + "  " + downKeys[len(downKeys)-1]
 }
 
 // lowercaseHelp says what a lowercase letter does in the list, with park as

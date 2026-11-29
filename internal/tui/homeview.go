@@ -292,10 +292,11 @@ func sessionsLine(sessions []pool.Session) string {
 	var runtimes []string
 	byRuntime := map[string][]string{}
 	for _, session := range sessions {
-		if _, seen := byRuntime[session.Runtime]; !seen {
-			runtimes = append(runtimes, session.Runtime)
+		name := runtimeName(session)
+		if _, seen := byRuntime[name]; !seen {
+			runtimes = append(runtimes, name)
 		}
-		byRuntime[session.Runtime] = append(byRuntime[session.Runtime], sessionWords(session))
+		byRuntime[name] = append(byRuntime[name], sessionWords(session))
 	}
 	groups := make([]string, 0, len(runtimes))
 	for _, name := range runtimes {

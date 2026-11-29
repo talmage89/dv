@@ -255,11 +255,10 @@ func (s *sweepScreen) summary() (level, string) {
 		parts = append(parts, fmt.Sprintf("%d failed", failed))
 	}
 	if kept > 0 {
-		keptWords := plural(kept, "branch", "branches") + " for later"
 		if swept == 0 && failed == 0 {
-			parts = append(parts, "Kept "+keptWords)
+			parts = append(parts, "Kept "+plural(kept, "branch", "branches")+" for later")
 		} else {
-			parts = append(parts, "kept "+keptWords)
+			parts = append(parts, fmt.Sprintf("kept %d for later", kept))
 		}
 	}
 	if failed > 0 {

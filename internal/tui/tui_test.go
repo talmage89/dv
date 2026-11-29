@@ -180,8 +180,8 @@ func TestHomeShowsWhatClaudeSessionsAreDoing(t *testing.T) {
 		"me/second": {"claude  second-agent   done  background"},
 	}
 	details := map[string]string{
-		"me/first":  "claude: first-chat busy, first-review",
-		"me/second": "claude: second-agent (background)",
+		"me/first":  "Claude: first-chat busy, first-review",
+		"me/second": "Claude: second-agent (background)",
 	}
 	for branch, want := range previews {
 		a.Update(tea.PasteMsg{Content: branch})

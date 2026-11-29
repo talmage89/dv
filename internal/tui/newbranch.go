@@ -169,7 +169,7 @@ func (s *newBranchScreen) hints(a *App) []hint {
 }
 
 func (s *newBranchScreen) help() []helpSection {
-	return []helpSection{{"New branch", []hint{
+	return []helpSection{{"new branch", []hint{
 		{keys.Keys(keymap.TextSubmit), "create the branch and open it (opens it if it already exists)"},
 		{keys.Keys(keymap.NewBranchSwitch), "switch between name and base"},
 		{keys.Keys(keymap.TextCancel), "back"},

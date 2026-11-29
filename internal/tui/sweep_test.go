@@ -109,7 +109,7 @@ func TestSweepLeavesBranchesWithSomethingAtStakeForThePerson(t *testing.T) {
 		t.Fatal("the unchosen branch's change is gone")
 	}
 	press(a, "esc")
-	if a.toast == nil || a.toast.text != "Swept 1 branch; kept 2 branches for later" {
+	if a.toast == nil || a.toast.text != "Swept 1 branch; kept 2 for later" {
 		t.Fatalf("toast = %+v", a.toast)
 	}
 }
