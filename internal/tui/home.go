@@ -272,6 +272,7 @@ func (h *homeScreen) key(a *App, msg tea.KeyPressMsg) tea.Cmd {
 	if h.jumping {
 		return h.jumpKey(a, pressed)
 	}
+	typedFromList := h.focus == focusList && isLowercaseLetter(pressed)
 	if h.focus == focusList {
 		pressed = keys.ListFocus(pressed, keymap.ScopeHome)
 	} else if isLowercaseLetter(pressed) {
@@ -279,8 +280,12 @@ func (h *homeScreen) key(a *App, msg tea.KeyPressMsg) tea.Cmd {
 	}
 	if action, ok := h.action(pressed); ok {
 		cmd := h.run(a, action)
-		if a.modal != nil {
-			a.modal.takeTyping(msg.Text, func(typed string) tea.Cmd { return h.typeIntoSearch(a, typed) })
+		typing := func(typed string) tea.Cmd { return h.typeIntoSearch(a, typed) }
+		switch {
+		case a.modal != nil:
+			a.modal.takeTyping(msg.Text, typing)
+		case typedFromList && a.top() != h:
+			a.guardTyping(msg.Text, typing)
 		}
 		return cmd
 	}

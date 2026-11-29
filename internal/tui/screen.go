@@ -28,6 +28,9 @@ type (
 	interrupter interface{ interrupt(a *App) tea.Cmd }
 	// titled screens name themselves in the header breadcrumb.
 	titled interface{ title() string }
+	// leaver screens have more to do than closing when the person leaves
+	// them, such as cancelling work they started.
+	leaver interface{ leave(a *App) }
 )
 
 type helpSection struct {
@@ -199,6 +202,67 @@ func (g *keyGuard) deaf(now time.Time) bool { return g.refused && now.Before(g.u
 
 // listeningMsg redraws a screen whose guard may have started listening.
 type listeningMsg struct{}
+
+// typedOpen is a screen that one lowercase key opened from home's list, so
+// typing that ran on past that key may have opened it. Until its guard
+// listens, a key that types closes it and goes, with that key, to the
+// search, as if the search had been focused first; any other key waits.
+type typedOpen struct {
+	screen screen
+	guard  keyGuard
+	// typed is what was typed since the screen opened, starting with the
+	// key that opened it, which typing takes.
+	typed  string
+	typing func(typed string) tea.Cmd
+}
+
+// guardTyping guards the screen on top, which the key whose text is opener
+// just opened, handing what is typed into it to typing.
+func (a *App) guardTyping(opener string, typing func(typed string) tea.Cmd) {
+	opened := &typedOpen{screen: a.top(), typed: opener, typing: typing}
+	opened.guard.start(a.now())
+	a.typedOpen = opened
+}
+
+// typedPast takes msg for the screen typing opened while its guard is up,
+// reporting whether it did. Once the guard listens, or that screen is no
+// longer on top, keys go on to the screens as usual.
+func (a *App) typedPast(msg tea.KeyPressMsg) (tea.Cmd, bool) {
+	opened := a.typedOpen
+	if opened == nil {
+		return nil, false
+	}
+	if a.top() != opened.screen {
+		a.typedOpen = nil
+		return nil, false
+	}
+	listening, redraw := opened.guard.press(a.now())
+	if listening {
+		a.typedOpen = nil
+		return nil, false
+	}
+	if msg.Text == "" {
+		return redraw, true
+	}
+	a.typedOpen = nil
+	if leaving, ok := opened.screen.(leaver); ok {
+		leaving.leave(a)
+	} else {
+		a.pop()
+	}
+	closed := "that screen"
+	if named, ok := opened.screen.(titled); ok {
+		closed = named.title()
+	}
+	a.notify(levelNote, "Closed "+closed+": what you typed went to the search")
+	return opened.typing(opened.typed + msg.Text), true
+}
+
+// typingWaits reports whether the screen typing opened ignored a key and
+// is not listening yet, so its hints say so.
+func (a *App) typingWaits() bool {
+	return a.typedOpen != nil && a.top() == a.typedOpen.screen && a.typedOpen.guard.deaf(a.now())
+}
 
 // notListening is the hint row of a prompt or screen that ignored a key
 // because it was not listening yet.

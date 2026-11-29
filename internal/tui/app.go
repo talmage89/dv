@@ -155,11 +155,13 @@ type App struct {
 	agents        bool // an agent runtime is installed, so the home list shows the sessions column
 	issues        []pool.SyncIssue
 
-	w, h    int
-	stack   []screen
-	modal   *modal
-	toast   *toast
-	spinner spinner.Model
+	w, h  int
+	stack []screen
+	modal *modal
+	// typedOpen guards the screen on top while typing may have opened it.
+	typedOpen *typedOpen
+	toast     *toast
+	spinner   spinner.Model
 
 	// sweep is the sweep under way, kept from its start until it ends, on
 	// screen or not.
@@ -467,6 +469,11 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if a.modal != nil {
 			return a, a.modal.update(a, msg)
 		}
+		if msg.String() != "ctrl+c" {
+			if cmd, took := a.typedPast(msg); took {
+				return a, cmd
+			}
+		}
 		if msg.String() == "ctrl+c" {
 			if q, ok := a.top().(interrupter); ok {
 				return a, q.interrupt(a)
@@ -550,6 +557,8 @@ func (a *App) hints() []hint {
 		return []hint{{"ctrl+c", "cancel"}}
 	case a.modal != nil:
 		return a.modal.hints(a.now(), a.w-4)
+	case a.typingWaits():
+		return []hint{notListening}
 	}
 	return a.top().hints(a)
 }

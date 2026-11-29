@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/talmage89/dv/internal/config"
 	"github.com/talmage89/dv/internal/pool"
 	"github.com/talmage89/dv/internal/testrepo"
 	"github.com/talmage89/dv/keymap"
@@ -121,8 +122,11 @@ func TestAPromptListensOnlyOnceTypingStops(t *testing.T) {
 
 // In list focus s opens the sweep, so a word such as "sales" typed there
 // sends a and then enter to it. Neither chooses nor sweeps a branch whose
-// changes would be discarded, whether the candidates appear as the screen
-// opens or after a slow fetch. Once the screen has listened, a chooses.
+// changes would be discarded. Typed while the screen that s opened has yet
+// to listen, the a closes it and goes with the s to the search; typed once
+// that has passed, as after a slow fetch, the sweep ignores it until the
+// candidates it just listed have been on screen a moment. Once the screen
+// has listened, a chooses.
 func TestTypingPastTheSweepKeyChoosesAndSweepsNothing(t *testing.T) {
 	for name, fetch := range map[string]time.Duration{"quick fetch": 0, "slow fetch": 2 * time.Second} {
 		t.Run(name, func(t *testing.T) {
@@ -137,7 +141,20 @@ func TestTypingPastTheSweepKeyChoosesAndSweepsNothing(t *testing.T) {
 			_, listing := a.Update(fetched)
 			stopClock(a, a.now().Add(fetch))
 			a.Update(mustFind[sweepListMsg](t, listing))
-			pressPaced(a, typingPause, "a", "enter")
+			pressPaced(a, typingPause, "a")
+			if fetch == 0 {
+				if a.sweep != nil || a.top() != homeOf(a) || homeOf(a).query() != "sa" {
+					t.Fatalf("typing past s left the sweep open %v, search %q; want the word in the search", a.sweep != nil, homeOf(a).query())
+				}
+				if a.working() != 0 || r.Git(r.Main, "branch", "--list", "me/merged") == "" {
+					t.Fatalf("typing past s swept a branch: working %d", a.working())
+				}
+				if _, err := os.Stat(filepath.Join(r.Slot(1), "untracked.txt")); err != nil {
+					t.Fatal("typing past s discarded a change")
+				}
+				return
+			}
+			pressPaced(a, typingPause, "enter")
 			if a.working() != 0 || a.sweep.anyChosen() {
 				t.Fatalf("typing past s chose or swept a branch: working %d", a.working())
 			}
@@ -157,7 +174,8 @@ func TestTypingPastTheSweepKeyChoosesAndSweepsNothing(t *testing.T) {
 }
 
 // A sweep left while it works comes back on s, and a word typed past that s
-// chooses nothing either.
+// chooses nothing either: it closes the screen again, the sweep goes on
+// with what it was sweeping, and the word goes to the search.
 func TestTypingPastTheSweepKeyIntoASweepUnderWayChoosesNothing(t *testing.T) {
 	r := testrepo.New(t, 2)
 	mergedBranch(r, 1, "me/merged")
@@ -177,9 +195,9 @@ exit 0
 	}
 
 	press(a, "esc")
-	pressPaced(a, typingPause, "s", "a", "enter")
-	if a.top() != a.sweep || a.sweep.anyChosen() || a.working() != 1 {
-		t.Fatalf("typing past s into the sweep under way chose or swept a branch: working %d", a.working())
+	pressPaced(a, typingPause, "s", "a")
+	if a.sweep == nil || a.top() == a.sweep || a.sweep.anyChosen() || a.working() != 1 || homeOf(a).query() != "sa" {
+		t.Fatalf("typing past s into the sweep under way chose or swept a branch: working %d, search %q", a.working(), homeOf(a).query())
 	}
 	finishAction(t, a, sweeping)
 	if _, err := os.Stat(filepath.Join(r.Slot(1), "untracked.txt")); err != nil {
@@ -188,7 +206,8 @@ exit 0
 }
 
 // In list focus l opens the log, so a word such as "lunch" typed there
-// must not undo the newest entry with its u.
+// must not undo the newest entry with its u: the log closes and the word
+// goes to the search.
 func TestTypingPastTheLogKeyUndoesNothing(t *testing.T) {
 	r := testrepo.New(t, 1)
 	r.Checkout(1, "me/work")
@@ -203,8 +222,71 @@ func TestTypingPastTheLogKeyUndoesNothing(t *testing.T) {
 	if actions, _ := a.repo.Actions(); len(actions) != 1 {
 		t.Fatalf("action log = %+v, want the detach alone", actions)
 	}
-	if out := assertFrame(t, a); !strings.Contains(out, "not listening yet…") {
-		t.Fatalf("the log does not say it is not listening:\n%s", out)
+	if home := homeOf(a); a.top() != home || home.query() != "lunch" {
+		t.Fatalf("top is %T and the search holds %q, want lunch in the search", a.top(), home.query())
+	}
+}
+
+// In list focus x opens the exec screen, whose input takes what is typed,
+// so a command typed there without / first, then enter, would run in every
+// worktree. Typed before the screen listens, it closes the screen and the
+// whole of it goes to the search, where enter finds nothing to open.
+func TestTypingPastTheExecKeyRunsNothing(t *testing.T) {
+	r := testrepo.New(t, 1)
+	a := newTestApp(t)
+
+	press(a, "esc")
+	typeWord(a, typingPause, "xtouch ran")
+	pressPaced(a, typingPause, "enter")
+	if a.working() != 0 {
+		t.Fatalf("typing xtouch ran started %s", a.workingLabel())
+	}
+	if home := homeOf(a); a.top() != home || home.query() != "xtouch ran" {
+		t.Fatalf("top is %T and the search holds %q, want the whole of it in the search", a.top(), home.query())
+	}
+	for _, worktree := range []string{r.Main, r.Slot(1)} {
+		if _, err := os.Stat(filepath.Join(worktree, "ran")); err == nil {
+			t.Fatalf("typing past x ran the command in %s", worktree)
+		}
+	}
+
+	// Once the screen has listened, it takes the command.
+	press(a, "esc", "x")
+	stopClock(a, a.now().Add(listenDelay))
+	typeWord(a, typingPause, "true")
+	if exec, ok := a.top().(*execScreen); !ok || exec.input.Value() != "true" {
+		t.Fatalf("top is %T, want the exec screen holding the command", a.top())
+	}
+}
+
+// In list focus o opens config, whose keys change the setting under the
+// cursor, so a word such as "outlook" typed there would reset it with u and
+// move the pool size with l. Typed before the screen listens, it closes the
+// screen and the word goes to the search; nothing changes.
+func TestTypingPastTheConfigKeyChangesNoSetting(t *testing.T) {
+	r := testrepo.New(t, 1)
+	shared, err := config.SharedFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := func() string {
+		own, _ := os.ReadFile(r.Context.File().Path)
+		all, _ := os.ReadFile(shared.Path)
+		return string(own) + "\n" + string(all)
+	}
+	before := settings()
+	a := newTestApp(t)
+
+	press(a, "esc")
+	typeWord(a, typingPause, "outlook")
+	if home := homeOf(a); a.top() != home || home.query() != "outlook" {
+		t.Fatalf("top is %T and the search holds %q, want outlook in the search", a.top(), home.query())
+	}
+	if a.working() != 0 || len(a.snap.Slots) != 1 {
+		t.Fatalf("typing outlook changed the pool: working %d, %d worktrees", a.working(), len(a.snap.Slots))
+	}
+	if after := settings(); after != before {
+		t.Fatalf("typing outlook changed the settings:\n%s\nwant:\n%s", after, before)
 	}
 }
 
