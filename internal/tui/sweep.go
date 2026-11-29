@@ -25,7 +25,9 @@ type sweepScreen struct {
 	items  []sweepItem
 	cursor int
 	err    string // the fetch or the search for candidates failed
-	// cancel stops the fetch and the search for candidates.
+	// ctx is what the fetch and the search for candidates run under, and
+	// cancel stops them when the person leaves before they end.
+	ctx    context.Context
 	cancel context.CancelFunc
 	// closeAt is when the screen closes itself, once nothing is left to
 	// choose and the work has ended; closes numbers the countdowns, so only
@@ -92,12 +94,11 @@ func (a *App) openSweep() tea.Cmd {
 func (s *sweepScreen) animating() bool { return s.phase != sweepListed }
 
 func (s *sweepScreen) init(a *App) tea.Cmd {
-	ctx, cancel := context.WithCancel(a.ctx)
-	s.cancel = cancel
+	s.ctx, s.cancel = context.WithCancel(a.ctx)
 	if a.fetching {
 		return nil // the background fetch's result comes to fetched
 	}
-	repo := a.repo
+	repo, ctx := a.repo, s.ctx
 	return func() tea.Msg { return sweepFetchMsg{err: repo.Fetch(ctx)} }
 }
 
@@ -111,7 +112,7 @@ func (s *sweepScreen) fetched(a *App, err error) tea.Cmd {
 		s.err = firstLine(err.Error()) + "; showing results from the last fetch"
 	}
 	s.phase = sweepListing
-	repo, ctx := a.repo, a.ctx
+	repo, ctx := a.repo, s.ctx
 	return tea.Batch(a.reloadSnapshot(), func() tea.Msg {
 		cands, err := repo.SweepCandidates(ctx)
 		return sweepListMsg{cands: cands, err: err}
