@@ -218,44 +218,59 @@ const repoRetired = "dv finds the context from where you stand: the git reposito
 	"Run dv init inside a clone to set it up as a context. --ctx picks a context by its name or a path inside it, and " + config.SelectorEnvVar + " does the same for a shell"
 
 // envLine shows or replaces a context's env suffix as one line, the way the
-// envLine setting did before the suffix became a file.
-func envLine(location config.Location, args []string) int {
+// envLine setting did before the suffix became a file. A change syncs as an
+// edit of the suffix in dv config env does.
+func (s *session) envLine(location config.Location, args []string) int {
 	in, ok := location.(config.InContext)
 	if !ok {
 		return fail(errors.New("envLine is a context's env suffix: run dv config inside a context, or pass --ctx"))
 	}
 	path := in.Context.EnvSuffixPath()
-	suffix, _, err := in.Context.EnvSuffix()
+	suffixEdit, err := in.Context.BeginEnvSuffixEdit()
 	if err != nil {
 		return fail(err)
 	}
-	lines := strings.TrimRight(suffix, "\n")
+	lines := strings.TrimRight(suffixEdit.Before, "\n")
 
+	var replacement, saved string
 	switch {
 	case len(args) > 1:
 		fmt.Fprintln(os.Stderr, "usage: dv config envLine [<line> | --unset] (quote a line that has spaces)")
 		return 2
 	case len(args) == 0 && lines == "":
 		fmt.Fprintf(os.Stderr, "The env suffix is empty. Set it with dv config envLine <line>, or write %s.\n", path)
+		return 0
 	case len(args) == 0:
 		fmt.Println(lines)
+		return 0
 	case args[0] == "--unset":
-		if err := in.Context.SetEnvSuffix(""); err != nil {
-			return fail(err)
-		}
-		fmt.Printf("emptied the env suffix %s\n", path)
+		replacement, saved = "", "emptied the env suffix "+path
 	default:
 		line := strings.TrimSpace(args[0])
 		if line == "" {
 			return fail(errors.New("envLine needs a value; empty the env suffix with --unset"))
 		}
-		if err := in.Context.SetEnvSuffix(line + "\n"); err != nil {
-			return fail(err)
-		}
-		fmt.Printf("set the env suffix in %s\n", path)
-		if replaced := strings.Count(lines, "\n") + 1; replaced > 1 {
-			fmt.Fprintf(os.Stderr, "note: this replaced a suffix of %d lines; the file holds as many as you need, so edit it to keep several\n", replaced)
-		}
+		replacement, saved = line+"\n", "set the env suffix in "+path
 	}
-	return 0
+
+	changed, err := suffixEdit.Save(replacement)
+	switch {
+	case err != nil:
+		return fail(err)
+	case !changed:
+		fmt.Println("The env suffix is unchanged.")
+		return 0
+	}
+	fmt.Println(saved)
+	if replaced := strings.Count(lines, "\n") + 1; replacement != "" && replaced > 1 {
+		fmt.Fprintf(os.Stderr, "note: this replaced a suffix of %d lines; the file holds as many as you need, so edit it to keep several\n", replaced)
+	}
+	report, synced, err := s.syncAfterSuffixEdit(in.Context, suffixEdit.Before)
+	switch {
+	case err != nil:
+		return fail(err)
+	case !synced:
+		return 0
+	}
+	return printSyncReport(report)
 }

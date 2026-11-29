@@ -369,18 +369,28 @@ func TestTheMainCloneIsReadOnly(t *testing.T) {
 	}
 }
 
-// editSuffix is the editor closing on r's env suffix after it wrote text
-// there, or, with editorErr, failing after it did.
+// editSuffix is the editor closing on a draft of r's env suffix after it
+// wrote text there, or, with editorErr, failing after it did.
 func editSuffix(t *testing.T, r *testrepo.Repo, text string, editorErr error) envSuffixEditedMsg {
 	t.Helper()
 	edit, err := r.Context.BeginEnvSuffixEdit()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Context.SetEnvSuffix(text); err != nil {
+	draft, err := edit.Draft()
+	if err != nil {
 		t.Fatal(err)
 	}
-	return envSuffixEditedMsg{edit: edit, editor: "vi", err: editorErr}
+	saved := filepath.Join(t.TempDir(), "saved")
+	if err := os.WriteFile(saved, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EDITOR", "cp '"+saved+"'")
+	editor, _ := draft.Editor(context.Background())
+	if out, err := editor.CombinedOutput(); err != nil {
+		t.Fatalf("editor: %v, %s", err, out)
+	}
+	return envSuffixEditedMsg{draft: draft, editor: "vi", err: editorErr}
 }
 
 // Once the editor changes the env suffix, every worktree's .env syncs when
@@ -428,9 +438,8 @@ func TestEditingTheEnvSuffixSyncs(t *testing.T) {
 	}
 }
 
-// While a sync runs, the env suffix does not open: that sync could read the
-// suffix once the editor saved it and rewrite, by its date, a .env edited by
-// hand.
+// While a sync runs, the env suffix does not open, so the sync after the
+// edit never runs alongside another.
 func TestTheEnvSuffixWaitsForARunningSync(t *testing.T) {
 	testrepo.New(t, 1)
 	a, s := openConfig(t)

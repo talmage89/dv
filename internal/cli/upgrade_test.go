@@ -446,6 +446,63 @@ func TestEmptyingTheEnvSuffixReachesEveryEnv(t *testing.T) {
 	}
 }
 
+// dv config envLine changes the env suffix as dv config env does: it
+// rewrites only the .env files dv wrote, and leaves one edited by hand
+// dated after the change, so no automatic sync later overwrites it.
+func TestConfigEnvLineKeepsAHandEditedEnv(t *testing.T) {
+	for _, change := range [][]string{{"PORT=30{name}"}, {"--unset"}} {
+		t.Run(change[0], func(t *testing.T) {
+			r := testrepo.New(t, 2)
+			ctx := context.Background()
+			if err := config.Set(ctx, r.Context.File(), config.KeySyncEnv, "true"); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.Context.SetEnvSuffix("DEBUG=1\n"); err != nil {
+				t.Fatal(err)
+			}
+			twoHoursAgo, hourAgo := time.Now().Add(-2*time.Hour), time.Now().Add(-time.Hour)
+			writeDated(t, filepath.Join(r.Root, ".env"), "SHARED=1\n", twoHoursAgo)
+			if err := os.Chtimes(r.Context.EnvSuffixPath(), twoHoursAgo, twoHoursAgo); err != nil {
+				t.Fatal(err)
+			}
+			writeDated(t, filepath.Join(r.Slot(1), ".env"), "SHARED=1\nDEBUG=1\n", hourAgo)
+			handEdited := filepath.Join(r.Slot(2), ".env")
+			writeDated(t, handEdited, "SHARED=1\nDEBUG=1\nHAND=1\n", hourAgo)
+
+			code, stdout, stderr := run(t, append([]string{"config", "envLine"}, change...)...)
+			if code != 1 || !strings.Contains(stdout, "dev-1: wrote .env") || !strings.Contains(stderr, "dev-2 env: .env is not what dv wrote") {
+				t.Fatalf("envLine: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+			}
+			code, stdout, stderr = run(t, "sync", "env")
+			if code != 1 || strings.Contains(stdout, "dev-2: wrote .env") || !strings.Contains(stderr, "dev-2 env: .env was edited after") {
+				t.Fatalf("dv sync env after envLine: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+			}
+			if env, _ := os.ReadFile(handEdited); string(env) != "SHARED=1\nDEBUG=1\nHAND=1\n" {
+				t.Fatalf("dev-2's .env = %q", env)
+			}
+		})
+	}
+}
+
+// Setting envLine to the line it holds already changes nothing, so the env
+// suffix keeps its date and no sync takes it for a change.
+func TestConfigEnvLineSetUnchangedKeepsTheSuffixDate(t *testing.T) {
+	r := testrepo.New(t, 1)
+	if err := r.Context.SetEnvSuffix("PORT={name}\n"); err != nil {
+		t.Fatal(err)
+	}
+	dayAgo := time.Now().Add(-24 * time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(r.Context.EnvSuffixPath(), dayAgo, dayAgo); err != nil {
+		t.Fatal(err)
+	}
+	if code, stdout, _ := run(t, "config", "envLine", "PORT={name}"); code != 0 || stdout != "The env suffix is unchanged.\n" {
+		t.Fatalf("exit %d, stdout %q", code, stdout)
+	}
+	if info, err := os.Stat(r.Context.EnvSuffixPath()); err != nil || !info.ModTime().Equal(dayAgo) {
+		t.Fatalf("the env suffix's date moved: %v, %v", info.ModTime(), err)
+	}
+}
+
 func writeDated(t *testing.T, path, content string, modified time.Time) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {

@@ -390,10 +390,27 @@ func TestARegistrationOpensFromItsClone(t *testing.T) {
 	}
 }
 
-// Finishing an edit tells whether the env suffix changed, and an editor that
-// saved it unchanged leaves its date as it was before the edit, or, for a
-// file the editor created empty, as never changed.
-func TestFinishingAnEnvSuffixEditKeepsTheDateOfAnUnchangedSuffix(t *testing.T) {
+// editorWriting is an $EDITOR that replaces the file it opens with text,
+// by writing a new file and renaming it over the old, as many editors save.
+func editorWriting(t *testing.T, text string) string {
+	t.Helper()
+	dir := t.TempDir()
+	saved := filepath.Join(dir, "saved")
+	if err := os.WriteFile(saved, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	editor := filepath.Join(dir, "editor")
+	script := "#!/bin/sh\ncp '" + saved + "' \"$1.new\" && mv \"$1.new\" \"$1\"\n"
+	if err := os.WriteFile(editor, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return editor
+}
+
+// Finishing a draft tells whether the env suffix changed. A draft saved
+// unchanged writes nothing, so the suffix keeps its date, and a suffix that
+// did not exist is not created empty.
+func TestFinishingAnEnvSuffixDraftKeepsTheDateOfAnUnchangedSuffix(t *testing.T) {
 	r := testrepo.New(t, 0)
 	path := r.Context.EnvSuffixPath()
 	dated := func() time.Time {
@@ -410,18 +427,27 @@ func TestFinishingAnEnvSuffixEditKeepsTheDateOfAnUnchangedSuffix(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := r.Context.SetEnvSuffix(text); err != nil {
+		draft, err := started.Draft()
+		if err != nil {
 			t.Fatal(err)
 		}
-		after, changed, err = started.Finish()
+		t.Setenv("EDITOR", editorWriting(t, text))
+		editor, _ := draft.Editor(context.Background())
+		if out, err := editor.CombinedOutput(); err != nil {
+			t.Fatalf("editor: %v, %s", err, out)
+		}
+		after, changed, err = draft.Finish()
 		if err != nil {
 			t.Fatal(err)
 		}
 		return after, changed
 	}
 
-	if after, changed := edit(""); after != "" || changed || !dated().Equal(time.Unix(0, 0)) {
-		t.Fatalf("a suffix created empty: %q, changed %v, dated %v", after, changed, dated())
+	if after, changed := edit(""); after != "" || changed {
+		t.Fatalf("a missing suffix saved empty: %q, changed %v", after, changed)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("saving a missing suffix empty created it: %v", err)
 	}
 	if after, changed := edit("PORT={name}\n"); after != "PORT={name}\n" || !changed {
 		t.Fatalf("a changed suffix: %q, changed %v", after, changed)
@@ -432,5 +458,43 @@ func TestFinishingAnEnvSuffixEditKeepsTheDateOfAnUnchangedSuffix(t *testing.T) {
 	}
 	if after, changed := edit("PORT={name}\n"); after != "PORT={name}\n" || changed || !dated().Equal(dayAgo) {
 		t.Fatalf("a suffix saved unchanged: %q, changed %v, dated %v, want %v", after, changed, dated(), dayAgo)
+	}
+}
+
+// While the editor has a draft open, the env suffix stays as it was, text
+// and date, even once the editor saved the draft: a sync that runs then,
+// from this dv or another, finds nothing newer than a .env edited by hand.
+func TestAnEnvSuffixDraftLeavesTheSuffixUntilFinished(t *testing.T) {
+	r := testrepo.New(t, 0)
+	if err := r.Context.SetEnvSuffix("PORT={name}\n"); err != nil {
+		t.Fatal(err)
+	}
+	dayAgo := time.Now().Add(-24 * time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(r.Context.EnvSuffixPath(), dayAgo, dayAgo); err != nil {
+		t.Fatal(err)
+	}
+	started, err := r.Context.BeginEnvSuffixEdit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft, err := started.Draft()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EDITOR", editorWriting(t, "PORT={name}\nDEBUG=1\n"))
+	editor, _ := draft.Editor(context.Background())
+	if out, err := editor.CombinedOutput(); err != nil {
+		t.Fatalf("editor: %v, %s", err, out)
+	}
+
+	text, changed, err := r.Context.EnvSuffix()
+	if err != nil || text != "PORT={name}\n" || !changed.Equal(dayAgo) {
+		t.Fatalf("with the draft saved but not finished, the suffix is %q dated %v (%v); want it as it was, dated %v", text, changed, err, dayAgo)
+	}
+	if after, changed, err := draft.Finish(); err != nil || !changed || after != "PORT={name}\nDEBUG=1\n" {
+		t.Fatalf("finishing: %q, changed %v, %v", after, changed, err)
+	}
+	if text, _, _ := r.Context.EnvSuffix(); text != "PORT={name}\nDEBUG=1\n" {
+		t.Fatalf("after finishing, the suffix is %q", text)
 	}
 }

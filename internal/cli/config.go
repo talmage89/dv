@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/talmage89/dv/internal/config"
+	"github.com/talmage89/dv/internal/pool"
 )
 
 // config shows and changes settings. Inside a context it shows the settings
@@ -44,7 +45,7 @@ func (s *session) config(args []string) int {
 		fmt.Fprintf(os.Stderr, "dv: repo is no longer a setting: %s.\n", repoRetired)
 		return 2
 	case "envLine":
-		return envLine(location, args[1:])
+		return s.envLine(location, args[1:])
 	case "env":
 		if len(args) > 1 {
 			fmt.Fprintln(os.Stderr, "usage: dv config env")
@@ -206,9 +207,10 @@ func firstLine(text string) string {
 	return line
 }
 
-// editEnvSuffix opens the context's env suffix in $EDITOR and, once the
-// editor closes having changed it, rewrites every worktree's .env that holds
-// what dv wrote with the suffix before, reporting any other.
+// editEnvSuffix opens a draft of the context's env suffix in $EDITOR and,
+// once the editor closes having changed it, saves it and rewrites every
+// worktree's .env that holds what dv wrote with the suffix before,
+// reporting any other.
 func (s *session) editEnvSuffix(location config.Location) int {
 	in, ok := location.(config.InContext)
 	if !ok {
@@ -218,11 +220,15 @@ func (s *session) editEnvSuffix(location config.Location) int {
 	if err != nil {
 		return fail(err)
 	}
+	draft, err := suffixEdit.Draft()
+	if err != nil {
+		return fail(err)
+	}
 	path := in.Context.EnvSuffixPath()
-	edit, editor := in.Context.EditEnvSuffix(s.ctx)
+	edit, editor := draft.Editor(s.ctx)
 	edit.Stdin, edit.Stdout, edit.Stderr = os.Stdin, os.Stdout, os.Stderr
 	editorErr := edit.Run()
-	_, changed, err := suffixEdit.Finish()
+	_, changed, err := draft.Finish()
 	switch {
 	case err != nil:
 		return fail(err)
@@ -235,17 +241,33 @@ func (s *session) editEnvSuffix(location config.Location) int {
 		return 0
 	}
 
-	repo, err := s.open(in.Context)
-	if err != nil {
+	report, synced, err := s.syncAfterSuffixEdit(in.Context, suffixEdit.Before)
+	switch {
+	case err != nil:
 		return fail(err)
-	}
-	if !repo.Config.Bool(config.KeySyncEnv) {
+	case !synced:
 		fmt.Printf("Saved the env suffix. syncEnv is off for %s, so no .env changed; dv config syncEnv true turns it on.\n", in.Context.Name())
 		return 0
 	}
+	return printSyncReport(report)
+}
+
+// syncAfterSuffixEdit brings every worktree's .env in line with the env
+// suffix just changed from before, when syncEnv is on: it rewrites only a
+// .env that holds what dv wrote with the suffix before, and dates every
+// other after the change, so no later automatic sync overwrites it. It
+// reports false, syncing nothing, when syncEnv is off.
+func (s *session) syncAfterSuffixEdit(dvContext config.Context, before string) (report pool.SyncReport, synced bool, err error) {
+	repo, err := s.open(dvContext)
+	if err != nil {
+		return pool.SyncReport{}, false, err
+	}
+	if !repo.Config.Bool(config.KeySyncEnv) {
+		return pool.SyncReport{}, false, nil
+	}
 	paths, err := s.syncTargets(repo)
 	if err != nil {
-		return fail(err)
+		return pool.SyncReport{}, false, err
 	}
-	return printSyncReport(repo.SyncEnvAfterSuffixEdit(paths, suffixEdit.Before))
+	return repo.SyncEnvAfterSuffixEdit(paths, before), true, nil
 }
