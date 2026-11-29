@@ -80,3 +80,17 @@ func removeLinks(dir string) (int, error) {
 	})
 	return n, err
 }
+
+// counted is a count with the noun it counts: "1 worktree", "3 worktrees".
+func counted(count int, singular, plural string) string {
+	return fmt.Sprintf("%d %s", count, forCount(count, singular, plural))
+}
+
+// forCount is the form of a word that agrees with count: singular for one,
+// plural otherwise.
+func forCount(count int, singular, plural string) string {
+	if count == 1 {
+		return singular
+	}
+	return plural
+}

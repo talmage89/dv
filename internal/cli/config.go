@@ -1,0 +1,240 @@
+package cli
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"sort"
+	"strings"
+
+	"github.com/talmage89/dv/internal/config"
+	"github.com/talmage89/dv/internal/pool"
+)
+
+// config shows and changes settings. Inside a context it shows the settings
+// for the context and for all contexts; outside one, only those for all
+// contexts. A write goes to the file the setting's scope names, or with
+// --local to this context's own file, overriding a shared setting here.
+func (s *session) config(args []string) int {
+	notice, location, _, err := s.locate()
+	printNotice(notice.take())
+	if err != nil {
+		return fail(err)
+	}
+	local := false
+	var rest []string
+	for _, arg := range args {
+		if arg == "--local" {
+			local = true
+		} else {
+			rest = append(rest, arg)
+		}
+	}
+	args = rest
+
+	in, inContext := location.(config.InContext)
+	var cfg *config.Config
+	if inContext {
+		cfg, err = config.Load(s.ctx, in.Context)
+	} else {
+		cfg, err = config.LoadShared(s.ctx)
+	}
+	if err != nil {
+		return fail(err)
+	}
+	if local && !inContext {
+		return fail(errors.New("--local overrides a setting for one context: run dv config inside a context, or pass --ctx"))
+	}
+	if len(args) == 0 {
+		return listConfig(cfg, location)
+	}
+
+	switch args[0] {
+	case "repo":
+		fmt.Fprintf(os.Stderr, "dv: repo is no longer a setting: %s.\n", repoRetired)
+		return 2
+	case "envLine":
+		return envLine(location, args[1:])
+	case "env":
+		if len(args) > 1 {
+			fmt.Fprintln(os.Stderr, "usage: dv config env")
+			return 2
+		}
+		return s.editEnvSuffix(location)
+	}
+	key := config.Key(args[0])
+	spec, ok := config.SpecFor(key)
+	if !ok {
+		keys := make([]string, len(config.Specs))
+		for i, sp := range config.Specs {
+			keys[i] = string(sp.Key)
+		}
+		sort.Strings(keys)
+		fmt.Fprintf(os.Stderr, "dv: unknown setting %q (known: %s)\n", key, strings.Join(keys, ", "))
+		return 2
+	}
+	if len(args) > 2 {
+		fmt.Fprintln(os.Stderr, "usage: dv config [--local] [<key> [<value> | --unset]] (quote a value that has spaces)")
+		return 2
+	}
+	if spec.Scope == config.ScopeContext && !inContext {
+		return fail(fmt.Errorf("%s is a per-context setting: run dv config inside a context, or pass --ctx", key))
+	}
+	var file config.File
+	switch {
+	case local:
+		file = in.Context.File()
+	case inContext:
+		file, err = in.Context.FileFor(key)
+	default:
+		file, err = config.SharedFile()
+	}
+	if err != nil {
+		return fail(err)
+	}
+	overriddenElsewhere := spec.Scope == config.ScopeShared && !local && cfg.Overridden(key)
+
+	switch {
+	case len(args) == 1:
+		v := cfg.Get(key)
+		fmt.Printf("%s  (%s)\n", v.Value, v.SourceLabel())
+	case args[1] == "--unset":
+		if err := config.Unset(s.ctx, file, key); err != nil {
+			return fail(err)
+		}
+		fmt.Printf("unset %s in %s\n", key, file.Path)
+		if overriddenElsewhere {
+			fmt.Fprintf(os.Stderr, "note: %s overrides %s in %s, so its own value still applies there\n", in.Context.Name(), key, in.Context.File().Path)
+		}
+	default:
+		if err := config.Set(s.ctx, file, key, args[1]); err != nil {
+			return fail(err)
+		}
+		fmt.Printf("set %s in %s\n", key, file.Path)
+		if overriddenElsewhere {
+			fmt.Fprintf(os.Stderr, "note: %s overrides %s in %s, so this value does not apply there; dv config --local %s changes it there\n",
+				in.Context.Name(), key, in.Context.File().Path, key)
+		}
+		if spec.EnvVar != "" && os.Getenv(spec.EnvVar) != "" {
+			fmt.Fprintf(os.Stderr, "note: $%s is set in your environment and overrides this\n", spec.EnvVar)
+		}
+	}
+	return 0
+}
+
+// listConfig prints the settings that apply where dv stands, in two
+// sections with their files: this context's, then those for all contexts.
+// Each value says where it comes from, and a setting for all contexts says
+// when this context overrides it. Paths start with ~ under the home
+// directory; dv config <key> prints a value exactly. A setting written on several lines
+// continues under its first.
+func listConfig(cfg *config.Config, location config.Location) int {
+	in, inContext := location.(config.InContext)
+	shared, err := config.SharedFile()
+	if err != nil {
+		return fail(err)
+	}
+	width := len("env suffix")
+	for _, spec := range config.Specs {
+		width = max(width, len(spec.Key))
+	}
+	printSetting := func(name, value, source string) {
+		lines := strings.Split(value, "\n")
+		fmt.Printf("  %-*s  %s  (%s)\n", width, name, lines[0], source)
+		for _, line := range lines[1:] {
+			fmt.Printf("  %-*s  %s\n", width, "", line)
+		}
+	}
+
+	if inContext {
+		fmt.Printf("%s: %s\n", in.Context.Name(), tildify(in.Context.File().Path))
+		for _, spec := range config.Specs {
+			value := cfg.Get(spec.Key)
+			if spec.Kind == config.KindPath {
+				value.Value = tildify(value.Value)
+			}
+			switch {
+			case spec.Scope == config.ScopeContext:
+				printSetting(string(spec.Key), value.Value, value.SourceLabel())
+			case cfg.Overridden(spec.Key):
+				printSetting(string(spec.Key), value.Value, value.SourceLabel()+", over all contexts' "+firstLine(cfg.Shared(spec.Key).Value))
+			}
+		}
+		suffix, _, err := in.Context.EnvSuffix()
+		if err != nil {
+			return fail(err)
+		}
+		lines := strings.Count(strings.TrimRight(suffix, "\n"), "\n") + 1
+		if strings.TrimSpace(suffix) == "" {
+			lines = 0
+		}
+		printSetting("env suffix", counted(lines, "line", "lines"), "dv config env edits "+tildify(in.Context.EnvSuffixPath()))
+		fmt.Println()
+	}
+
+	fmt.Printf("all contexts: %s\n", tildify(shared.Path))
+	for _, spec := range config.Specs {
+		if spec.Scope != config.ScopeShared {
+			continue
+		}
+		value := cfg.Shared(spec.Key)
+		source := value.SourceLabel()
+		if inContext && cfg.Overridden(spec.Key) {
+			source += "; " + in.Context.Name() + " overrides it"
+		}
+		if spec.EnvVar != "" && os.Getenv(spec.EnvVar) != "" {
+			source += "; $" + spec.EnvVar + " applies instead"
+		}
+		printSetting(string(spec.Key), value.Value, source)
+	}
+	if !inContext {
+		fmt.Fprintln(os.Stderr, "Not in a context, so dv lists only the settings for all contexts.")
+	}
+	return 0
+}
+
+func firstLine(text string) string {
+	line, _, _ := strings.Cut(text, "\n")
+	return line
+}
+
+// editEnvSuffix opens the context's env suffix in $EDITOR and, once the
+// editor closes having changed it, syncs every worktree's .env.
+func (s *session) editEnvSuffix(location config.Location) int {
+	in, ok := location.(config.InContext)
+	if !ok {
+		return fail(errors.New("the env suffix belongs to a context: run dv config env inside one, or pass --ctx"))
+	}
+	before, _, err := in.Context.EnvSuffix()
+	if err != nil {
+		return fail(err)
+	}
+	path := in.Context.EnvSuffixPath()
+	edit, editor := in.Context.EditEnvSuffix(s.ctx)
+	edit.Stdin, edit.Stdout, edit.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := edit.Run(); err != nil {
+		return fail(fmt.Errorf("%s did not finish (%w), so dv synced nothing; the env suffix is %s", editor, err, path))
+	}
+	after, _, err := in.Context.EnvSuffix()
+	if err != nil {
+		return fail(err)
+	}
+	if after == before {
+		fmt.Println("The env suffix is unchanged.")
+		return 0
+	}
+
+	repo, err := s.open(in.Context)
+	if err != nil {
+		return fail(err)
+	}
+	if !repo.Config.Bool(config.KeySyncEnv) {
+		fmt.Printf("Saved the env suffix. syncEnv is off for %s, so no .env changed; dv config syncEnv true turns it on.\n", in.Context.Name())
+		return 0
+	}
+	paths, err := s.syncTargets(repo)
+	if err != nil {
+		return fail(err)
+	}
+	return printSyncReport(repo.SyncEnv(paths, pool.SyncAuto))
+}

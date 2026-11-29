@@ -1,0 +1,207 @@
+package tui
+
+import (
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/talmage89/dv/keymap"
+)
+
+// pickerCountsWidth is the column the counts take, as wide as the longest
+// counts the list usually shows.
+const pickerCountsWidth = 26
+
+func (p *pickerScreen) view(a *App, w, h int) string {
+	inner := w - 4
+	settings := tildify(p.settingsIn, a.home)
+	body := []string{spread(stMuted.Render("contexts, most recently opened first"), stMuted.Render(settings), inner), ""}
+	if p.loadErr != nil {
+		body = append(body, wrap(stErr.Render(p.loadErr.Error()), inner)...)
+		body = append(body, "")
+	}
+
+	rows := p.rows()
+	row := p.selected()
+	nameWidth, poolWidth := 12, 0
+	for _, listed := range rows {
+		if listed.kind == rowContext || listed.kind == rowSettingUp {
+			nameWidth = max(nameWidth, width(listed.name()))
+			poolWidth = max(poolWidth, width(p.poolOf(a, listed)))
+		}
+	}
+	nameWidth += 3
+	poolWidth += 3
+	showPool := inner >= 4+nameWidth+poolWidth+pickerCountsWidth+4
+
+	for i, listed := range rows {
+		if i > 0 && listed.group() != rows[i-1].group() {
+			body = append(body, "")
+		}
+		marker := " "
+		if i == p.cursor {
+			marker = selMarker()
+		}
+		body = append(body, truncate(marker+"  "+p.rowText(a, listed, i == p.cursor, nameWidth, poolWidth, showPool), inner))
+	}
+
+	body = append(body, "")
+	for _, detail := range p.detail(a, row, inner-4) {
+		body = append(body, "    "+detail)
+	}
+	if p.setUpFailure != "" {
+		body = append(body, "")
+		for _, line := range wrapLong("Set-up failed: "+tildifyWithin(p.setUpFailure, a.home), inner-4) {
+			body = append(body, "    "+stErr.Render(line))
+		}
+	}
+	return panel("", body, w, h, true)
+}
+
+// rowText is a row after its marker.
+func (p *pickerScreen) rowText(a *App, row pickerRow, selected bool, nameWidth, poolWidth int, showPool bool) string {
+	emphasize := func(text string) string { return text }
+	if selected {
+		emphasize = rainbow
+	}
+	switch row.kind {
+	case rowSetUpHere:
+		return stMuted.Render("+ ") + emphasize("set up "+tildify(p.unregistered, a.home)+" as a context") + stMuted.Render("   not a context yet")
+	case rowCloneURL:
+		return stMuted.Render("+ ") + emphasize("clone a repository from a URL")
+	case rowSetUpOnDisk:
+		return stMuted.Render("+ ") + emphasize("set up a clone already on disk")
+	}
+
+	text := emphasize(pad(row.name(), nameWidth))
+	if row.kind == rowContext && row.listed.err != nil {
+		return text + stErr.Render(row.listed.err.Error())
+	}
+	if showPool {
+		text += stMuted.Render(pad(p.poolOf(a, row), poolWidth))
+	}
+	if verb, busy := a.rowVerb(row.name()); busy {
+		return text + a.spinner.View() + " " + stMuted.Render(verb)
+	}
+	opened := ""
+	if row.kind == rowContext {
+		opened = ago(row.listed.opened)
+		if opened == "" {
+			opened = "never"
+		}
+	}
+	return text + pad(p.countsOf(row), pickerCountsWidth) + stMuted.Render(fmt.Sprintf("%4s", opened))
+}
+
+// poolOf is the pool directory a context or set-up row shows.
+func (p *pickerScreen) poolOf(a *App, row pickerRow) string {
+	if row.kind == rowSettingUp {
+		return tildify(row.planned.Root, a.home)
+	}
+	if row.listed.err != nil {
+		return ""
+	}
+	return tildify(row.listed.registration.Root, a.home)
+}
+
+// countsOf is a context's counts as git worktree list gives them.
+func (p *pickerScreen) countsOf(row pickerRow) string {
+	details, counted := p.details[row.name()]
+	switch {
+	case !counted:
+		return ""
+	case details.mainMissing:
+		return stWarn.Render("main clone missing")
+	case details.countErr != nil:
+		return stErr.Render(details.countErr.Error())
+	}
+	return stMuted.Render(fmt.Sprintf("%d checked out · %d free", details.counts.CheckedOut, details.counts.Free))
+}
+
+// detail is what the lines under the list say about the selected row.
+func (p *pickerScreen) detail(a *App, row pickerRow, w int) []string {
+	var lines []string
+	add := func(text string) { lines = append(lines, wrap(text, w)...) }
+	switch row.kind {
+	case rowSetUpHere:
+		add(stMuted.Render("This directory is a git clone that dv does not manage yet."))
+		add(stMuted.Render("Enter shows the directories as they will be before anything changes."))
+	case rowCloneURL:
+		working, _ := os.Getwd()
+		add(stMuted.Render("Clones into " + tildify(working, a.home) + ", then sets the repository up as a context."))
+	case rowSetUpOnDisk:
+		add(stMuted.Render("Sets up a clone from anywhere on disk. dv shows the directories as they will be first."))
+	case rowSettingUp:
+		add(stMuted.Render("dv is setting " + row.name() + " up. It opens once set-up finishes."))
+	case rowContext:
+		if row.listed.err != nil {
+			add(stErr.Render(row.listed.err.Error()))
+			add(stMuted.Render(keys.Key(keymap.PickerForget) + " forgets it, leaving its directories as they are."))
+			break
+		}
+		registration := row.listed.registration
+		details := p.details[row.name()]
+		about := stMuted.Render("main clone ") + tildify(registration.Main, a.home)
+		if details.templateName != "" {
+			about += stMuted.Render("  ·  template ") + details.templateName
+		}
+		if details.base != "" {
+			about += stMuted.Render("  ·  base ") + details.base
+		}
+		lines = append(lines, truncate(about, w))
+		add(stMuted.Render("dv opens " + row.name() + " from " + opensFrom(registration.Main, registration.Root, a.home) + "."))
+	}
+	return lines
+}
+
+// opensFrom says where dv opens a context from: anywhere under its pool
+// directory, and from its clone too when the pool directory does not hold
+// it.
+func opensFrom(main, root, home string) string {
+	if strings.HasPrefix(main, root+string(os.PathSeparator)) {
+		return "anywhere under " + tildify(root, home)
+	}
+	return tildify(main, home) + ", or anywhere under " + tildify(root, home)
+}
+
+// renderPickerHeader is the header outside every context: a breadcrumb of
+// the screens open, with how many contexts the picker lists on the right.
+func (a *App) renderPickerHeader(w int) []string {
+	title := stBold.Render("dv")
+	for _, open := range a.stack {
+		if named, ok := open.(titled); ok {
+			title += stMuted.Render("  ›  ") + named.title()
+		}
+	}
+	right := ""
+	if picker, onTop := a.top().(*pickerScreen); onTop {
+		right = stMuted.Render(plural(len(picker.contexts), "context", "contexts"))
+	}
+	inner := w - 4
+	return []string{"  " + pad(spread(title, right, inner), inner) + "  ", ""}
+}
+
+func (p *pickerScreen) hints(a *App) []hint {
+	back := "quit"
+	if _, ok := p.origin(); ok {
+		back = "back"
+	}
+	return []hint{
+		{keys.Pair(keymap.ListUp, keymap.ListDown), "move"},
+		{keys.Key(keymap.PickerOpen), "open"},
+		{keys.Key(keymap.PickerForget), "forget"},
+		{keys.Key(keymap.PickerBack), back},
+	}
+}
+
+func (p *pickerScreen) help() []helpSection {
+	return []helpSection{{"Contexts", []hint{
+		{keys.Keys(keymap.ListUp), "move up"},
+		{keys.Keys(keymap.ListDown), "move down"},
+		{keys.Keys(keymap.PickerOpen), "open the context, or set one up"},
+		{keys.Keys(keymap.PickerForget), "forget the context: dv deletes its settings and leaves its directories alone"},
+		{keys.Keys(keymap.PickerBack), "back to the context you came from, or quit"},
+	}}}
+}
+
+func (p *pickerScreen) title() string { return "contexts" }
