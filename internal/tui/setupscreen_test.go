@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -327,6 +328,37 @@ func TestACancelledSetUpLeavesTheCloneAndClaimsNothing(t *testing.T) {
 	}
 	if res := a.result(); res.Exit != ExitQuit {
 		t.Fatalf("quitting now ends with %+v, want the shell left alone", res)
+	}
+}
+
+// When the interface closes at once, a second ctrl+c, after a set-up
+// registered the clone it moved, the shell still follows the clone, though
+// the set-up's end never reached a screen.
+func TestClosingAtOnceAfterSetUpRegisteredStillChangesIntoTheClone(t *testing.T) {
+	a, clone := openSetUpHere(t)
+	typeAndPlan(t, a, "services")
+	stalled := stallGit(t, "worktree add")
+	stderr = io.Discard
+	t.Cleanup(func() { stderr = os.Stderr })
+
+	press(a, keys.Key(keymap.SetupSubmit))
+	waitFor(t, stalled)
+	a.interruptQuitting()
+	a.interruptQuitting()
+	res, err := a.closed(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	moved := filepath.Join(clone.Dir, "services", "api-gateway")
+	if _, registered, _ := config.Lookup("api-gateway"); !registered {
+		t.Fatal("the set-up did not register the context before the cancel")
+	}
+	if res.Exit != ExitCD || res.CD != moved {
+		t.Fatalf("closing at once ended with %+v, want the shell in %s", res, moved)
+	}
+	if !strings.Contains(res.Note, "cancelled while adding dev-1") {
+		t.Fatalf("the note does not say what the cancel left: %q", res.Note)
 	}
 }
 

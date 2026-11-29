@@ -434,7 +434,10 @@ func (p *pickerScreen) confirmForget(a *App, row pickerRow) {
 // another, each stopping the rest when it fails. A cancel does not stop
 // them between steps: the next step finds the set-up cancelled and ends it,
 // as pool.Setup.Steps asks. The set-up's row shows the step at work, and the
-// picker lists the new context once it is registered.
+// picker lists the new context once it is registered. Once it is
+// registered the clone is where the plan put it, so every step after says
+// the shell follows it, even one that failed, and even when the interface
+// closed before the set-up ended.
 func (p *pickerScreen) runSetUp(a *App, plan pool.SetupPlan, setup *pool.Setup) tea.Cmd {
 	var steps []step
 	for _, setupStep := range setup.Steps() {
@@ -442,7 +445,13 @@ func (p *pickerScreen) runSetUp(a *App, plan pool.SetupPlan, setup *pool.Setup) 
 			row:             plan.Name,
 			verb:            setupStep.Label,
 			runsAfterCancel: true,
-			work:            func(ctx context.Context) opResult { return opResult{err: setupStep.Do(ctx)} },
+			work: func(ctx context.Context) opResult {
+				res := opResult{err: setupStep.Do(ctx)}
+				if _, registered := setup.Context(); registered {
+					res.changeInto = plan.ChangeInto
+				}
+				return res
+			},
 		})
 	}
 	label := "setting up " + plan.Name
@@ -464,13 +473,8 @@ func (p *pickerScreen) runSetUp(a *App, plan pool.SetupPlan, setup *pool.Setup) 
 }
 
 // setUpEnded says how a set-up went, once its steps have run. A failed
-// step said why on the message line already. Once the context is
-// registered the clone is where the plan put it, so the shell follows it
-// even when a later step failed.
+// step said why on the message line already.
 func (p *pickerScreen) setUpEnded(a *App, plan pool.SetupPlan, setup *pool.Setup, results []opResult) {
-	if _, registered := setup.Context(); registered && plan.ChangeInto != "" {
-		a.changeInto = plan.ChangeInto
-	}
 	failed := slices.IndexFunc(results, func(res opResult) bool { return res.err != nil })
 	switch {
 	case failed >= 0:

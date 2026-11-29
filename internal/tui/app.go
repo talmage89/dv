@@ -85,6 +85,13 @@ func (a *App) run(progOpts []tea.ProgramOption) (Result, error) {
 	defer a.cancel()
 	p := tea.NewProgram(a, append([]tea.ProgramOption{tea.WithContext(a.ctx), tea.WithFilter(a.holdQuit)}, progOpts...)...)
 	_, err := p.Run()
+	return a.closed(err)
+}
+
+// closed is how the interface ended once its program has, err being why the
+// program failed: it waits for actions' work still going, then takes what
+// that work reported after the interface closed.
+func (a *App) closed(err error) (Result, error) {
 	if err != nil {
 		// The interface ended without waiting for its actions, as on a signal.
 		a.cancelActions()
@@ -95,7 +102,7 @@ func (a *App) run(progOpts []tea.ProgramOption) (Result, error) {
 	// An action's git work must end rather than die with the process. With
 	// the terminal back to normal, ctrl+c ends dv without waiting.
 	a.running.Wait()
-	a.noteLateFailures()
+	a.noteLateResults()
 	if err != nil {
 		return Result{}, errors.Join(append([]error{err}, a.unseenFailures...)...)
 	}
@@ -169,7 +176,7 @@ type App struct {
 	// opened is the context the picker chose, with ExitOpen.
 	opened config.Context
 	// changeInto is where a set-up the picker ran has the shell change into
-	// once dv ends.
+	// once dv ends, from its steps' results.
 	changeInto string
 	// quitting is set once a request to quit is held for actions still
 	// working, cancelling once ctrl+c has cancelled them, and closedEarly
@@ -942,6 +949,11 @@ type opResult struct {
 	err     error
 	cd      string   // open this directory (quits the TUI)
 	touched []string // worktrees whose status should be recomputed
+	// changeInto is where the shell changes into once dv ends, failed or
+	// not, as after a set-up registered a clone it moved; unlike cd, it
+	// leaves the interface open, and holds even when the interface closed
+	// before the step finished.
+	changeInto string
 }
 
 // runningAction follows an action from its start until git's reads show what
@@ -1091,6 +1103,9 @@ func (a *App) stepDone(msg stepDoneMsg) tea.Cmd {
 	ran, res := &running.steps[msg.stepIndex], msg.res
 	ran.finished = true
 	running.results = append(running.results, res)
+	if res.changeInto != "" {
+		a.changeInto = res.changeInto
+	}
 
 	cmds := []tea.Cmd{a.rereadPool()}
 	// The predicted and touched worktrees are read again after a failure as
@@ -1144,14 +1159,18 @@ func (a *App) cancelActions() {
 	}
 }
 
-// noteLateFailures adds the failures that actions' work reported after the
-// interface closed, which no screen showed, to those dv prints on exit. It
-// runs once the work has ended.
-func (a *App) noteLateFailures() {
+// noteLateResults takes what actions' work reported after the interface
+// closed: the failures, which no screen showed, join those dv prints on
+// exit, and where a step has the shell change into still holds. It runs
+// once the work has ended.
+func (a *App) noteLateResults() {
 	for _, running := range a.actions {
 		for _, res := range running.reported.since(len(running.results)) {
 			if res.err != nil {
 				a.unseenFailures = append(a.unseenFailures, res.err)
+			}
+			if res.changeInto != "" {
+				a.changeInto = res.changeInto
 			}
 		}
 	}
