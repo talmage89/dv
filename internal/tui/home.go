@@ -250,7 +250,7 @@ func (h *homeScreen) key(a *App, msg tea.KeyPressMsg) tea.Cmd {
 		return h.typeKey(msg)
 	}
 	if msg.Text != "" {
-		a.notify(levelInfo, "press "+keys.Key(keymap.HomeSearch)+" to search")
+		a.notify(levelNote, "press "+keys.Key(keymap.HomeSearch)+" to search")
 	}
 	return nil
 }
@@ -333,7 +333,7 @@ func (h *homeScreen) run(a *App, action keymap.Action) tea.Cmd {
 	case keymap.HomeFetch:
 		return a.maybeFetch(true)
 	case keymap.HomeMoved:
-		a.notify(levelInfo, fmt.Sprintf("Main and fresh are jump places now: %s, then a place's key. Park is %s.",
+		a.notify(levelNote, fmt.Sprintf("Main and fresh are jump places now: %s, then a place's key. Park is %s.",
 			keys.Key(keymap.HomeJump), keys.Key(keymap.HomePark)))
 	}
 	return nil

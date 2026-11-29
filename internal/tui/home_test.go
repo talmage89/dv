@@ -515,6 +515,25 @@ func TestMovedKeysSayWhereTheirActionsWent(t *testing.T) {
 	}
 }
 
+// A message that only says where a key went or how to search is drawn
+// quieter than news of an action, as the mockup draws it.
+func TestMessagesThatReportNoActionAreQuiet(t *testing.T) {
+	testrepo.New(t, 1)
+	a := newTestApp(t)
+	press(a, "M")
+	if a.toast == nil || a.toast.render() != stMuted.Render(a.toast.text) {
+		t.Fatalf("the moved keys' message is not muted: %+v", a.toast)
+	}
+	press(a, "esc", "a")
+	if a.toast == nil || a.toast.text != "press / to search" || a.toast.render() != stMuted.Render(a.toast.text) {
+		t.Fatalf("press / to search is not muted: %+v", a.toast)
+	}
+	a.notify(levelInfo, "Parked me/a")
+	if a.toast.render() != "Parked me/a" {
+		t.Fatalf("news of an action is drawn as %q", a.toast.render())
+	}
+}
+
 func TestHelpSheetGroupsTheKeys(t *testing.T) {
 	testrepo.New(t, 1)
 	a := newTestApp(t)

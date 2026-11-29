@@ -181,6 +181,9 @@ type level int
 
 const (
 	levelInfo level = iota
+	// levelNote is a message that only says how things stand or where a
+	// key went, with nothing done: drawn quieter than news of an action.
+	levelNote
 	levelWarn
 	levelError
 )
@@ -197,6 +200,8 @@ func (t *toast) render() string {
 		return stErr.Render(t.text)
 	case levelWarn:
 		return stWarn.Render(t.text)
+	case levelNote:
+		return stMuted.Render(t.text)
 	default:
 		return t.text
 	}

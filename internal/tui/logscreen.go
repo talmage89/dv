@@ -93,10 +93,10 @@ func (s *logScreen) undo(a *App) tea.Cmd {
 	entry, ok := s.selected()
 	switch {
 	case !ok || len(entry.UndoSteps()) == 0:
-		a.notify(levelInfo, "Nothing to undo for this entry")
+		a.notify(levelNote, "Nothing to undo for this entry")
 		return nil
 	case s.undone[s.cursor]:
-		a.notify(levelInfo, "Already undone")
+		a.notify(levelNote, "Already undone")
 		return nil
 	}
 	repo := a.repo

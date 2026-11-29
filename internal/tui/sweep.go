@@ -247,19 +247,18 @@ func (s *sweepScreen) summary() (level, string) {
 	var parts []string
 	switch {
 	case len(s.items) == 0:
-		return levelInfo, "Nothing to sweep"
+		return levelNote, "Nothing to sweep"
 	case swept > 0:
 		parts = append(parts, "Swept "+plural(swept, "branch", "branches"))
 	}
 	if failed > 0 {
 		parts = append(parts, fmt.Sprintf("%d failed", failed))
 	}
-	if kept > 0 {
-		if swept == 0 && failed == 0 {
-			parts = append(parts, "Kept "+plural(kept, "branch", "branches")+" for later")
-		} else {
-			parts = append(parts, fmt.Sprintf("kept %d for later", kept))
-		}
+	switch {
+	case kept > 0 && swept == 0 && failed == 0:
+		return levelNote, "Kept " + plural(kept, "branch", "branches") + " for later"
+	case kept > 0:
+		parts = append(parts, fmt.Sprintf("kept %d for later", kept))
 	}
 	if failed > 0 {
 		return levelError, strings.Join(parts, "; ")
@@ -316,7 +315,7 @@ func (s *sweepScreen) sweepChosen(a *App) tea.Cmd {
 	}
 	if len(steps) == 0 {
 		if s.leftToChoose() > 0 {
-			a.notify(levelInfo, "Nothing chosen: "+keys.Key(keymap.ListToggle)+" chooses a branch")
+			a.notify(levelNote, "Nothing chosen: "+keys.Key(keymap.ListToggle)+" chooses a branch")
 		}
 		return nil
 	}

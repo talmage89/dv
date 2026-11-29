@@ -444,7 +444,7 @@ func (s *execScreen) outputKey(a *App, msg tea.KeyPressMsg) tea.Cmd {
 			}
 		}
 		if len(redo) == 0 {
-			a.notify(levelInfo, "Nothing failed")
+			a.notify(levelNote, "Nothing failed")
 			return nil
 		}
 		return s.start(a, s.command, redo)
