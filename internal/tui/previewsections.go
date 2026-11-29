@@ -203,27 +203,62 @@ func sessionsSection(sessions []pool.Session) []string {
 // pendingLine stands in for a section's lines while the pool reads them.
 var pendingLine = stMuted.Render("  …")
 
+// historyOf is the history part of a preview's data, nil while it is read.
+func historyOf(data *previewData) *previewHistory {
+	if data == nil {
+		return nil
+	}
+	return data.history
+}
+
+// outputOf is the command part of a preview's data, nil while it runs.
+func outputOf(data *previewData) *previewOutput {
+	if data == nil {
+		return nil
+	}
+	return data.output
+}
+
+// aheadOfBase is how many commits branch has that the base does not: as the
+// snapshot measured it, or, for a branch it did not measure, as the
+// preview's history counted it. pending is set while that is still read,
+// and failed says why it could not be counted.
+func aheadOfBase(branch *pool.Branch, history *previewHistory) (ahead int, pending bool, failed error) {
+	switch {
+	case branch.HasBase:
+		return branch.BaseAhead, false, nil
+	case history == nil:
+		return 0, true, nil
+	}
+	return history.ahead, false, history.aheadErr
+}
+
 // commitsSection lists the commits the branch has that the base does not,
 // newest first, each with its hash and age.
 func commitsSection(a *App, branch *pool.Branch, data *previewData, w, limit int) []string {
 	base := shortRef(a.repo.Base)
-	if !branch.HasBase {
-		return []string{stMuted.Render("commits · " + a.repo.Base + " not found")}
-	}
-	lines := []string{stMuted.Render("commits · ") + aheadCount(branch.BaseAhead) + stMuted.Render(" ahead of "+base)}
+	history := historyOf(data)
+	ahead, pending, failed := aheadOfBase(branch, history)
 	switch {
-	case branch.BaseAhead == 0:
-		return append(lines, stMuted.Render("  none; every commit is in "+base))
-	case data == nil:
-		return append(lines, pendingLine)
-	case data.commitsErr != nil:
-		return append(lines, stWarn.Render("  "+firstLine(data.commitsErr.Error())))
+	case pending:
+		return []string{stMuted.Render("commits"), pendingLine}
+	case failed != nil:
+		return []string{stMuted.Render("commits · " + firstLine(failed.Error()))}
 	}
-	shown := data.commits[:min(len(data.commits), limit)]
+	lines := []string{stMuted.Render("commits · ") + aheadCount(ahead) + stMuted.Render(" ahead of "+base)}
+	switch {
+	case ahead == 0:
+		return append(lines, stMuted.Render("  none; every commit is in "+base))
+	case history == nil:
+		return append(lines, pendingLine)
+	case history.commitsErr != nil:
+		return append(lines, stWarn.Render("  "+firstLine(history.commitsErr.Error())))
+	}
+	shown := history.commits[:min(len(history.commits), limit)]
 	for _, commit := range shown {
 		lines = append(lines, edges("  "+stHash.Render(commit.Hash)+" "+commit.Subject, stMuted.Render(ago(commit.Time)), w))
 	}
-	if more := branch.BaseAhead - len(shown); more > 0 {
+	if more := ahead - len(shown); more > 0 {
 		lines = append(lines, stMuted.Render(fmt.Sprintf("  %d more", more)))
 	}
 	return lines
@@ -233,28 +268,32 @@ func commitsSection(a *App, branch *pool.Branch, data *previewData, w, limit int
 // with the base, each with its line counts and a git-style bar.
 func filesSection(a *App, branch *pool.Branch, data *previewData, w, limit int) []string {
 	base := shortRef(a.repo.Base)
+	history := historyOf(data)
+	ahead, pending, failed := aheadOfBase(branch, history)
 	switch {
-	case !branch.HasBase:
-		return []string{stMuted.Render("files · " + a.repo.Base + " not found")}
-	case branch.BaseAhead == 0:
-		return []string{stMuted.Render("files · none changed against " + base)}
-	case data == nil:
+	case pending:
 		return []string{stMuted.Render("files"), pendingLine}
-	case data.filesErr != nil:
-		return []string{stMuted.Render("files"), stWarn.Render("  " + firstLine(data.filesErr.Error()))}
-	case len(data.files) == 0:
+	case failed != nil:
+		return []string{stMuted.Render("files · " + firstLine(failed.Error()))}
+	case ahead == 0:
+		return []string{stMuted.Render("files · none changed against " + base)}
+	case history == nil:
+		return []string{stMuted.Render("files"), pendingLine}
+	case history.filesErr != nil:
+		return []string{stMuted.Render("files"), stWarn.Render("  " + firstLine(history.filesErr.Error()))}
+	case len(history.files) == 0:
 		return []string{stMuted.Render("files · none changed against " + base)}
 	}
 	added, removed, peak := 0, 0, 1
 	addedW, removedW := 0, 0
-	for _, file := range data.files {
+	for _, file := range history.files {
 		added += file.Added
 		removed += file.Removed
 		peak = max(peak, file.Added+file.Removed)
 		addedW = max(addedW, len(fmt.Sprintf("+%d", file.Added)))
 		removedW = max(removedW, width(fmt.Sprintf("−%d", file.Removed)))
 	}
-	lines := []string{stMuted.Render(fmt.Sprintf("files · %d changed against %s  ", len(data.files), base)) +
+	lines := []string{stMuted.Render(fmt.Sprintf("files · %d changed against %s  ", len(history.files), base)) +
 		stAdd.Render(fmt.Sprintf("+%d", added)) + stDel.Render(fmt.Sprintf(" −%d", removed))}
 	barW := 0
 	switch {
@@ -263,13 +302,13 @@ func filesSection(a *App, branch *pool.Branch, data *previewData, w, limit int) 
 	case w >= narrowBarFrom:
 		barW = narrowBar
 	}
-	shown := data.files[:min(len(data.files), limit)]
+	shown := history.files[:min(len(history.files), limit)]
 	for _, file := range shown {
 		stat := lineCounts(file, addedW, removedW) + changeBar(file, peak, barW)
 		path := tailTruncate(file.Path, w-width(stat)-3)
 		lines = append(lines, edges("  "+path, stat, w))
 	}
-	if more := len(data.files) - len(shown); more > 0 {
+	if more := len(history.files) - len(shown); more > 0 {
 		lines = append(lines, stMuted.Render(fmt.Sprintf("  %d more", more)))
 	}
 	return lines
@@ -328,16 +367,17 @@ func rounded(numerator, denominator int) int {
 // commandSection is the preview command and what it printed.
 func commandSection(a *App, data *previewData, w, limit int) []string {
 	lines := []string{stMuted.Render("$ " + a.cfg.String(config.KeyPreviewCommand))}
-	if data == nil {
+	output := outputOf(data)
+	if output == nil {
 		return append(lines, pendingLine)
 	}
-	for _, line := range data.output[:min(len(data.output), limit)] {
+	for _, line := range output.lines[:min(len(output.lines), limit)] {
 		lines = append(lines, "  "+truncate(line, w-2))
 	}
 	switch {
-	case data.outputErr != nil:
-		lines = append(lines, stWarn.Render("  "+firstLine(data.outputErr.Error())))
-	case len(data.output) == 0:
+	case output.err != nil:
+		lines = append(lines, stWarn.Render("  "+firstLine(output.err.Error())))
+	case len(output.lines) == 0:
 		lines = append(lines, stMuted.Render("  no output"))
 	}
 	return lines

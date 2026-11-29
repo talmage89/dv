@@ -31,6 +31,19 @@ type FileChange struct {
 	Binary  bool
 }
 
+// CommitsAheadOfBase counts the commits reachable from commit but not from
+// the base ref, for a branch the snapshot did not measure against the base.
+func (r *Repo) CommitsAheadOfBase(ctx context.Context, commit string) (int, error) {
+	if _, err := gitx.Run(ctx, r.Main, "rev-parse", "--verify", "--quiet", r.Base+"^{commit}"); err != nil {
+		return 0, fmt.Errorf("%s not found", r.Base)
+	}
+	out, err := gitx.Run(ctx, r.Main, "rev-list", "--count", r.Base+".."+commit, "--")
+	if err != nil {
+		return 0, fmt.Errorf("commits ahead of %s: %s", r.Base, gitx.Message(err))
+	}
+	return strconv.Atoi(out)
+}
+
 // CommitsAhead lists up to limit of the commits reachable from commit but not
 // from the base ref, newest first.
 func (r *Repo) CommitsAhead(ctx context.Context, commit string, limit int) ([]Commit, error) {
