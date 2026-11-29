@@ -295,10 +295,11 @@ func (p *pickerScreen) keepCursor() {
 	p.keep = rows[p.cursor].key()
 }
 
+// move moves the cursor by delta rows and keeps it on the row it lands on.
 func (p *pickerScreen) move(delta int) {
-	p.cursor += delta
-	p.keep = ""
-	p.keepCursor()
+	rows := p.rows()
+	p.cursor = min(max(p.cursor+delta, 0), len(rows)-1)
+	p.keep = rows[p.cursor].key()
 }
 
 func (p *pickerScreen) update(a *App, msg tea.Msg) tea.Cmd {

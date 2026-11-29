@@ -299,6 +299,28 @@ func TestRunPickerEndsWithTheChoice(t *testing.T) {
 	}
 }
 
+// Opened from a context's home screen, the picker starts on that context
+// and moves off it like any list.
+func TestThePickerFromHomeMovesOffTheContextItCameFrom(t *testing.T) {
+	project, _ := twoContexts(t)
+	a := newTestPicker(t, config.InContext{Context: project.Context})
+	if got := selectedLine(t, assertFrame(t, a)); !strings.HasPrefix(got, "›  my-project") {
+		t.Fatalf("the picker opened on %q", got)
+	}
+	press(a, "up")
+	if got := selectedLine(t, assertFrame(t, a)); !strings.HasPrefix(got, "›  docs-site") {
+		t.Fatalf("up selected %q", got)
+	}
+	press(a, "down", "down")
+	if got := selectedLine(t, assertFrame(t, a)); !strings.HasPrefix(got, "›  + clone a repository from a URL") {
+		t.Fatalf("down twice selected %q", got)
+	}
+	press(a, "up", "up")
+	if got := selectedLine(t, assertFrame(t, a)); !strings.HasPrefix(got, "›  docs-site") {
+		t.Fatalf("up twice more selected %q", got)
+	}
+}
+
 // On a narrow terminal the picker leaves out what does not fit whole rather
 // than cutting it off: the note on the set-up row, and the base in the
 // detail line.
