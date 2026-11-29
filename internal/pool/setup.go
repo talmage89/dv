@@ -674,27 +674,68 @@ func (s *Setup) moveClone(context.Context) error {
 }
 
 func (s *Setup) repairWorktrees(ctx context.Context) error {
-	if err := repairWorktrees(ctx, s.plan.Main, s.plan.Moves[1:], func(move Move) string { return move.To }); err != nil {
+	if err := reconnect(ctx, s.plan.Main, s.otherWorktrees(func(move Move) string { return move.To })); err != nil {
 		return s.moveBack(ctx, err)
 	}
 	return nil
 }
 
-// repairWorktrees runs git worktree repair in the main worktree at main,
-// passing where each worktree that moved with the clone is now.
-func repairWorktrees(ctx context.Context, main string, moved []Move, now func(Move) string) error {
-	args := []string{"worktree", "repair"}
-	for _, move := range moved {
-		args = append(args, now(move))
+// otherWorktrees are the clone's worktrees other than its main one, the ones
+// that moved along with it where now puts them, then the ones outside it.
+func (s *Setup) otherWorktrees(now func(Move) string) []string {
+	var worktrees []string
+	for _, move := range s.plan.Moves[1:] {
+		worktrees = append(worktrees, now(move))
 	}
+	return append(worktrees, s.plan.Reconnected...)
+}
+
+// reconnect runs git worktree repair in the main worktree at main, naming
+// where each of the clone's other worktrees is, so git fixes the links both
+// ways whether they hold absolute or relative paths. It then confirms that
+// each is connected again.
+func reconnect(ctx context.Context, main string, worktrees []string) error {
+	args := append([]string{"worktree", "repair"}, worktrees...)
 	if _, err := gitx.Run(ctx, main, args...); err != nil {
 		return fmt.Errorf("git worktree repair in %s: %s", main, gitx.Message(err))
+	}
+	return confirmConnected(ctx, main, worktrees)
+}
+
+// confirmConnected checks that git lists each of worktrees as a worktree of
+// the clone at main, none of them prunable, and that from each git finds the
+// clone's own git directory.
+func confirmConnected(ctx context.Context, main string, worktrees []string) error {
+	repository, err := gitx.Run(ctx, main, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return fmt.Errorf("read the git directory of %s: %s", main, gitx.Message(err))
+	}
+	out, err := gitx.Run(ctx, main, "worktree", "list", "--porcelain")
+	if err != nil {
+		return fmt.Errorf("read the worktrees of %s: %s", main, gitx.Message(err))
+	}
+	listed := map[string]bool{} // by real path: whether git can reach it
+	for _, worktree := range gitx.ParseWorktrees(out) {
+		listed[realPath(worktree.Path)] = !worktree.Prunable
+	}
+
+	var disconnected []string
+	for _, worktree := range worktrees {
+		theirs, err := gitx.Run(ctx, worktree, "rev-parse", "--path-format=absolute", "--git-common-dir")
+		reachable := listed[realPath(worktree)]
+		findsClone := err == nil && realPath(theirs) == realPath(repository)
+		if !reachable || !findsClone {
+			disconnected = append(disconnected, worktree)
+		}
+	}
+	if len(disconnected) > 0 {
+		return fmt.Errorf("git worktree repair left %s disconnected from the clone at %s", strings.Join(disconnected, ", "), main)
 	}
 	return nil
 }
 
 // moveBack puts a moved clone back where it was after cause stopped the
-// set-up, repairs its worktrees there, and returns cause with where the
+// set-up, reconnects its worktrees there, and returns cause with where the
 // clone is now. It finishes even when the set-up was cancelled.
 func (s *Setup) moveBack(ctx context.Context, cause error) error {
 	ctx = context.WithoutCancel(ctx)
@@ -704,8 +745,10 @@ func (s *Setup) moveBack(ctx context.Context, cause error) error {
 	}
 	s.moved = false
 	s.removeCreated()
-	if err := repairWorktrees(ctx, clone, s.plan.Moves[1:], func(move Move) string { return move.From }); err != nil {
-		return &Remains{Failure: cause, Left: fmt.Sprintf("dv moved the clone back to %s, but then %v; run git worktree repair there", clone, err)}
+	worktrees := s.otherWorktrees(func(move Move) string { return move.From })
+	if err := reconnect(ctx, clone, worktrees); err != nil {
+		return &Remains{Failure: cause, Left: fmt.Sprintf("dv moved the clone back to %s, but then %v; run git worktree repair there, naming %s",
+			clone, err, strings.Join(worktrees, " "))}
 	}
 	return fmt.Errorf("%w. dv moved the clone back to %s, and nothing else changed", cause, clone)
 }

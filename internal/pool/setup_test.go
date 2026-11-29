@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -468,4 +469,113 @@ func TestASeparateGitDirectoryIsNeverTakenForTheClone(t *testing.T) {
 	if status := r.Git(linked, "status", "--porcelain"); status != "" {
 		t.Fatalf("the linked worktree: %q", status)
 	}
+}
+
+// relativeWorktrees gives the clone r worktrees git links by relative
+// paths, one inside the clone and one beside it, and returns them.
+func relativeWorktrees(t *testing.T, r *testrepo.Repo) (inside, outside string) {
+	t.Helper()
+	r.Git(r.Main, "config", "worktree.useRelativePaths", "true")
+	inside = filepath.Join(r.Main, ".worktrees", "fix")
+	outside = filepath.Join(r.Dir, "elsewhere")
+	r.Git(r.Main, "worktree", "add", "-q", "-b", "me/inside", inside, "origin/main")
+	r.Git(r.Main, "worktree", "add", "-q", "-b", "me/outside", outside, "origin/main")
+	return inside, outside
+}
+
+// assertConnected fails unless every worktree works and the clone at main
+// lists none of them as prunable.
+func assertConnected(t *testing.T, r *testrepo.Repo, main string, worktrees ...string) {
+	t.Helper()
+	for _, worktree := range worktrees {
+		cmd := exec.Command("git", "-C", worktree, "status", "--porcelain")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("git status in %s: %v: %s", worktree, err, out)
+		}
+	}
+	if listed := r.Git(main, "worktree", "list"); strings.Contains(listed, "prunable") {
+		t.Errorf("a worktree lost its clone:\n%s", listed)
+	}
+}
+
+// Worktrees linked by relative paths, inside the clone and out, work after
+// the clone moves.
+func TestMovingACloneReconnectsRelativeWorktrees(t *testing.T) {
+	r := cloneToSetUp(t, 0)
+	inside, outside := relativeWorktrees(t, r)
+	plan := readyPlan(t, nestedRequest(r.Main))
+	runPlan(t, plan)
+	assertConnected(t, r, plan.Main, filepath.Join(plan.Main, ".worktrees", "fix"), outside)
+	if exists(inside) {
+		t.Fatalf("%s is still there", inside)
+	}
+}
+
+// Moving the clone back after a failure reconnects relative worktrees too.
+func TestMovingACloneBackReconnectsRelativeWorktrees(t *testing.T) {
+	r := cloneToSetUp(t, 0)
+	inside, outside := relativeWorktrees(t, r)
+	plan := readyPlan(t, nestedRequest(r.Main))
+	contexts := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "dv", "contexts")
+	if err := os.MkdirAll(contexts, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(contexts, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(contexts, 0o755) })
+	setup, err := plan.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = setup.Run(context.Background(), func(SetupStep) {})
+	if err == nil || !strings.Contains(err.Error(), "dv moved the clone back to "+r.Main+", and nothing else changed") {
+		t.Fatalf("run: %v", err)
+	}
+	assertConnected(t, r, r.Main, inside, outside)
+}
+
+// gitSkippingRepair puts a git first on the PATH whose first git worktree
+// repair does nothing and succeeds, as a repair that missed a worktree
+// would; every other git call is the real git's.
+func gitSkippingRepair(t *testing.T) {
+	t.Helper()
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	mark := filepath.Join(bin, "skip-repair")
+	if err := os.WriteFile(mark, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\ncase \"$*\" in *\"worktree repair\"*) if [ -f '" + mark + "' ]; then rm '" + mark + "'; exit 0; fi;; esac\nexec '" + realGit + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// A worktree left disconnected after the repair keeps set-up from
+// reporting success: the clone moves back, its worktrees are reconnected
+// there, and the error names the worktree.
+func TestAWorktreeLeftDisconnectedMovesTheCloneBack(t *testing.T) {
+	r := cloneToSetUp(t, 0)
+	inside := filepath.Join(r.Main, ".worktrees", "fix")
+	r.Git(r.Main, "worktree", "add", "-q", "-b", "me/inside", inside, "origin/main")
+	plan := readyPlan(t, nestedRequest(r.Main))
+	setup, err := plan.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitSkippingRepair(t)
+	err = setup.Run(context.Background(), func(SetupStep) {})
+	movedInside := filepath.Join(plan.Main, ".worktrees", "fix")
+	if err == nil || !strings.Contains(err.Error(), "left "+movedInside+" disconnected") || !strings.Contains(err.Error(), "dv moved the clone back to "+r.Main) {
+		t.Fatalf("run: %v", err)
+	}
+	if _, registered := setup.Context(); registered {
+		t.Fatal("registered a context whose worktree is disconnected")
+	}
+	assertConnected(t, r, r.Main, inside)
 }
