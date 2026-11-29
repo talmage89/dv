@@ -161,7 +161,8 @@ const usage = `dv — a pool of git worktrees for each repository it manages
                          clone <url> into this directory and set it up as a context
   dv contexts            list the contexts, most recently opened first
   dv contexts forget <name>
-                         forget a context: delete its settings, keep its directories
+                         forget a context: delete its settings, env suffix, action log
+                         and exec history, and keep its directories
 
   dv config [--local] [<key> [<value> | --unset]]
                          show the settings for this context and for all contexts, or

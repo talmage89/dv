@@ -97,6 +97,7 @@ func (s *session) forgetContext(name string) int {
 	if err := forgotten.Forget(s.ctx); err != nil {
 		return fail(err)
 	}
-	fmt.Printf("Forgot %s: dv deleted its settings in %s. Its clone, worktrees and pool directory are as they were.\n", name, tildify(forgotten.Dir()))
+	fmt.Printf("Forgot %s: dv deleted its settings, its env suffix, its action log and its exec history in %s. Its clone, worktrees and pool directory are as they were.\n",
+		name, tildify(forgotten.Dir()))
 	return 0
 }

@@ -229,7 +229,7 @@ func TestContextsListsAndForgets(t *testing.T) {
 	}
 
 	code, stdout, _ = run(t, "contexts", "forget", "docs")
-	if code != 0 || !strings.HasPrefix(stdout, "Forgot docs") {
+	if code != 0 || !strings.HasPrefix(stdout, "Forgot docs: dv deleted its settings, its env suffix, its action log and its exec history in ~/config/dv/contexts/docs.") {
 		t.Fatalf("forget: exit %d, %q", code, stdout)
 	}
 	if _, found, _ := config.Lookup("docs"); found {

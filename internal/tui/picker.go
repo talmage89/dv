@@ -409,7 +409,7 @@ func (p *pickerScreen) confirmForget(a *App, row pickerRow) {
 	lines := []string{
 		stBold.Render(name),
 		"",
-		"dv deletes this context's settings and env file from " + tildify(forgotten.Dir(), a.home) +
+		"dv deletes this context's settings, its env suffix, its action log and its exec history, all in " + tildify(forgotten.Dir(), a.home) +
 			". Its clone and worktrees stay where they are, and dv init sets it up again.",
 	}
 	a.confirm("forget", lines, true, "forget", func() tea.Cmd {

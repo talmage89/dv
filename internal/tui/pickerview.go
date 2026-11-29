@@ -216,7 +216,7 @@ func (p *pickerScreen) help() []helpSection {
 		{keys.Keys(keymap.ListUp), "move up"},
 		{keys.Keys(keymap.ListDown), "move down"},
 		{keys.Keys(keymap.PickerOpen), "open the context, or set one up"},
-		{keys.Keys(keymap.PickerForget), "forget the context: dv deletes its settings and leaves its directories alone"},
+		{keys.Keys(keymap.PickerForget), "forget the context: dv deletes its settings, env suffix, action log and exec history, and leaves its directories alone"},
 		{keys.Keys(keymap.PickerBack), "back to the context you came from, or quit"},
 	}}}
 }

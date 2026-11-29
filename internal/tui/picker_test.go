@@ -231,7 +231,8 @@ func TestForgettingAContextAsksAndLeavesItsDirectories(t *testing.T) {
 
 	press(a, keys.Key(keymap.PickerForget))
 	prompt := assertFrame(t, a)
-	if !strings.Contains(prompt, "Its clone and worktrees stay where they are") {
+	if flat := strings.Join(strings.Fields(strings.ReplaceAll(prompt, "│", "")), " "); !strings.Contains(flat, "dv deletes this context's settings, its env suffix, its action log and its exec history") ||
+		!strings.Contains(flat, "Its clone and worktrees stay where they are") {
 		t.Fatalf("the prompt should say the directories stay:\n%s", prompt)
 	}
 	press(a, keys.Key(keymap.ModalNo))
