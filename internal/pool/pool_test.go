@@ -492,6 +492,42 @@ func TestPlanScale(t *testing.T) {
 	}
 }
 
+// A scale-down never removes a worktree holding an untracked file, even
+// when git's untracked cache misses that file. Here the cache misses it as
+// on a file system that keeps it badly: git trusts the directory's own
+// date and size alone, and the new file takes an ignored one's place.
+func TestRemoveSlotKeepsAnUntrackedFileTheUntrackedCacheMisses(t *testing.T) {
+	f := newFixture(t, 1)
+	ctx := context.Background()
+	f.git(f.main, "config", "core.trustctime", "false")
+	f.git(f.main, "config", "core.checkStat", "minimal")
+	f.write(filepath.Join(f.main, ".git", "info"), "exclude", "*.log\n")
+	slot := f.slot(1)
+	f.write(slot, "build.log", "ignored\n")
+	hourAgo := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(slot, hourAgo, hourAgo); err != nil {
+		t.Fatal(err)
+	}
+	recordUntrackedCache(ctx, slot)
+	if err := os.Rename(filepath.Join(slot, "build.log"), filepath.Join(slot, "notes.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(slot, hourAgo, hourAgo); err != nil {
+		t.Fatal(err)
+	}
+	if status := f.git(slot, "-c", "core.untrackedCache=true", "status", "--porcelain"); status != "" {
+		t.Skipf("the untracked cache saw the new file (%q), so this git cannot show it missing one", status)
+	}
+
+	removed, err := f.repo.RemoveSlot(ctx, f.snap().Slots[0])
+	if removed || err == nil {
+		t.Fatalf("removing dev-1 = %v, %v; want it kept for its untracked file", removed, err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(slot, "notes.txt")); string(got) != "ignored\n" {
+		t.Fatalf("notes.txt reads %q after the scale-down", got)
+	}
+}
+
 // A scale-down plans its removals from earlier reads. A checkout that lands
 // in a planned worktree before its removal runs, or a session started there,
 // keeps it in the pool.
