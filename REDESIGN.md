@@ -29,7 +29,7 @@ question, not a judgment call.
   add, such as `r` release for a free worktree at `origin/release`. The header shows `› jump`, and the
   preview shows where each place would land. One more key goes there; esc goes back. Each place is a
   worktree that meets a condition, either the main worktree or a free one at a ref, so config lists a
-  place as a key, a label, and `main` or a ref. Place keys work in either case.
+  place as a key, a label, and `main`, `base` or a ref. Place keys work in either case.
 - **A preview pane.** It sits to the right of the list at 110 columns and wider, and below it from 72
   columns; below 72 it shrinks to the three detail lines dv shows today. Below the list and at 96
   columns or more it splits into two columns. It has no key: config sets its layout (`auto`, `right`,
@@ -154,7 +154,7 @@ into a repository.
 - **Automatic, once.** The first run of the new version finds `[dev]` in `~/.gitconfig` and no
   settings directory, and writes the new files. It registers the stored repository as a context named
   after its clone, keeps its root and prefix exactly as they were (writing derived defaults explicitly),
-  moves nothing on disk, and prints one line saying what it wrote.
+  moves nothing on disk, and prints a notice of at most two lines (what it wrote, and the cleanup command), plus one naming any settings it could not place.
 - **Nothing old is deleted.** dv leaves `[dev]` in `~/.gitconfig` and ignores it from then on, so an
   older dv still works after a downgrade. The notice gives `git config --global --remove-section dev`.
 - **Old pools are found without asking.** With no stored repository, running dv inside a clone whose
@@ -176,7 +176,10 @@ into a repository.
   on `j` and `k`, `log.undo` (`u`), `modal.stash` and `list.stash` (`s`), and actions for the picker
   and the set-up screen. The keys inside jump mode come from config.
 - Removed from home: `home.scale`, `home.main` and `home.fresh`. Main and fresh become the default jump
-  places.
+  places; one action, `home.moved`, binds M, W and Z to a message saying where they went.
+- Also renamed or removed during delivery: every `run.*` action is now `exec.*`; the `scale.*` actions
+  went with the scale screen; `log.clear` went with the session log. Old names in `overrides.conf` map
+  to the new ones, or warn where they went.
 - New settings: `previewLayout` (default `auto`), `previewSections` (default all five),
   `previewCommand`, `jump` (one place per line: a key, a label, and `main` or a ref; defaults
   `e empty base` and `m main main`), `template` (default `nested`). `palette` gains `silver`.
@@ -219,103 +222,103 @@ before anything merges.
 Lanes: S settings, B building blocks, A around home, H inside home, F finish.
 
 1. Foundations
-   - [ ] B: agent runtime port in `pool` (name, installed, sessions per worktree), Claude as the first adapter, a registry for more
-   - [ ] B: sessions carry their runtime's name through snapshot, cache and the home column
-   - [ ] B: action runner: change the model at once, run git in the background, track several actions, roll back and report on failure
-   - [ ] B: stash support: `git stash push -u` with a dv message, returning the stash commit
-   - [ ] B: free a worktree by detaching it at the base ref, so a running session keeps a valid directory
+   - [x] B: agent runtime port in `pool` (name, installed, sessions per worktree), Claude as the first adapter, a registry for more
+   - [x] B: sessions carry their runtime's name through snapshot, cache and the home column
+   - [x] B: action runner: change the model at once, run git in the background, track several actions, roll back and report on failure
+   - [x] B: stash support: `git stash push -u` with a dv message, returning the stash commit
+   - [x] B: free a worktree by detaching it at the base ref, so a running session keeps a valid directory
 2. Settings and contexts
-   - [ ] S: settings store in the settings directory, git config syntax through `git config --file`
-   - [ ] S: two scopes; a context's value overrides the shared one; environment variables still win
-   - [ ] S: context registry (`contexts/<name>/config`): add, forget, list
-   - [ ] S: `recent` file: touched on open, read for most-recent-first order
-   - [ ] S: resolution from the working directory: any worktree of a registered repository, or under its pool directory; deepest wins
-   - [ ] S: `--ctx <name|path>` resolution, and `DEV_REPO` as its per-shell form
-   - [ ] S: env suffix file: any number of lines, `{name}` replaced, exactly one trailing newline
-   - [ ] S: env sync's staleness check compares against the newer of the shared source and the suffix file
-   - [ ] S: action log store: one JSON line per action (time, action, branch, commit, worktree, stash), read newest first
-   - [ ] S: exec history per context
+   - [x] S: settings store in the settings directory, git config syntax through `git config --file`
+   - [x] S: two scopes; a context's value overrides the shared one; environment variables still win
+   - [x] S: context registry (`contexts/<name>/config`): add, forget, list
+   - [x] S: `recent` file: touched on open, read for most-recent-first order
+   - [x] S: resolution from the working directory: any worktree of a registered repository, or under its pool directory; deepest wins
+   - [x] S: `--ctx <name|path>` resolution, and `DEV_REPO` as its per-shell form
+   - [x] S: env suffix file: any number of lines, `{name}` replaced, exactly one trailing newline
+   - [x] S: env sync's staleness check compares against the newer of the shared source and the suffix file
+   - [x] S: action log store: one JSON line per action (time, action, branch, commit, worktree, stash), read newest first
+   - [x] S: exec history per context
 3. Migration
-   - [ ] S: detect an old setup: `dev.*` in the global git config and no settings directory config
-   - [ ] S: register `dev.repo` as a context named after the clone, with root and prefix written explicitly
-   - [ ] S: split old keys into context and shared scopes; `envLine` into the env file
-   - [ ] S: leave `[dev]` in place and ignored; print one notice with the cleanup command
-   - [ ] S: with no `dev.repo`, register a clone whose worktrees follow the old `<clone>-worktrees/<prefix>N` layout as beside
-   - [ ] B: `overrides.conf`: `home.run` → `home.exec`, `home.delete` → `home.remove` with a log note; removed actions say where they went
-   - [ ] S: `dv config repo` explains contexts; `dv config envLine <value>` writes the env file
-   - [ ] S: tests from beside and nested fixtures; `.env` output byte-identical after migration
+   - [x] S: detect an old setup: `dev.*` in the global git config and no settings directory config
+   - [x] S: register `dev.repo` as a context named after the clone, with root and prefix written explicitly
+   - [x] S: split old keys into context and shared scopes; `envLine` into the env file
+   - [x] S: leave `[dev]` in place and ignored; print one notice with the cleanup command
+   - [x] S: with no `dev.repo`, register a clone whose worktrees follow the old `<clone>-worktrees/<prefix>N` layout as beside
+   - [x] B: `overrides.conf`: `home.run` → `home.exec`, `home.delete` → `home.remove` with a log note; removed actions say where they went
+   - [x] S: `dv config repo` explains contexts; `dv config envLine <value>` writes the env file
+   - [x] S: tests from beside and nested fixtures; `.env` output byte-identical after migration
 4. Command line
-   - [ ] A: refuse outside a context with the list of contexts; the commands that work anywhere
-   - [ ] A: templates: built-in nested, beside, main; user templates with validation that names file and line
-   - [ ] A: `template` setting, default nested
-   - [ ] A: set-up engine in `pool`: plan, then move the clone, `git worktree repair`, create the pool, add worktrees, register, touch recent
-   - [ ] A: `dv init [<dir>] [--template] [--pool] [--worktrees] [--yes]`
-   - [ ] A: `dv clone <url>` with the same flags
-   - [ ] A: `dv contexts` and `dv contexts forget <name>`
-   - [ ] A: `dv exec`, keeping `run` as an alias
-   - [ ] A: `dv config` shows both scopes, writes each key to its scope, `--local` overrides a shared key for this context, `dv config env` opens `$EDITOR`
-   - [ ] A: `dv log`: the action log, newest first
-   - [ ] A: usage text
+   - [x] A: refuse outside a context with the list of contexts; the commands that work anywhere
+   - [x] A: templates: built-in nested, beside, main; user templates with validation that names file and line
+   - [x] A: `template` setting, default nested
+   - [x] A: set-up engine in `pool`: plan, then move the clone, `git worktree repair`, create the pool, add worktrees, register, touch recent
+   - [x] A: `dv init [<dir>] [--template] [--pool] [--worktrees] [--yes]`
+   - [x] A: `dv clone <url>` with the same flags
+   - [x] A: `dv contexts` and `dv contexts forget <name>`
+   - [x] A: `dv exec`, keeping `run` as an alias
+   - [x] A: `dv config` shows both scopes, writes each key to its scope, `--local` overrides a shared key for this context, `dv config env` opens `$EDITOR`
+   - [x] A: `dv log`: the action log, newest first
+   - [x] A: usage text
 5. Keymap
-   - [ ] B: rebind park Z→P and config C→O
-   - [ ] B: rename `home.run` → `home.exec` (X), `home.delete` → `home.remove` (R)
-   - [ ] B: add `home.search`, `home.quit`, `home.jump`, `home.contexts`, list movement j/k, `log.undo`, `modal.stash`, `list.stash`
-   - [ ] B: remove `home.fresh`, `home.main`, `home.scale`
-   - [ ] B: picker actions (open, forget, back) and set-up actions (next and previous field, change, submit, cancel)
-   - [ ] B: lowercase commands in list focus: a lowercase letter runs its uppercase binding unless the list binds it
-   - [ ] B: jump place keys match in either case
+   - [x] B: rebind park Z→P and config C→O
+   - [x] B: rename `home.run` → `home.exec` (X), `home.delete` → `home.remove` (R)
+   - [x] B: add `home.search`, `home.quit`, `home.jump`, `home.contexts`, list movement j/k, `log.undo`, `modal.stash`, `list.stash`
+   - [x] B: remove `home.fresh`, `home.main`, `home.scale`
+   - [x] B: picker actions (open, forget, back) and set-up actions (next and previous field, change, submit, cancel)
+   - [x] B: lowercase commands in list focus: a lowercase letter runs its uppercase binding unless the list binds it
+   - [x] B: jump place keys match in either case
 6. Home screen
-   - [ ] H: fixed frame with shortening counts; message and hint lines pinned to the bottom
-   - [ ] H: focus model (search, list, esc, q, /, "press / to search")
-   - [ ] H: hint row order and priorities; `? help` never drops
-   - [ ] H: preview layout and `previewLayout`
-   - [ ] H: preview sections and `previewSections`; shortening; two columns below at ≥96
-   - [ ] H: preview data: commits ahead, files with line counts, `previewCommand` with `DV_*`
-   - [ ] H: preview computed in the background after the cursor settles, cached by commit
-   - [ ] H: preview colors
-   - [ ] H: jump mode
-   - [ ] H: jump to a ref (free worktree detached at the ref) and to main
-   - [ ] H: silver palette; every palette adapts to the terminal background
-   - [ ] H: help sheet regrouped: search, list, go to, branch, pool, app
-   - [ ] H: old keys M, W, Z say where they moved
+   - [x] H: fixed frame with shortening counts; message and hint lines pinned to the bottom
+   - [x] H: focus model (search, list, esc, q, /, "press / to search")
+   - [x] H: hint row order and priorities; `? help` never drops
+   - [x] H: preview layout and `previewLayout`
+   - [x] H: preview sections and `previewSections`; shortening; two columns below at ≥96
+   - [x] H: preview data: commits ahead, files with line counts, `previewCommand` with `DV_*`
+   - [x] H: preview computed in the background after the cursor settles, cached by commit
+   - [x] H: preview colors
+   - [x] H: jump mode
+   - [x] H: jump to a ref (free worktree detached at the ref) and to main
+   - [x] H: silver palette; every palette adapts to the terminal background
+   - [x] H: help sheet regrouped: search, list, go to, branch, pool, app
+   - [x] H: old keys M, W, Z say where they moved
 7. Actions
-   - [ ] H: row spinner and verb; message line; rollback with the reason
-   - [ ] H: checkout lands at once; exit after git finishes
-   - [ ] H: detach with the stake rule and the y/s/n prompt
-   - [ ] H: park and unpark with the same rule, including branches not checked out
-   - [ ] H: remove with the stake rule and the stash option
-   - [ ] A: pool size as config's first row with the add/remove preview; scale screen leaves home
-   - [ ] H: run screen becomes the exec screen
-   - [ ] H: every action writes the log
-   - [ ] H: log screen: newest first, undo command, `u` runs it
+   - [x] H: row spinner and verb; message line; rollback with the reason
+   - [x] H: checkout lands at once; exit after git finishes
+   - [x] H: detach with the stake rule and the y/s/n prompt
+   - [x] H: park and unpark with the same rule, including branches not checked out
+   - [x] H: remove with the stake rule and the stash option
+   - [x] A: pool size as config's first row with the add/remove preview; scale screen leaves home
+   - [x] H: run screen becomes the exec screen
+   - [x] H: every action writes the log
+   - [x] H: log screen: newest first, undo command, `u` runs it
 8. Sweep
-   - [ ] H: fetch and candidates on open
-   - [ ] H: clean candidates swept in turn with spinner, ✓ or ×
-   - [ ] H: the rest unchosen; space, s, a, enter
-   - [ ] H: closes 3 s after the work ends with a countdown, only when nothing is left to choose
-   - [ ] H: leaving does not stop it; activity line and summary
+   - [x] H: fetch and candidates on open
+   - [x] H: clean candidates swept in turn with spinner, ✓ or ×
+   - [x] H: the rest unchosen; space, s, a, enter
+   - [x] H: closes 3 s after the work ends with a countdown, only when nothing is left to choose
+   - [x] H: leaving does not stop it; activity line and summary
 9. Contexts in the interface
-   - [ ] A: startup routing: home inside a context, the picker outside, the picker with set-up first in an unregistered git repository; retire `setup.go`
-   - [ ] A: picker rows, detail lines, forget with a prompt, esc back or quit
-   - [ ] A: `C` opens the picker; opening another context reopens the interface on it
-   - [ ] A: set-up screen: fields, live directory tree, validation, detection line, shell-move note
-   - [ ] A: set-up runs with progress, registers, and the picker shows it
+   - [x] A: startup routing: home inside a context, the picker outside, the picker with set-up first in an unregistered git repository; retire `setup.go`
+   - [x] A: picker rows, detail lines, forget with a prompt, esc back or quit
+   - [x] A: `C` opens the picker; opening another context reopens the interface on it
+   - [x] A: set-up screen: fields, live directory tree, validation, detection line, shell-move note
+   - [x] A: set-up runs with progress, registers, and the picker shows it
 10. Config screen
-    - [ ] A: two scope sections with their file paths
-    - [ ] A: context rows: worktrees, main clone, root, prefix, base, jump places, syncEnv, env suffix, syncClaude
-    - [ ] A: jump place editing: edit, add, remove
-    - [ ] A: shared rows: user, emails, preview layout, sections and command, palette, template, runJobs
-    - [ ] A: env suffix opens `$EDITOR` with the interface suspended; sync reruns after
+    - [x] A: two scope sections with their file paths
+    - [x] A: context rows: worktrees, main clone, root, prefix, base, jump places, syncEnv, env suffix, syncClaude
+    - [x] A: jump place editing: edit, add, remove
+    - [x] A: shared rows: user, emails, preview layout, sections and command, palette, template, runJobs
+    - [x] A: env suffix opens `$EDITOR` with the interface suspended; sync reruns after
 11. Speed
-    - [ ] F: `-c core.untrackedCache=true` on dv's status calls
-    - [ ] F: check out into the free worktree whose HEAD is nearest the branch
+    - [x] F: `-c core.untrackedCache=true` on dv's status calls
+    - [x] F: check out into the free worktree whose HEAD is nearest the branch
 12. Finish
-    - [ ] F: smooth the context switch so it does not redraw from scratch
-    - [ ] F: README: contexts, init, clone, templates, settings directory, env file, keys, upgrade notes, screen example
-    - [ ] F: every new key and command on every surface
-    - [ ] F: full tests; gofmt, vet, `make test`, golangci-lint
-    - [ ] F: migration rehearsal on a sandboxed copy of a real older setup
-    - [ ] F: release commit message listing each breaking change and the migration
+    - [x] F: smooth the context switch so it does not redraw from scratch
+    - [x] F: README: contexts, init, clone, templates, settings directory, env file, keys, upgrade notes, screen example
+    - [x] F: every new key and command on every surface
+    - [x] F: full tests; gofmt, vet, `make test`, golangci-lint
+    - [x] F: migration rehearsal on a sandboxed copy of a real older setup
+    - [x] F: release commit message listing each breaking change and the migration
     - [ ] F: merge to `main` without REDESIGN.md or any other implementation-only markdown
 
 ## Decisions
