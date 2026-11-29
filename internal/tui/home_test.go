@@ -329,6 +329,34 @@ func TestPreviewWaitsForTheCursorToRestAndKeepsWhatItRead(t *testing.T) {
 	}
 }
 
+// A late read for a branch the cursor left can find the preview cache full.
+// Clearing it must keep the selected branch's preview, which nothing reads
+// again until the cursor moves.
+func TestAFullPreviewCacheKeepsTheSelectedPreview(t *testing.T) {
+	r := testrepo.New(t, 2)
+	r.Checkout(1, "me/one")
+	r.Checkout(2, "me/two")
+	a := newTestApp(t)
+	home := homeOf(a)
+	home.followSelection(a)
+	key, ok := home.wantedPreview(a)
+	if !ok || home.preview.wanted != key {
+		t.Fatal("no preview wanted")
+	}
+	home.preview.loaded(previewLoadedMsg{key: key, data: &previewData{}})
+	for i := len(home.preview.cache); i < previewCacheSize; i++ {
+		home.preview.cache[previewKey{branch: "other", baseAhead: i}] = &previewData{}
+	}
+
+	home.update(a, previewLoadedMsg{key: previewKey{branch: "left-behind"}, data: &previewData{}})
+	if home.preview.cache[key] == nil {
+		t.Fatal("clearing the full cache dropped the selected branch's preview")
+	}
+	if len(home.preview.cache) != 2 {
+		t.Fatalf("the cache keeps %d previews, want the selected one and the late one", len(home.preview.cache))
+	}
+}
+
 func TestFocusMovesBetweenTheSearchAndTheList(t *testing.T) {
 	r := testrepo.New(t, 3)
 	r.Checkout(1, "me/first")

@@ -82,7 +82,8 @@ const (
 	// previewGitTimeout and previewCommandTimeout bound one preview's reads.
 	previewGitTimeout     = 10 * time.Second
 	previewCommandTimeout = 5 * time.Second
-	// previewCacheSize bounds the previews kept; past it they are all dropped.
+	// previewCacheSize bounds the previews kept; past it all but the wanted
+	// one are dropped.
 	previewCacheSize = 256
 )
 
@@ -202,11 +203,17 @@ func (h *homeScreen) previewDue(a *App, msg previewDueMsg) tea.Cmd {
 	return loadPreview(a.ctx, a.repo, key)
 }
 
-// loaded keeps a preview the pool read.
+// loaded keeps a preview the pool read. A full cache is cleared, all but the
+// wanted preview: once its key is wanted, nothing reads it again until the
+// selection moves.
 func (state *previewState) loaded(msg previewLoadedMsg) {
 	delete(state.loading, msg.key)
 	if len(state.cache) >= previewCacheSize {
+		wanted, read := state.cache[state.wanted]
 		clear(state.cache)
+		if read {
+			state.cache[state.wanted] = wanted
+		}
 	}
 	state.cache[msg.key] = msg.data
 }
