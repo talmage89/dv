@@ -319,6 +319,38 @@ func TestRemoveFreesSlot(t *testing.T) {
 	}
 }
 
+// RemoveLosingNothing counts the commits only on the branch as it removes
+// it: one made since anything read the pool stops it, and it touches
+// nothing; once origin holds that commit too, it removes the branch.
+func TestRemoveLosingNothingCountsAtTheBranchsTip(t *testing.T) {
+	f := newFixture(t, 1)
+	ctx := context.Background()
+	f.branch("me/done")
+	if _, err := f.repo.Checkout(ctx, "me/done"); err != nil {
+		t.Fatal(err)
+	}
+	f.write(f.slot(1), "late.txt", "x")
+	f.git(f.slot(1), "add", "late.txt")
+	f.git(f.slot(1), "commit", "-qm", "made after the pool was read")
+
+	_, err := f.repo.RemoveLosingNothing(ctx, "me/done")
+	var onlyOnBranch *CommitsOnlyOnBranchError
+	if !errors.As(err, &onlyOnBranch) || onlyOnBranch.Count != 1 {
+		t.Fatalf("err = %v, want 1 commit only on me/done", err)
+	}
+	if branch := f.snap().Branches["me/done"]; branch == nil || branch.Worktree != f.slot(1) {
+		t.Fatalf("me/done = %+v, want it untouched in dev-1", branch)
+	}
+
+	f.git(f.slot(1), "push", "-q", "origin", "me/done")
+	if _, err := f.repo.RemoveLosingNothing(ctx, "me/done"); err != nil {
+		t.Fatal(err)
+	}
+	if f.snap().Branches["me/done"] != nil {
+		t.Fatal("me/done survived a remove that lost nothing")
+	}
+}
+
 func TestRemoveRefusesMainWorktree(t *testing.T) {
 	f := newFixture(t, 1)
 	if _, err := f.repo.Remove(context.Background(), "main", DiscardChanges); !errors.Is(err, ErrInMain) {

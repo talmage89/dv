@@ -160,6 +160,49 @@ func (r *Repo) Remove(ctx context.Context, branch string, changes Changes) (Free
 	if err != nil {
 		return Freed{}, err
 	}
+	return r.remove(ctx, snap, branch, changes)
+}
+
+// CommitsOnlyOnBranchError is RemoveLosingNothing refusing a branch that
+// commits exist only on.
+type CommitsOnlyOnBranchError struct {
+	Branch string
+	Count  int // commits only on Branch, which removing it would lose
+}
+
+func (e *CommitsOnlyOnBranchError) Error() string {
+	return fmt.Sprintf("remove %s: %d commits exist only on it", e.Branch, e.Count)
+}
+
+// RemoveLosingNothing removes branch as Remove does, refusing uncommitted
+// changes, but only when no commit exists only on it. The commits are
+// counted as Stake counts them, in the pool's turn, at the branch's tip as
+// it is removed, so an interface that decided not to ask from a snapshot
+// read before the branch gained a commit loses nothing. When there are any,
+// it touches nothing and returns a *CommitsOnlyOnBranchError.
+func (r *Repo) RemoveLosingNothing(ctx context.Context, branch string) (Freed, error) {
+	poolChange.Lock()
+	defer poolChange.Unlock()
+	snap, err := r.Snapshot(ctx)
+	if err != nil {
+		return Freed{}, err
+	}
+	if _, err := localBranch(snap, branch); err != nil {
+		return Freed{}, err
+	}
+	onlyOnBranch, err := r.commitsOnlyOn(ctx, snap, branch)
+	if err != nil {
+		return Freed{}, err
+	}
+	if onlyOnBranch > 0 {
+		return Freed{}, &CommitsOnlyOnBranchError{Branch: branch, Count: onlyOnBranch}
+	}
+	return r.remove(ctx, snap, branch, RefuseChanges)
+}
+
+// remove frees branch's worktree and deletes branch, as Remove describes,
+// in the pool's turn the caller holds, from snap read in it.
+func (r *Repo) remove(ctx context.Context, snap *Snapshot, branch string, changes Changes) (Freed, error) {
 	freed, err := r.free(ctx, snap, branch, "remove", changes)
 	if err != nil {
 		return freed, err

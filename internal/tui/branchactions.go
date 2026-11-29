@@ -60,7 +60,7 @@ func free(a *App, act freeing, branch *pool.Branch) tea.Cmd {
 		}
 	}
 	if !prompt.asks() {
-		return a.runOp(freeAction(a, act, branch, pool.RefuseChanges))
+		return a.runOp(freeAction(a, act.withoutAsking(), branch, pool.RefuseChanges))
 	}
 	a.modal = &modal{
 		title:   act.title,
@@ -73,6 +73,19 @@ func free(a *App, act freeing, branch *pool.Branch) tea.Cmd {
 		a.modal.onStash = func() tea.Cmd { return a.runOp(freeAction(a, act, branch, pool.StashChanges)) }
 	}
 	return count
+}
+
+// withoutAsking is act as it goes ahead without a prompt. Remove decided not
+// to ask from a snapshot, which may have been read before the branch gained
+// a commit only it holds, so it counts those commits again as git removes
+// the branch, and touches nothing when there are any.
+func (act freeing) withoutAsking() freeing {
+	if act.kind == pool.ActionRemove {
+		act.free = func(repo *pool.Repo, ctx context.Context, branch string, _ pool.Changes) (pool.Freed, error) {
+			return repo.RemoveLosingNothing(ctx, branch)
+		}
+	}
+	return act
 }
 
 // stakeOf is what freeing branch puts at stake, as the screen last read it:
@@ -366,6 +379,11 @@ func friendly(err error) error {
 		return fmt.Errorf("no free worktree — %s adds more in config, or %s sweeps merged and others' branches", keys.Key(keymap.HomeConfig), keys.Key(keymap.HomeSweep))
 	case errors.Is(err, pool.ErrDirty):
 		return fmt.Errorf("%w — commit, stash, or discard first", err)
+	}
+	var onlyOnBranch *pool.CommitsOnlyOnBranchError
+	if errors.As(err, &onlyOnBranch) {
+		return fmt.Errorf("did not remove %s: %s only on it now — press %s to be asked",
+			onlyOnBranch.Branch, plural(onlyOnBranch.Count, "commit exists", "commits exist"), keys.Key(keymap.HomeRemove))
 	}
 	return err
 }

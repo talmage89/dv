@@ -256,6 +256,53 @@ func TestRemoveGoesAheadAtOnceWhenEveryCommitIsElsewhere(t *testing.T) {
 	}
 }
 
+// Removing decides from the snapshot, which may be seconds old. A commit
+// made on the branch since, which only the branch holds, must not be lost
+// without asking: the remove touches nothing and says why, and once the
+// snapshot shows the commit, R asks.
+func TestRemoveAtOnceNeverLosesACommitTheSnapshotMissed(t *testing.T) {
+	r := testrepo.New(t, 1)
+	r.Checkout(1, "me/work")
+	r.Git(r.Slot(1), "push", "-q", "-u", "origin", "me/work")
+	a := newTestApp(t)
+	a.replaceSnapshot(mustSnapshot(t, a))
+
+	r.Write(r.Slot(1), "new.txt", "new\n")
+	r.Git(r.Slot(1), "add", "-A")
+	r.Git(r.Slot(1), "commit", "-qm", "only here")
+	commit := r.Git(r.Main, "rev-parse", "me/work")
+	cmd := press(a, keys.Key(keymap.HomeRemove))
+	if a.modal != nil {
+		t.Fatal("the snapshot shows nothing at stake, yet remove asked")
+	}
+	finishAction(t, a, cmd)
+	want := "did not remove me/work: 1 commit exists only on it now — press R to be asked"
+	if a.toast == nil || a.toast.level != levelError || a.toast.text != want {
+		t.Fatalf("toast = %+v, want %q", a.toast, want)
+	}
+	if got := r.Git(r.Main, "rev-parse", "me/work"); got != commit {
+		t.Fatalf("me/work is at %s, want %s", got, commit)
+	}
+	if actions, _ := a.repo.Actions(); len(actions) != 0 {
+		t.Fatalf("action log = %+v, want nothing recorded", actions)
+	}
+
+	a.replaceSnapshot(mustSnapshot(t, a))
+	press(a, keys.Key(keymap.HomeRemove))
+	if a.modal == nil {
+		t.Fatal("with the commit in the snapshot, remove did not ask")
+	}
+}
+
+func mustSnapshot(t *testing.T, a *App) *pool.Snapshot {
+	t.Helper()
+	snap, err := a.repo.Snapshot(a.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snap
+}
+
 // me/a and me/b point at the same unpushed commit. While git still removes
 // me/a, the count for removing me/b must say the commit lives only there:
 // once both are gone, it is on no ref.
