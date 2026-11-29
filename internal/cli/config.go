@@ -21,16 +21,7 @@ func (s *session) config(args []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	local := false
-	var rest []string
-	for _, arg := range args {
-		if arg == "--local" {
-			local = true
-		} else {
-			rest = append(rest, arg)
-		}
-	}
-	args = rest
+	local, args := takeLocal(args)
 
 	in, inContext := location.(config.InContext)
 	var cfg *config.Config
@@ -66,8 +57,8 @@ func (s *session) config(args []string) int {
 	spec, ok := config.SpecFor(key)
 	if !ok {
 		keys := make([]string, len(config.Specs))
-		for i, sp := range config.Specs {
-			keys[i] = string(sp.Key)
+		for i, known := range config.Specs {
+			keys[i] = string(known.Key)
 		}
 		sort.Strings(keys)
 		fmt.Fprintf(os.Stderr, "dv: unknown setting %q (known: %s)\n", key, strings.Join(keys, ", "))
@@ -96,8 +87,8 @@ func (s *session) config(args []string) int {
 
 	switch {
 	case len(args) == 1:
-		v := cfg.Get(key)
-		fmt.Printf("%s  (%s)\n", v.Value, v.SourceLabel())
+		value := cfg.Get(key)
+		fmt.Printf("%s  (%s)\n", value.Value, value.SourceLabel())
 	case args[1] == "--unset":
 		if err := config.Unset(s.ctx, file, key); err != nil {
 			return fail(err)
@@ -122,19 +113,36 @@ func (s *session) config(args []string) int {
 	return 0
 }
 
+// takeLocal takes --local out of args, and reports whether it was there.
+func takeLocal(args []string) (bool, []string) {
+	local := false
+	var rest []string
+	for _, arg := range args {
+		if arg == "--local" {
+			local = true
+		} else {
+			rest = append(rest, arg)
+		}
+	}
+	return local, rest
+}
+
+// envSuffixName names the env suffix's line in dv config's listing.
+const envSuffixName = "env suffix"
+
 // listConfig prints the settings that apply where dv stands, in two
 // sections with their files: this context's, then those for all contexts.
 // Each value says where it comes from, and a setting for all contexts says
 // when this context overrides it. Paths start with ~ under the home
-// directory; dv config <key> prints a value exactly. A setting written on several lines
-// continues under its first.
+// directory; dv config <key> prints a value exactly. A setting written on
+// several lines continues under its first.
 func listConfig(cfg *config.Config, location config.Location) int {
 	in, inContext := location.(config.InContext)
 	shared, err := config.SharedFile()
 	if err != nil {
 		return fail(err)
 	}
-	width := len("env suffix")
+	width := len(envSuffixName)
 	for _, spec := range config.Specs {
 		width = max(width, len(spec.Key))
 	}
@@ -164,11 +172,11 @@ func listConfig(cfg *config.Config, location config.Location) int {
 		if err != nil {
 			return fail(err)
 		}
-		lines := strings.Count(strings.TrimRight(suffix, "\n"), "\n") + 1
-		if strings.TrimSpace(suffix) == "" {
-			lines = 0
+		lines := 0
+		if text := strings.TrimRight(suffix, "\n"); strings.TrimSpace(text) != "" {
+			lines = strings.Count(text, "\n") + 1
 		}
-		printSetting("env suffix", counted(lines, "line", "lines"), "dv config env edits "+tildify(in.Context.EnvSuffixPath()))
+		printSetting(envSuffixName, counted(lines, "line", "lines"), "dv config env edits "+tildify(in.Context.EnvSuffixPath()))
 		fmt.Println()
 	}
 
@@ -193,6 +201,7 @@ func listConfig(cfg *config.Config, location config.Location) int {
 	return 0
 }
 
+// firstLine is text up to its first line break.
 func firstLine(text string) string {
 	line, _, _ := strings.Cut(text, "\n")
 	return line

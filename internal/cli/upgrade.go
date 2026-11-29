@@ -118,15 +118,14 @@ func printNotice(notice []string) {
 // [dev] was carried in the same run. pool is nil when dv found none.
 func upgradeNotice(upgraded config.Upgraded, fromGitConfig bool, pool config.UpgradedRepository) []string {
 	settingsDir, _ := config.Dir()
-	shorten := tildify
 
 	if !fromGitConfig {
 		switch found := pool.(type) {
 		case config.RepositoryAsContext:
 			return []string{fmt.Sprintf("dv: found an older pool, so %s is now the context %s, with its pool at %s and its settings in %s.",
-				shorten(found.Main), found.Context.Name(), shorten(found.Root), shorten(settingsDir))}
+				tildify(found.Main), found.Context.Name(), tildify(found.Root), tildify(settingsDir))}
 		case config.RepositoryRefused:
-			return []string{olderPoolRefused(found, shorten)}
+			return []string{olderPoolRefused(found)}
 		}
 		return nil
 	}
@@ -134,7 +133,7 @@ func upgradeNotice(upgraded config.Upgraded, fromGitConfig bool, pool config.Upg
 	var written []string
 	for _, repository := range []config.UpgradedRepository{upgraded.Repository, pool} {
 		if registered, ok := repository.(config.RepositoryAsContext); ok {
-			what := fmt.Sprintf("the context %s (%s, pool %s", registered.Context.Name(), shorten(registered.Main), shorten(registered.Root))
+			what := fmt.Sprintf("the context %s (%s, pool %s", registered.Context.Name(), tildify(registered.Main), tildify(registered.Root))
 			if registered.EnvSuffix {
 				envFile, _ := filepath.Rel(settingsDir, registered.Context.EnvSuffixPath())
 				what += ", envLine in " + envFile
@@ -149,7 +148,7 @@ func upgradeNotice(upgraded config.Upgraded, fromGitConfig bool, pool config.Upg
 		}
 		written = append(written, strings.Join(names, ", ")+" for all contexts")
 	}
-	copied := "dv: copied [dev] from your global git config into " + shorten(settingsDir)
+	copied := "dv: copied [dev] from your global git config into " + tildify(settingsDir)
 	if len(written) > 0 {
 		copied += ": " + strings.Join(written, "; ")
 	}
@@ -157,7 +156,7 @@ func upgradeNotice(upgraded config.Upgraded, fromGitConfig bool, pool config.Upg
 		copied + ".",
 		"dv ignores [dev] from now on; once no older dv needs it, remove it with git config --global --remove-section dev",
 	}
-	if behind, ok := leftBehind(upgraded, pool, shorten); ok {
+	if behind, ok := leftBehind(upgraded, pool); ok {
 		notice = append(notice, behind)
 	}
 	return notice
@@ -167,17 +166,17 @@ func upgradeNotice(upgraded config.Upgraded, fromGitConfig bool, pool config.Upg
 // the repository dev.repo named when it cannot become a context, else an
 // older pool found where dv stands that cannot, else repository settings no
 // context took, which wait for each older pool.
-func leftBehind(upgraded config.Upgraded, pool config.UpgradedRepository, shorten func(string) string) (string, bool) {
+func leftBehind(upgraded config.Upgraded, pool config.UpgradedRepository) (string, bool) {
 	settings := upgraded.RepositorySettings
 	if refused, ok := upgraded.Repository.(config.RepositoryRefused); ok {
-		line := fmt.Sprintf("dv: %s cannot become a context: %v", shorten(refused.Path), refused.Reason)
+		line := fmt.Sprintf("dv: %s cannot become a context: %v", tildify(refused.Path), refused.Reason)
 		if len(settings) > 0 {
 			line += "; " + listed(settings) + " " + agreeing(settings, "stays", "stay") + " in [dev]"
 		}
 		return line + ".", true
 	}
 	if refused, ok := pool.(config.RepositoryRefused); ok {
-		return olderPoolRefused(refused, shorten), true
+		return olderPoolRefused(refused), true
 	}
 	_, namedNone := upgraded.Repository.(config.NoRepository)
 	_, poolTookThem := pool.(config.RepositoryAsContext)
@@ -209,8 +208,8 @@ func agreeing(names []string, singular, plural string) string {
 	return plural
 }
 
-func olderPoolRefused(refused config.RepositoryRefused, shorten func(string) string) string {
-	return fmt.Sprintf("dv: found an older pool, but %s cannot become a context: %v.", shorten(refused.Path), refused.Reason)
+func olderPoolRefused(refused config.RepositoryRefused) string {
+	return fmt.Sprintf("dv: found an older pool, but %s cannot become a context: %v.", tildify(refused.Path), refused.Reason)
 }
 
 // repoRetired explains what replaced the stored repository, for `dv repo`

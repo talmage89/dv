@@ -63,22 +63,28 @@ func (s *session) initClone(args []string) int {
 	}
 	// A clone an older dv pooled becomes a context without asking, as
 	// anywhere dv runs, carrying what [dev] said about it.
+	registered, err := s.registerOlderPoolAt(notice, dir)
+	printNotice(notice.take())
+	if err != nil {
+		return fail(err)
+	}
+	if registered != nil {
+		_ = registered.Context.MarkOpened()
+		return 0
+	}
+	return s.setUp(flags, pool.ExistingClone{Path: dir})
+}
+
+// registerOlderPoolAt registers the clone at dir as a context when an older
+// dv pooled its worktrees, adding that to the notice. It returns nil when
+// dir is in no clone, which planning set-up reports, or the clone has no
+// older pool.
+func (s *session) registerOlderPoolAt(notice *pendingNotice, dir string) (*config.RepositoryAsContext, error) {
 	location, _, err := config.Locate(s.ctx, config.ExpandHome(dir))
 	if clone, inClone := location.(config.InRepository); err == nil && inClone {
-		registered, err := notice.registerOlderPool(s.ctx, clone.Main)
-		printNotice(notice.take())
-		if err != nil {
-			return fail(err)
-		}
-		if registered != nil {
-			_ = registered.Context.MarkOpened()
-			return 0
-		}
-	} else {
-		printNotice(notice.take())
+		return notice.registerOlderPool(s.ctx, clone.Main)
 	}
-
-	return s.setUp(flags, pool.ExistingClone{Path: dir})
+	return nil, nil
 }
 
 // cloneRepository clones a repository into the working directory and sets
@@ -113,6 +119,8 @@ func (s *session) setUp(flags setupFlags, source pool.SetupSource) int {
 		}
 		request.Template = shared.String(config.KeyTemplate)
 	}
+	// Without --pool, the pool takes the beside layout's name, which the
+	// first plan learns the repository's name for.
 	plan := pool.PlanSetup(s.ctx, request)
 	if request.PoolName == "" && plan.Repo != "" {
 		request.PoolName = config.BesidePoolName(plan.Repo)
@@ -126,7 +134,8 @@ func (s *session) setUp(flags setupFlags, source pool.SetupSource) int {
 	}
 
 	fmt.Println(describePlan(plan))
-	if plan.Recognized && flags.template != "" && flags.template != config.TemplateBeside {
+	askedForAnother := flags.template != "" && flags.template != config.TemplateBeside
+	if plan.Recognized && askedForAnother {
 		fmt.Fprintf(os.Stderr, "note: dv keeps the layout the clone has rather than the %s template, so nothing moves\n", flags.template)
 	}
 	if plan.Moved() && !flags.yes && !confirmMove(plan) {
@@ -193,10 +202,10 @@ func describePlan(plan pool.SetupPlan) string {
 	}
 	text.WriteString("\n")
 
-	if len(plan.OpensFrom) == 1 {
-		fmt.Fprintf(&text, "dv will open %s from anywhere under %s.\n", plan.Name, tildify(plan.OpensFrom[0]))
+	if opensFrom := plan.OpensFrom; len(opensFrom) == 1 {
+		fmt.Fprintf(&text, "dv will open %s from anywhere under %s.\n", plan.Name, tildify(opensFrom[0]))
 	} else {
-		fmt.Fprintf(&text, "dv will open %s from %s, or from anywhere under %s.\n", plan.Name, tildify(plan.Main), tildify(plan.Root))
+		fmt.Fprintf(&text, "dv will open %s from %s, or from anywhere under %s.\n", plan.Name, tildify(opensFrom[0]), tildify(opensFrom[1]))
 	}
 	_, cloning := plan.Source.(pool.NewClone)
 	switch {
@@ -220,13 +229,18 @@ func describePlan(plan pool.SetupPlan) string {
 }
 
 // planTree draws the plan's directories as a tree under its base, each with
-// what set-up does to it. Of more than four new worktrees it shows three.
+// what set-up does to it, notes aligned in a column. Of more than four new
+// worktrees it shows three, so the line standing for the rest stands for
+// two at least.
 func planTree(plan pool.SetupPlan) []string {
 	type node struct {
 		name, note string
 		children   []*node
 	}
-	const newShownOfMany = 3
+	const (
+		newShownOfMany = 3
+		noteGap        = 3 // between the widest directory and the notes
+	)
 	newCount := len(plan.NewWorktrees())
 	collapsed := newCount > newShownOfMany+1
 
@@ -270,13 +284,13 @@ func planTree(plan pool.SetupPlan) []string {
 	}
 	walk(top, "")
 
-	width := 0
+	widest := 0
 	for _, row := range rows {
-		width = max(width, len([]rune(row.left)))
+		widest = max(widest, len([]rune(row.left)))
 	}
 	lines := []string{tildify(plan.Base) + "/"}
 	for _, row := range rows {
-		padding := strings.Repeat(" ", width-len([]rune(row.left))+3)
+		padding := strings.Repeat(" ", widest-len([]rune(row.left))+noteGap)
 		lines = append(lines, strings.TrimRight(row.left+padding+row.note, " "))
 	}
 	return lines
