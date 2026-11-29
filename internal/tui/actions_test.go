@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -507,12 +508,14 @@ func TestAFurtherCtrlCQuitsWithoutWaitingForCancelledWork(t *testing.T) {
 	}
 }
 
-// The interface is closed while an agent runtime, asked which worktrees
-// have sessions, ignores the cancel. dv says on stderr, at once, what it
-// still waits for, then returns once the runtime is stopped.
+// The interface is closed while an action's work ignores the cancel: the
+// creation's fetch runs over an ssh connection that ignores SIGTERM and
+// keeps git's output open, so the work runs on until dv stops waiting for
+// it. dv says on stderr, at once, what it still waits for, then returns
+// once the work has stopped.
 func TestQuittingWithoutWaitingSaysWhatStillRuns(t *testing.T) {
 	r := testrepo.New(t, 1)
-	children := filepath.Join(r.Dir, "children")
+	started, children := filepath.Join(r.Dir, "ssh-started"), filepath.Join(r.Dir, "children")
 	t.Cleanup(func() {
 		recorded, _ := os.ReadFile(children)
 		for _, pid := range strings.Fields(string(recorded)) {
@@ -521,23 +524,38 @@ func TestQuittingWithoutWaitingSaysWhatStillRuns(t *testing.T) {
 			}
 		}
 	})
-	stalling := "#!/bin/sh\n[ \"$1 $2\" = \"agents --json\" ] || exit 1\ntrap '' TERM\nsleep 20 &\necho $! >> '" + children + "'\nwait\n"
-	if err := os.WriteFile(filepath.Join(r.Dir, "bin", "claude"), []byte(stalling), 0o755); err != nil {
+	stalling := filepath.Join(r.Dir, "stalling-ssh")
+	script := "#!/bin/sh\ntrap '' TERM\necho $$ >> '" + children + "'\nsleep 20 &\necho $! >> '" + children + "'\n: > '" + started + "'\nwait\n"
+	if err := os.WriteFile(stalling, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("GIT_SSH_COMMAND", stalling)
+	t.Setenv("GIT_SSH_VARIANT", "simple") // no -G probe: the one run is the connection
+	r.Git(r.Main, "remote", "set-url", "origin", "ssh://example.invalid/app.git")
+	common := r.Git(r.Main, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	r.Write(common, "FETCH_HEAD", "") // keeps dv from fetching on its own
 	reports := make(chan string, 4)
 	stderr = writerFunc(func(text []byte) (int, error) {
 		reports <- string(text)
 		return len(text), nil
 	})
 	t.Cleanup(func() { stderr = os.Stderr })
-	typeKeys, ended := startRun(t, context.Background(), r)
+	var screen screenOutput
+	typeKeys, ended := startRun(t, context.Background(), r, tea.WithOutput(&screen))
 	typeKeys(keys.Key(keymap.HomeNew))
 	typeKeys("me/new")
 	typeKeys("\r")
+	// Only the creation's fetch reaches the ssh command, so once it has
+	// started, the creation's work is the work that ignores the cancel.
+	waitFor(t, "the creation to reach its fetch", func() bool {
+		_, err := os.Stat(started)
+		return err == nil
+	})
 	typeKeys("\x03") // quit, held for the creation
-	typeKeys("\x03") // cancel it
-	typeKeys("\x03") // quit without waiting
+	waitFor(t, "the quit to be held", func() bool { return screen.shows("Quitting after creating me/new") })
+	// The cancel and the quit without waiting arrive together, so the
+	// interface closes while the cancelled work still runs.
+	typeKeys("\x03\x03")
 	closedAt := time.Now()
 
 	select {
@@ -559,7 +577,37 @@ func TestQuittingWithoutWaitingSaysWhatStillRuns(t *testing.T) {
 			t.Fatalf("result %+v, err %v; want the cancelled creation in the note", got.res, got.err)
 		}
 	case <-time.After(20 * time.Second):
-		t.Fatal("Run never returned once the runtime was stopped")
+		t.Fatal("Run never returned once the work stopped")
+	}
+}
+
+// screenOutput collects what the interface draws, for a test to wait on.
+type screenOutput struct {
+	mutex sync.Mutex
+	drawn strings.Builder
+}
+
+func (screen *screenOutput) Write(text []byte) (int, error) {
+	screen.mutex.Lock()
+	defer screen.mutex.Unlock()
+	return screen.drawn.Write(text)
+}
+
+// shows reports whether text has been drawn, escape sequences aside.
+func (screen *screenOutput) shows(text string) bool {
+	screen.mutex.Lock()
+	defer screen.mutex.Unlock()
+	return strings.Contains(stripANSI(screen.drawn.String()), text)
+}
+
+// waitFor waits until happened reports true, failing the test if it has not
+// within a generous deadline.
+func waitFor(t *testing.T, what string, happened func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); !happened(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
 	}
 }
 
