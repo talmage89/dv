@@ -103,7 +103,7 @@ var settingLabels = map[config.Key]string{
 	config.KeyPreviewLayout: "layout",
 	config.KeyPalette:       "palette",
 	config.KeyTemplate:      "template",
-	config.KeyRunJobs:       "exec parallelism",
+	config.KeyRunJobs:       "parallelism",
 }
 
 // rows are the screen's rows in order, grouped as the settings belong

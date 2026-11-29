@@ -35,7 +35,7 @@ func (s *configScreen) view(a *App, w, h int) string {
 			if i > 0 {
 				body = append(body, "")
 			}
-			body = append(body, truncate(s.sectionHeading(a, row.scope), inner))
+			body = append(body, s.sectionHeading(a, row.scope, inner))
 		}
 		if newGroup {
 			if !newSection {
@@ -64,39 +64,45 @@ func (s *configScreen) view(a *App, w, h int) string {
 	return panel("", body[s.offset:], w, h, true)
 }
 
-// sectionHeading names a section's settings file.
-func (s *configScreen) sectionHeading(a *App, scope config.Scope) string {
+// sectionHeading names a section's settings file, w cells at most. The
+// shared section says that a context can override it where that fits.
+func (s *configScreen) sectionHeading(a *App, scope config.Scope, w int) string {
 	if scope == config.ScopeContext {
-		return stBold.Render(a.repo.Name()) + stMuted.Render("   "+tildify(a.repo.Context.File().Path, a.home))
+		return truncate(stBold.Render(a.repo.Name())+stMuted.Render("   "+tildify(a.repo.Context.File().Path, a.home)), w)
 	}
 	shared := "~/.config/dv/config"
 	if file, err := config.SharedFile(); err == nil {
 		shared = tildify(file.Path, a.home)
 	}
-	return stBold.Render("all contexts") + stMuted.Render("   "+shared+"; a context can override any of these")
+	heading := stBold.Render("all contexts") + stMuted.Render("   "+shared)
+	if overridable := stMuted.Render("; a context can override any of these"); width(heading)+width(overridable) <= w {
+		heading += overridable
+	}
+	return truncate(heading, w)
 }
 
 // valueAndSource is a row after its label: its value, and on the right
-// where the value comes from, in short when the long form does not fit.
+// where the value comes from when that is not the section's own file or the
+// default, in short when the long form does not fit. The value outranks its
+// source, which goes when neither form fits beside it.
 func (s *configScreen) valueAndSource(a *App, row configRow, selected bool, w int) string {
 	if selected && s.editing {
 		input := s.input
 		input.SetWidth(max(w-1, 1))
 		return input.View()
 	}
-	value := s.value(a, row, selected)
-	source, short := s.source(a, row)
-	if width(value)+configSourceGap+width(source) > w {
-		source = short
+	value := s.value(a, row, selected, w)
+	full, short := s.source(a, row)
+	for _, source := range []string{full, short} {
+		if source != "" && width(value)+configSourceGap+width(source) <= w {
+			return spread(value, stMuted.Render(source), w)
+		}
 	}
-	if source == "" {
-		return truncate(value, w)
-	}
-	return spread(value, stMuted.Render(source), w)
+	return truncate(value, w)
 }
 
-// value is a row's value as the row shows it.
-func (s *configScreen) value(a *App, row configRow, selected bool) string {
+// value is a row's value as the row shows it, in w cells where it can.
+func (s *configScreen) value(a *App, row configRow, selected bool, w int) string {
 	switch row.kind {
 	case rowPoolSize:
 		size := strconv.Itoa(s.poolSizeTarget(a))
@@ -116,7 +122,7 @@ func (s *configScreen) value(a *App, row configRow, selected bool) string {
 		return value
 	case rowPreviewSection:
 		on := slices.Contains(a.cfg.List(config.KeyPreviewSections), row.section)
-		value := onOff(on, true, selected)
+		value := onOff(on, true, selected, w)
 		if row.editsCommand() {
 			value += stMuted.Render("    " + a.cfg.String(config.KeyPreviewCommand))
 		}
@@ -127,11 +133,11 @@ func (s *configScreen) value(a *App, row configRow, selected bool) string {
 	switch {
 	case spec.Kind == config.KindBool:
 		defaultOn, _ := strconv.ParseBool(spec.Default(a.cfg))
-		return onOff(a.cfg.Bool(row.key), defaultOn, selected)
+		return onOff(a.cfg.Bool(row.key), defaultOn, selected, w)
 	case spec.Kind == config.KindChoice:
-		return choices(spec.Options, current.Value, selected)
+		return choices(spec.Options, current.Value, selected, w)
 	case row.key == config.KeyTemplate:
-		return choices(s.templates, current.Value, selected)
+		return choices(s.templates, current.Value, selected, w)
 	case current.Value == "":
 		return stMuted.Render("none")
 	case spec.Kind == config.KindPath:
@@ -164,7 +170,7 @@ func placeTarget(target config.JumpTarget) string {
 
 // onOff shows an on/off value: plainly, or, on the selected row, both
 // words, the default first and the value bold.
-func onOff(on, defaultOn, selected bool) string {
+func onOff(on, defaultOn, selected bool, w int) string {
 	value := "off"
 	if on {
 		value = "on"
@@ -174,7 +180,7 @@ func onOff(on, defaultOn, selected bool) string {
 		options = []string{"on", "off"}
 	}
 	if selected {
-		return choices(options, value, true)
+		return choices(options, value, true, w)
 	}
 	if !on {
 		return stMuted.Render(value)
@@ -183,8 +189,9 @@ func onOff(on, defaultOn, selected bool) string {
 }
 
 // choices shows a value with options: plainly, or, on the selected row,
-// every option with the value bold.
-func choices(options []string, value string, selected bool) string {
+// every option with the value bold, or, when they do not all fit in w
+// cells, the value alone between the arrows that change it.
+func choices(options []string, value string, selected bool, w int) string {
 	if !selected {
 		return value
 	}
@@ -196,11 +203,16 @@ func choices(options []string, value string, selected bool) string {
 			shown[i] = stMuted.Render(option)
 		}
 	}
-	return strings.Join(shown, "  ")
+	if every := strings.Join(shown, "  "); width(every) <= w {
+		return every
+	}
+	return stMuted.Render("‹ ") + stBold.Render(value) + stMuted.Render(" ›")
 }
 
-// source says where a row's value comes from, and whether this context
-// overrides the value for all contexts, in full and in short.
+// source says where a row's value comes from when that is news: an
+// environment variable, or this context overriding the value for all
+// contexts. A value from the section's own file or a default says nothing,
+// since the section heading names the file. It comes in full and in short.
 func (s *configScreen) source(a *App, row configRow) (full, short string) {
 	key := row.key
 	switch row.kind {
@@ -213,10 +225,13 @@ func (s *configScreen) source(a *App, row configRow) (full, short string) {
 	}
 	value := a.cfg.Get(key)
 	short = value.SourceLabel()
-	if value.Source == config.SourceContext && a.cfg.Overridden(key) {
+	switch {
+	case value.Source == config.SourceEnv:
+		return short, short
+	case value.Source == config.SourceContext && a.cfg.Overridden(key):
 		return short + ", over all contexts' " + strings.ReplaceAll(a.cfg.Shared(key).Value, "\n", " · "), short
 	}
-	return short, short
+	return "", ""
 }
 
 // status explains the selected row on the message line.
@@ -225,8 +240,7 @@ func (s *configScreen) status(a *App) string {
 	var help string
 	switch row.kind {
 	case rowPoolSize:
-		help = "How many worktrees the pool keeps. " + keys.Pair(keymap.ConfigPrev, keymap.ConfigNext) + " changes it, and " +
-			keys.Key(keymap.ConfigEdit) + " adds or removes the difference; only free worktrees are removed."
+		help = "How many worktrees the pool keeps. Only free ones are removed."
 	case rowEnvSuffix:
 		help = "Lines dv appends to every worktree's .env, with {name} replaced by the worktree's directory name."
 	case rowPreviewSection:

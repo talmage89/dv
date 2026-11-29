@@ -69,7 +69,7 @@ func TestConfigHasASectionPerSettingsFile(t *testing.T) {
 	}
 	labels := []string{"pool", "worktrees", "main clone", "root", "prefix", "branches", "base", "jump", "e  empty", "m  main", "add", "sync",
 		"syncEnv", "env suffix", "syncClaude", "you", "user", "emails", "preview", "layout", "status", "sessions", "commits", "files", "command",
-		"look", "palette", "new contexts", "template", "exec", "exec parallelism"}
+		"look", "palette", "new contexts", "template", "exec", "parallelism"}
 	last := -1
 	for _, want := range append(headings[:1], append(labels[:15], append(headings[1:], labels[15:]...)...)...) {
 		at := strings.Index(screen[last+1:], want)
@@ -78,10 +78,10 @@ func TestConfigHasASectionPerSettingsFile(t *testing.T) {
 		}
 		last += 1 + at
 	}
-	if got := lineWith(t, screen, "› worktrees"); got != "› worktrees         ‹ 3 ›    0 checked out · 3 free" {
+	if got := lineWith(t, screen, "› worktrees"); got != "› worktrees     ‹ 3 ›    0 checked out · 3 free" {
 		t.Errorf("the pool size row = %q", got)
 	}
-	if got := lineWith(t, screen, "e  empty"); !strings.HasPrefix(got, "e  empty          free worktree at the base ref") || !strings.HasSuffix(got, "default") {
+	if got := lineWith(t, screen, "e  empty"); got != "e  empty      free worktree at the base ref" {
 		t.Errorf("the empty jump place's row = %q", got)
 	}
 }
@@ -90,7 +90,7 @@ func TestPoolSizeRowAddsWorktreesThroughTheRunner(t *testing.T) {
 	r := testrepo.New(t, 1)
 	a, _ := openConfig(t)
 	press(a, "right", "right")
-	if got := lineWith(t, assertFrame(t, a), "› worktrees"); got != "› worktrees         ‹ 3 ›    enter adds dev-2 to dev-3" {
+	if got := lineWith(t, assertFrame(t, a), "› worktrees"); got != "› worktrees     ‹ 3 ›    enter adds dev-2 to dev-3" {
 		t.Fatalf("the pool size row = %q", got)
 	}
 	if _, err := os.Stat(r.Slot(2)); err == nil {
@@ -166,7 +166,7 @@ func TestPoolSizeRowRemovesOnlyFreeWorktrees(t *testing.T) {
 	for range 5 {
 		press(a, "left")
 	}
-	if got := lineWith(t, assertFrame(t, a), "› worktrees"); got != "› worktrees         ‹ 1 ›    enter removes dev-1 and dev-3" {
+	if got := lineWith(t, assertFrame(t, a), "› worktrees"); got != "› worktrees     ‹ 1 ›    enter removes dev-1 and dev-3" {
 		t.Fatalf("the pool size row = %q", got)
 	}
 	finishAction(t, a, press(a, keys.Key(keymap.ConfigEdit)))
@@ -236,18 +236,37 @@ func TestConfigSaysWhereEachValueComesFrom(t *testing.T) {
 	if err := config.Set(ctx, shared, config.KeyPreviewLayout, "below"); err != nil {
 		t.Fatal(err)
 	}
-	a, _ := openConfig(t)
+	a, s := openConfig(t)
 	screen := assertFrame(t, a)
 	for row, source := range map[string]string{
 		"palette": "this context, over all contexts' ember",
-		"layout":  "all contexts",
 		"user":    "$DEV_USER",
-		"emails":  "default",
-		"root":    "this context",
 	} {
 		if got := lineWith(t, screen, "  "+row+"  "); !strings.HasSuffix(got, source) {
 			t.Errorf("the %s row = %q, want it to end with %q", row, got, source)
 		}
+	}
+	// A value from the section's own file, or a default, says nothing more:
+	// the heading names the file.
+	for row, whole := range map[string]string{
+		"layout": "layout        below",
+		"emails": "emails        dv@example.com",
+		"root":   "root          " + tildify(r.Root, a.home),
+	} {
+		if got := lineWith(t, screen, "  "+row+"  "); got != whole {
+			t.Errorf("the %s row = %q, want %q", row, got, whole)
+		}
+	}
+
+	// On a narrow terminal the value outranks its source, and the selected
+	// row's options give way to the value between arrows.
+	a.Update(tea.WindowSizeMsg{Width: 48, Height: 60})
+	selectRow(t, a, s, "palette")
+	if got := lineWith(t, assertFrame(t, a), "› palette"); !strings.HasPrefix(got, "› palette       ‹ orchid ›") || !strings.HasSuffix(got, " this context") {
+		t.Errorf("at 48 columns the selected palette row = %q", got)
+	}
+	if got := lineWith(t, assertFrame(t, a), "  root  "); got != "root          "+tildify(r.Root, a.home) {
+		t.Errorf("at 48 columns the root row = %q", got)
 	}
 }
 
@@ -259,7 +278,7 @@ func TestJumpPlacesCanBeEditedAddedAndRemoved(t *testing.T) {
 	press(a, keys.Key(keymap.ConfigEdit))
 	typeText(a, "r release origin/release")
 	saved(t, a, press(a, keys.Key(keymap.TextSubmit)))
-	if got := lineWith(t, assertFrame(t, a), "r  release"); !strings.Contains(got, "r  release        free worktree at origin/release") {
+	if got := lineWith(t, assertFrame(t, a), "r  release"); !strings.Contains(got, "r  release    free worktree at origin/release") {
 		t.Fatalf("the added place's row = %q", got)
 	}
 
