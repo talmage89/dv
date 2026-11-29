@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/talmage89/dv/internal/gitx"
@@ -94,17 +95,29 @@ type Undone struct {
 	// Worktree holds the branch once the undo is done; empty when the undo
 	// did not check it out.
 	Worktree string
+	// Done lists the steps that put back what they meant to, in order. An
+	// undo that stopped partway lists fewer steps than UndoSteps.
+	Done []UndoStep
 }
 
-// UndoEntry is the action log entry for having undone action as undone
-// says, unstamped: a removed branch restored, else a freed branch checked
-// out again.
-func (action Action) UndoEntry(undone Undone) Action {
+// UndoEntry is the action log entry for having undone action as far as
+// undone says, unstamped: a removed branch restored, else a freed branch
+// checked out again. Only an undo that did every step names the entry it
+// undid, so the log still offers the rest of one that stopped partway. ok
+// is false when the undo put nothing back, which needs no entry.
+func (action Action) UndoEntry(undone Undone) (entry Action, ok bool) {
+	if len(undone.Done) == 0 {
+		return Action{}, false
+	}
 	kind := ActionCheckout
-	if action.DeletedBranch() {
+	if slices.Contains(undone.Done, RestoreBranch) {
 		kind = ActionRestore
 	}
-	return Action{Kind: kind, Branch: action.Branch, Commit: action.Commit, Worktree: undone.Worktree, Undoes: action.Time}
+	entry = Action{Kind: kind, Branch: action.Branch, Commit: action.Commit, Worktree: undone.Worktree}
+	if len(undone.Done) == len(action.UndoSteps()) {
+		entry.Undoes = action.Time
+	}
+	return entry, true
 }
 
 // UndoneEntries marks each of actions, a log as Actions returns it, that an
@@ -124,8 +137,8 @@ func UndoneEntries(actions []Action) []bool {
 }
 
 // Undo puts back what action did, step by step as UndoSteps lists. A step
-// that fails stops the undo; what the steps before it put back stays, and
-// the error says what that is. Running the undo again picks up where it
+// that fails stops the undo; what the steps before it put back stays, the
+// error says what that is, and Undone lists those steps. Running the undo again picks up where it
 // stopped.
 func (r *Repo) Undo(ctx context.Context, action Action) (Undone, error) {
 	steps := action.UndoSteps()
@@ -150,11 +163,17 @@ func (r *Repo) Undo(ctx context.Context, action Action) (Undone, error) {
 		case ApplyStash:
 			err = applyStash(ctx, undone.Worktree, action.Stash)
 		}
+		// A checkout that went through before a later part of it failed,
+		// such as taking the park mark off, still checked the branch out.
+		checkedOut := step == CheckOutAgain && undone.Worktree != ""
+		if err == nil || checkedOut {
+			undone.Done = append(undone.Done, step)
+		}
 		if err != nil && len(putBack) > 0 {
 			return undone, &Remains{Failure: err, Left: "dv " + strings.Join(putBack, " and ") + "; undoing again tries the rest"}
 		}
 		if err != nil {
-			return Undone{}, err
+			return undone, err
 		}
 	}
 	return undone, nil

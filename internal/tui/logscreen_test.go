@@ -144,6 +144,38 @@ func TestAFailedRemoveThatLeftAStashIsLoggedAndUndone(t *testing.T) {
 	}
 }
 
+// Undoing a remove when no worktree is free restores the branch, then
+// stops. The log records the restore, and still offers the rest of the
+// undo, which checks the branch out once a worktree is free.
+func TestAPartialUndoIsRecordedAndTheRestOffered(t *testing.T) {
+	r := testrepo.New(t, 1)
+	r.Checkout(1, "me/work")
+	a := newTestApp(t)
+	finishAction(t, a, press(a, keys.Key(keymap.HomeRemove)))
+	r.Checkout(1, "me/other") // something else takes the only worktree
+
+	press(a, keys.Key(keymap.HomeLog))
+	finishAction(t, a, press(a, keys.Key(keymap.LogUndo)))
+	if a.toast == nil || a.toast.level != levelError || !strings.Contains(a.toast.text, "dv restored me/work at") {
+		t.Fatalf("toast = %+v, want the undo's partial failure", a.toast)
+	}
+	restore := lastAction(t, a)
+	if restore.Kind != pool.ActionRestore || restore.Branch != "me/work" || restore.Worktree != "" || !restore.Undoes.IsZero() {
+		t.Fatalf("entry = %+v, want the restore, undoing nothing yet", restore)
+	}
+	press(a, "down")
+	if out := assertFrame(t, a); !strings.Contains(out, "u runs it") {
+		t.Fatalf("the remove's undo is no longer offered:\n%s", out)
+	}
+
+	r.Git(r.Slot(1), "checkout", "-q", "--detach", "origin/main")
+	a.statuses[r.Slot(1)] = pool.StatusOf(a.ctx, r.Slot(1))
+	finishAction(t, a, press(a, keys.Key(keymap.LogUndo)))
+	if entry := lastAction(t, a); entry.Kind != pool.ActionRestore || entry.Worktree != r.Slot(1) || entry.Undoes.IsZero() {
+		t.Fatalf("entry = %+v, want the finished undo naming the remove", entry)
+	}
+}
+
 func TestTheLogHasNothingToUndoForACheckout(t *testing.T) {
 	r := testrepo.New(t, 1)
 	r.Git(r.Main, "branch", "me/idle", "origin/main")

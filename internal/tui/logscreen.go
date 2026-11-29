@@ -105,14 +105,21 @@ func (s *logScreen) undo(a *App) tea.Cmd {
 		verb: "undoing",
 		work: func(ctx context.Context) opResult {
 			undone, err := repo.Undo(ctx, entry)
-			if err != nil {
-				return opResult{err: err}
-			}
-			res := opResult{toast: undoneMessage(entry, undone)}
+			var res opResult
 			if undone.Worktree != "" {
 				res.touched = []string{undone.Worktree}
 			}
-			res.warning = record(repo, entry.UndoEntry(undone))
+			if done, ok := entry.UndoEntry(undone); ok {
+				res.warning = record(repo, done)
+			}
+			if err != nil {
+				res.err = err
+				if res.warning != "" {
+					res.err = fmt.Errorf("%w; %s", err, res.warning)
+				}
+				return res
+			}
+			res.toast = undoneMessage(entry, undone)
 			return res
 		},
 		after: func(a *App, _ opResult) tea.Cmd {

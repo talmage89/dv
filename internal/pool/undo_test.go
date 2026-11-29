@@ -54,20 +54,34 @@ func TestUndoStepsFollowWhatTheActionDid(t *testing.T) {
 
 func TestAnUndoIsRecordedAsARestoreOrACheckout(t *testing.T) {
 	removed := Action{Time: time.Now(), Kind: ActionRemove, Branch: "me/x", Commit: "0123456789", Worktree: "/p/dev-1"}
-	restore := removed.UndoEntry(Undone{Worktree: "/p/dev-2"})
-	if restore.Kind != ActionRestore || restore.Commit != removed.Commit || restore.Worktree != "/p/dev-2" || !restore.Undoes.Equal(removed.Time) {
+	restore, ok := removed.UndoEntry(Undone{Worktree: "/p/dev-2", Done: []UndoStep{RestoreBranch, CheckOutAgain}})
+	if !ok || restore.Kind != ActionRestore || restore.Commit != removed.Commit || restore.Worktree != "/p/dev-2" || !restore.Undoes.Equal(removed.Time) {
 		t.Errorf("undoing a remove recorded %+v", restore)
 	}
 	detached := Action{Time: time.Now(), Kind: ActionDetach, Branch: "me/x", Worktree: "/p/dev-1"}
-	if checkout := detached.UndoEntry(Undone{Worktree: "/p/dev-1"}); checkout.Kind != ActionCheckout {
+	if checkout, ok := detached.UndoEntry(Undone{Worktree: "/p/dev-1", Done: []UndoStep{CheckOutAgain}}); !ok || checkout.Kind != ActionCheckout {
 		t.Errorf("undoing a detach recorded %+v", checkout)
+	}
+}
+
+// An undo that stopped partway records what it did without naming the
+// entry it undid, so the log still offers the rest; one that put nothing
+// back records nothing.
+func TestAPartialUndoIsRecordedWithoutUndoingItsEntry(t *testing.T) {
+	removed := Action{Time: time.Now(), Kind: ActionRemove, Branch: "me/x", Commit: "0123456789", Worktree: "/p/dev-1"}
+	restore, ok := removed.UndoEntry(Undone{Done: []UndoStep{RestoreBranch}})
+	if !ok || restore.Kind != ActionRestore || restore.Worktree != "" || !restore.Undoes.IsZero() {
+		t.Errorf("a restore that could not check the branch out recorded %+v, %v", restore, ok)
+	}
+	if entry, ok := removed.UndoEntry(Undone{}); ok {
+		t.Errorf("an undo that put nothing back recorded %+v", entry)
 	}
 }
 
 func TestUndoneEntriesMarksEveryEntryAnotherUndid(t *testing.T) {
 	detached := Action{Time: time.Unix(100, 5), Kind: ActionDetach, Branch: "me/x", Worktree: "/p/dev-1"}
 	removed := Action{Time: time.Unix(200, 0), Kind: ActionRemove, Branch: "me/y", Commit: "0123456789"}
-	undid := detached.UndoEntry(Undone{Worktree: "/p/dev-1"})
+	undid, _ := detached.UndoEntry(Undone{Worktree: "/p/dev-1", Done: []UndoStep{CheckOutAgain}})
 	undid.Time = time.Unix(300, 0)
 	newestFirst := []Action{undid, removed, detached}
 	if got, want := UndoneEntries(newestFirst), []bool{false, false, true}; !slices.Equal(got, want) {
