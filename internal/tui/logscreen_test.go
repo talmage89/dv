@@ -130,3 +130,19 @@ func TestEntryTimeIsAsBriefAsTheDayAllows(t *testing.T) {
 		}
 	}
 }
+
+// On a narrow terminal the log's heading keeps its words and lets the file's
+// path go, rather than cutting the heading down to fit the path.
+func TestTheLogHeadingOutranksItsPath(t *testing.T) {
+	testrepo.New(t, 1)
+	a := newTestApp(t)
+	press(a, keys.Key(keymap.HomeLog))
+	out := resize(t, a, 60, 24)
+	if !strings.Contains(out, "actions, newest first") || strings.Contains(out, "actions.log") {
+		t.Fatalf("the log's heading at 60 columns:\n%s", out)
+	}
+	out = resize(t, a, 180, 46)
+	if !strings.Contains(out, "actions, newest first") || !strings.Contains(out, "actions.log") {
+		t.Fatalf("the log's heading at 180 columns:\n%s", out)
+	}
+}

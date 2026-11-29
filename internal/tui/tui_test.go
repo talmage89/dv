@@ -434,3 +434,19 @@ func TestUpgradeNoticeShowsOnceWhenTheInterfaceOpens(t *testing.T) {
 		t.Fatalf("the notice is still open: %T", a.top())
 	}
 }
+
+// A word longer than the line, such as a settings path in the upgrade notice,
+// breaks across lines instead of running off the edge and being clipped.
+func TestWrapBreaksAWordLongerThanTheLine(t *testing.T) {
+	text := "copied into /home/alex/.config/dv/contexts/myproject/config: done"
+	lines := wrap(text, 20)
+	for _, line := range lines {
+		if width(line) > 20 {
+			t.Errorf("line %q is %d cells wide, want at most 20", line, width(line))
+		}
+	}
+	joined := strings.ReplaceAll(strings.Join(lines, ""), " ", "")
+	if want := strings.ReplaceAll(text, " ", ""); joined != want {
+		t.Fatalf("wrapped text = %q, want every character of %q", joined, want)
+	}
+}

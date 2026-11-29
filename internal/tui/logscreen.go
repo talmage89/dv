@@ -256,7 +256,7 @@ func (s *logScreen) view(a *App, w, h int) string {
 	inner := w - 4
 	footer := s.footer(a, inner)
 	listH := max(h-logFixedRows-len(footer), logListMin)
-	lines := []string{spread(stMuted.Render("actions, newest first"), stMuted.Render(tildify(a.repo.Context.ActionLogPath(), a.home)), inner), ""}
+	lines := []string{spreadOrLeft(stMuted.Render("actions, newest first"), stMuted.Render(tildify(a.repo.Context.ActionLogPath(), a.home)), inner), ""}
 	lines = append(lines, s.list(a, inner, listH)...)
 	lines = append(lines, "")
 	lines = append(lines, s.detail(inner)...)

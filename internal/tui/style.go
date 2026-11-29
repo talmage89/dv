@@ -180,6 +180,16 @@ func spread(left, right string, w int) string {
 	return pad(left, w-rw-1) + " " + right
 }
 
+// spreadOrLeft is spread when left and right both fit whole with a gap, and
+// otherwise left alone, fitted to w: what left says outranks right.
+func spreadOrLeft(left, right string, w int) string {
+	const gap = 2
+	if width(left)+gap+width(right) > w {
+		return pad(left, w)
+	}
+	return spread(left, right, w)
+}
+
 // panel lays out a screen section of exactly w×h cells without a border,
 // inside a two-cell gutter: a title and a blank row (omitted when title is
 // empty), the body, and a blank last row. Body lines past the space are
@@ -379,12 +389,13 @@ func tildify(p, home string) string {
 	return p
 }
 
-// wrap breaks s into lines of at most w cells.
+// wrap breaks s into lines of at most w cells, between words where it can
+// and inside a word longer than a line, such as a long path.
 func wrap(s string, w int) []string {
 	if w <= 0 {
 		return nil
 	}
-	return strings.Split(ansi.Wordwrap(s, w, ""), "\n")
+	return strings.Split(ansi.Wrap(s, w, ""), "\n")
 }
 
 // center places block (multi-line) in the middle of a w×h area.

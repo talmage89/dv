@@ -730,3 +730,29 @@ func TestAnInterruptedInterfaceCancelsItsActions(t *testing.T) {
 		t.Fatal("Run never returned after the interrupt")
 	}
 }
+
+// A message on a narrow terminal keeps the line while an action runs: the
+// activity on its right gives way first, since the row's spinner still marks
+// the work and the message is up for only a few seconds.
+func TestAMessageKeepsItsLineOverTheActivity(t *testing.T) {
+	r := testrepo.New(t, 1)
+	r.Checkout(1, "me/a")
+	a := newTestApp(t)
+	a.Update(tea.WindowSizeMsg{Width: 60, Height: 24})
+	a.runOp(action{label: "tidying me/a", steps: []step{{row: "me/a", work: func(context.Context) opResult { return opResult{} }}}})
+	message := "Parked me/a; dev-1 is free, and dv says so in full"
+	a.notify(levelInfo, message)
+
+	line := stripANSI(a.renderStatus(a.w))
+	if !strings.Contains(line, message) || strings.Contains(line, "tidying") {
+		t.Fatalf("status line = %q, want the whole message and no activity", line)
+	}
+	if width(line) != a.w {
+		t.Fatalf("status line is %d wide, want %d", width(line), a.w)
+	}
+
+	a.toast = nil
+	if line := stripANSI(a.renderStatus(a.w)); !strings.Contains(line, "tidying me/a") {
+		t.Fatalf("status line = %q, want the activity once the message is gone", line)
+	}
+}

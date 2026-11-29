@@ -559,7 +559,14 @@ func (a *App) renderStatus(w int) string {
 	case len(keys.Warnings) > 0:
 		right = append(right, stWarn.Render(plural(len(keys.Warnings), "keymap warning", "keymap warnings"))+shows)
 	}
-	return spread("  "+left, strings.Join(right, "  ")+"  ", w)
+	// A message is up for a few seconds, so it wins the line over the
+	// activity, which the row's spinner still marks; the screen's resting
+	// status stays up, so it yields to the activity instead.
+	place := spread
+	if a.quitting || a.toast != nil {
+		place = spreadOrLeft
+	}
+	return "  " + place(left, strings.Join(right, "  "), w-4) + "  "
 }
 
 // quittingStatus says what quitting waits for, and how to stop waiting.

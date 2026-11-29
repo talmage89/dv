@@ -52,7 +52,7 @@ func (s *sweepScreen) view(a *App, w, h int) string {
 		if i == s.cursor {
 			cursorLine = len(list)
 		}
-		list = append(list, truncate(s.row(a, item, i == s.cursor, nameW), inner))
+		list = append(list, truncate(s.row(a, item, i == s.cursor, nameW, inner), inner))
 	}
 	listH := max(h-len(lines), 1)
 	start := 0
@@ -110,7 +110,13 @@ func (s *sweepScreen) nameWidth() int {
 	return min(sweepNameMax, widest+2)
 }
 
-func (s *sweepScreen) row(a *App, item *sweepItem, selected bool, nameW int) string {
+// sweepRowLead is the width of a row before its name: the selection
+// marker, the item's mark, and the spaces after each.
+const sweepRowLead = 4
+
+// row draws an item in w cells, with notes short enough to fit when the full
+// ones would not.
+func (s *sweepScreen) row(a *App, item *sweepItem, selected bool, nameW, w int) string {
 	bar := " "
 	if selected {
 		bar = selMarker()
@@ -136,7 +142,14 @@ func (s *sweepScreen) row(a *App, item *sweepItem, selected bool, nameW int) str
 	if selected {
 		name = rainbow(name)
 	}
-	return bar + " " + mark + " " + name + s.notes(item)
+	notes := s.notes(item)
+	for _, shorter := range s.shorterNotes(item) {
+		if width(notes) <= w-sweepRowLead-nameW {
+			break
+		}
+		notes = shorter
+	}
+	return bar + " " + mark + " " + name + notes
 }
 
 // notes describe an item: what sweeping it did or is doing, or else where
@@ -154,26 +167,60 @@ func (s *sweepScreen) notes(item *sweepItem) string {
 		}
 		return stMuted.Render("freeing " + filepath.Base(item.candidate.Worktree))
 	}
-	var notes []string
+	changes := plural(item.candidate.Status.Files, "uncommitted change", "uncommitted changes")
+	switch {
+	case item.chosen && item.stash:
+		changes += " will be stashed"
+	case item.chosen:
+		changes += " will be discarded"
+	}
+	notes := append([]string{stMuted.Render(s.place(item))}, s.stakeNotes(item, changes)...)
+	return strings.Join(notes, separator)
+}
+
+// place says where a waiting item is checked out.
+func (s *sweepScreen) place(item *sweepItem) string {
 	switch {
 	case item.candidate.InMain:
-		notes = append(notes, stMuted.Render("checked out in the main worktree; check out another branch there first"))
+		return "checked out in the main worktree; check out another branch there first"
 	case item.candidate.Worktree == "":
-		notes = append(notes, stMuted.Render("not checked out"))
-	default:
-		notes = append(notes, stMuted.Render(filepath.Base(item.candidate.Worktree)))
+		return "not checked out"
 	}
+	return filepath.Base(item.candidate.Worktree)
+}
+
+// shorterNotes are a waiting item's notes for a narrow row, longest first:
+// what is at stake in fewer words after where it is checked out, then
+// without where unless nothing is at stake.
+func (s *sweepScreen) shorterNotes(item *sweepItem) []string {
+	if item.state != itemWaiting {
+		return nil
+	}
+	count := plural(item.candidate.Status.Files, "change", "changes")
+	changes := count
+	switch {
+	case item.chosen && item.stash:
+		changes = "stashing " + count
+	case item.chosen:
+		changes = "discarding " + count
+	}
+	stake := s.stakeNotes(item, changes)
+	if len(stake) == 0 {
+		return nil
+	}
+	separator := stMuted.Render(" · ")
+	place := stMuted.Render(s.place(item))
+	return []string{place + separator + strings.Join(stake, separator), strings.Join(stake, separator)}
+}
+
+// stakeNotes say what sweeping a waiting item puts at stake, with its
+// uncommitted changes in the given words.
+func (s *sweepScreen) stakeNotes(item *sweepItem, changes string) []string {
+	var notes []string
 	if item.candidate.Status.Err != "" {
 		notes = append(notes, stWarn.Render("status failed: "+firstLine(item.candidate.Status.Err)))
 	}
 	if item.candidate.Status.Dirty {
-		changes := plural(item.candidate.Status.Files, "uncommitted change", "uncommitted changes")
-		switch {
-		case item.chosen && item.stash:
-			changes += " will be stashed"
-		case item.chosen:
-			changes += " will be discarded"
-		}
 		notes = append(notes, stErr.Render(changes))
 	}
 	if len(item.candidate.Sessions) > 0 {
@@ -183,8 +230,15 @@ func (s *sweepScreen) notes(item *sweepItem) string {
 	if item.candidate.Parked {
 		notes = append(notes, stMuted.Render("parked"))
 	}
-	return strings.Join(notes, separator)
+	return notes
 }
+
+// How the sweep's hints drop on a narrow row: stash and all first, then
+// choose and sweep; the way out never drops.
+const (
+	rankSweepChoose = 0
+	rankSweepExtra  = 1
+)
 
 func (s *sweepScreen) hints(a *App) []hint {
 	back := hint{keys.Key(keymap.ListBack), "back"}
@@ -194,18 +248,19 @@ func (s *sweepScreen) hints(a *App) []hint {
 	case s.leftToChoose() == 0 && !s.working():
 		return []hint{back}
 	}
-	hints := []hint{{keys.Key(keymap.ListToggle), "choose"}}
+	ranked := []rankedHint{{hint{keys.Key(keymap.ListToggle), "choose"}, rankSweepChoose}}
 	if item := &s.items[s.cursor]; item.open() && item.candidate.Status.Dirty {
 		instead := "stash instead"
 		if item.stash {
 			instead = "discard instead"
 		}
-		hints = append(hints, hint{keys.Key(keymap.ListStash), instead})
+		ranked = append(ranked, rankedHint{hint{keys.Key(keymap.ListStash), instead}, rankSweepExtra})
 	}
-	return append(hints,
-		hint{keys.Key(keymap.ListToggleAll), "all"},
-		hint{keys.Key(keymap.ListConfirm), "sweep chosen"},
-		hint{keys.Key(keymap.ListBack), "leave"})
+	ranked = append(ranked,
+		rankedHint{hint{keys.Key(keymap.ListToggleAll), "all"}, rankSweepExtra},
+		rankedHint{hint{keys.Key(keymap.ListConfirm), "sweep chosen"}, rankSweepChoose},
+		rankedHint{hint{keys.Key(keymap.ListBack), "leave"}, rankNever})
+	return fitHints(ranked, a.w-4)
 }
 
 func (s *sweepScreen) help() []helpSection {

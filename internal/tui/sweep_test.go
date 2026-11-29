@@ -127,6 +127,11 @@ func TestSweepStashesAChosenBranchsChangesWhenAsked(t *testing.T) {
 	if hints := stripANSI(renderHints(a.hints(), 120)); !strings.Contains(hints, "space choose   s stash instead   a all   enter sweep chosen   esc leave") {
 		t.Fatalf("hints = %q", hints)
 	}
+	a.Update(tea.WindowSizeMsg{Width: 60, Height: 24})
+	if hints := stripANSI(renderHints(a.hints(), a.w)); !strings.Contains(hints, "space choose   enter sweep chosen   esc leave") {
+		t.Fatalf("hints at 60 columns = %q, want stash and all dropped before sweeping and leaving", hints)
+	}
+	a.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	press(a, keys.Key(keymap.ListToggle))
 	if out := assertFrame(t, a); !strings.Contains(out, "1 uncommitted change will be discarded") {
 		t.Fatalf("a chosen branch does not say its changes go:\n%s", out)
@@ -138,6 +143,16 @@ func TestSweepStashesAChosenBranchsChangesWhenAsked(t *testing.T) {
 	if hints := stripANSI(renderHints(a.hints(), 120)); !strings.Contains(hints, "s discard instead") {
 		t.Fatalf("hints = %q", hints)
 	}
+	a.Update(tea.WindowSizeMsg{Width: 40, Height: 16})
+	if out := assertFrame(t, a); !strings.Contains(out, "● me/dirty  stashing 1 change") {
+		t.Fatalf("a narrow row does not say the changes are stashed:\n%s", out)
+	}
+	press(a, keys.Key(keymap.ListStash))
+	if out := assertFrame(t, a); !strings.Contains(out, "● me/dirty  discarding 1 change") {
+		t.Fatalf("a narrow row does not say the changes go:\n%s", out)
+	}
+	press(a, keys.Key(keymap.ListStash))
+	a.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 
 	finishAction(t, a, press(a, keys.Key(keymap.ListConfirm)))
 	entries := sweepEntries(t, a)

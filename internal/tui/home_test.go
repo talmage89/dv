@@ -604,3 +604,20 @@ func TestHelpLetsTheScreenUnderItWorkOn(t *testing.T) {
 		t.Fatal("ctrl+c on help should close it and reach the screen under it")
 	}
 }
+
+// On a narrow terminal the exec screen's hints drop scrolling, editing and
+// the failures filter before the way back, which never drops.
+func TestExecHintsKeepTheWayBackWhenNarrow(t *testing.T) {
+	testrepo.New(t, 1)
+	a := newTestApp(t)
+	a.Update(tea.WindowSizeMsg{Width: 60, Height: 24})
+	screen := newExec(a)
+	if hints := stripANSI(renderHints(screen.hints(a), a.w)); hints != "  enter run   tab where   ↑↓ history   esc back" {
+		t.Fatalf("composing hints = %q", hints)
+	}
+	screen.composing = false
+	screen.jobs = []*job{{label: "main", state: jobOK}}
+	if hints := stripANSI(renderHints(screen.hints(a), a.w)); hints != "  ↑↓ worktree   enter zoom   r rerun failed   esc back" {
+		t.Fatalf("output hints = %q", hints)
+	}
+}

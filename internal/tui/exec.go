@@ -711,27 +711,58 @@ func (s *execScreen) status(a *App) string {
 	return strings.Join(parts, stMuted.Render(" · "))
 }
 
+// How the exec screen's hints drop on a narrow row, the highest rank first;
+// running, stopping and the way back never drop.
+const (
+	rankExecWorktree = iota + 1
+	rankExecRerun
+	rankExecZoom
+	rankExecEdit
+	rankExecScroll
+	rankExecFailedOnly
+)
+
+// While composing, history drops before where.
+const (
+	rankExecWhere = iota + 1
+	rankExecHistory
+)
+
 func (s *execScreen) hints(a *App) []hint {
 	if s.composing {
-		return []hint{{keys.Key(keymap.TextSubmit), "run"}, {keys.Key(keymap.ExecWhere), "where"}, {keys.Pair(keymap.ExecHistoryPrev, keymap.ExecHistoryNext), "history"}, {keys.Key(keymap.TextCancel), "back"}}
+		return fitHints([]rankedHint{
+			{hint{keys.Key(keymap.TextSubmit), "run"}, rankNever},
+			{hint{keys.Key(keymap.ExecWhere), "where"}, rankExecWhere},
+			{hint{keys.Pair(keymap.ExecHistoryPrev, keymap.ExecHistoryNext), "history"}, rankExecHistory},
+			{hint{keys.Key(keymap.TextCancel), "back"}, rankNever},
+		}, a.w-4)
 	}
-	worktree := hint{keys.Pair(keymap.ListUp, keymap.ListDown), "worktree"}
-	scroll := hint{keys.Pair(keymap.ExecPageUp, keymap.ExecPageDown), "scroll"}
-	zoom := hint{keys.Key(keymap.ExecZoom), "zoom"}
-	failedOnly := hint{keys.Key(keymap.ExecFailedOnly), "failed only"}
+	worktree := rankedHint{hint{keys.Pair(keymap.ListUp, keymap.ListDown), "worktree"}, rankExecWorktree}
+	scroll := rankedHint{hint{keys.Pair(keymap.ExecPageUp, keymap.ExecPageDown), "scroll"}, rankExecScroll}
+	zoom := rankedHint{hint{keys.Key(keymap.ExecZoom), "zoom"}, rankExecZoom}
+	failedOnly := rankedHint{hint{keys.Key(keymap.ExecFailedOnly), "failed only"}, rankExecFailedOnly}
 	if s.running() {
-		return []hint{worktree, scroll, zoom, {keys.Key(keymap.ExecStop), "stop"}, failedOnly, {keys.Key(keymap.ListHelp), "keys"}}
+		return fitHints([]rankedHint{worktree, scroll, zoom,
+			{hint{keys.Key(keymap.ExecStop), "stop"}, rankNever},
+			failedOnly,
+			{hint{keys.Key(keymap.ListHelp), "keys"}, rankNever},
+		}, a.w-4)
 	}
-	return []hint{worktree, scroll, zoom, {keys.Key(keymap.ExecRerunFailed), "rerun failed"}, {keys.Key(keymap.ExecEdit), "edit"}, failedOnly, {keys.Key(keymap.ListBack), "back"}}
+	return fitHints([]rankedHint{worktree, scroll, zoom,
+		{hint{keys.Key(keymap.ExecRerunFailed), "rerun failed"}, rankExecRerun},
+		{hint{keys.Key(keymap.ExecEdit), "edit"}, rankExecEdit},
+		failedOnly,
+		{hint{keys.Key(keymap.ListBack), "back"}, rankNever},
+	}, a.w-4)
 }
 
 func (s *execScreen) help() []helpSection {
-	return []helpSection{{"Compose", []hint{
+	return []helpSection{{"compose", []hint{
 		{keys.Keys(keymap.TextSubmit), "run the command"},
 		{keys.Keys(keymap.ExecWhere), "every worktree, or only main and checked-out branches"},
 		{keys.Keys(keymap.ExecHistoryPrev) + " " + keys.Keys(keymap.ExecHistoryNext), "command history"},
 		{keys.Keys(keymap.TextCancel), "back"},
-	}}, {"Output", []hint{
+	}}, {"output", []hint{
 		{keys.Keys(keymap.ListUp) + " / " + keys.Keys(keymap.ListDown), "choose a worktree"},
 		{keys.Keys(keymap.ExecPageUp) + " / " + keys.Keys(keymap.ExecPageDown), "scroll output"},
 		{keys.Keys(keymap.ExecTop) + " / " + keys.Keys(keymap.ExecBottom), "top / bottom (bottom follows new output)"},
