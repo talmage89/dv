@@ -122,6 +122,25 @@ func TestPickerListsContextsMostRecentlyOpenedFirst(t *testing.T) {
 	}
 }
 
+// The picker's header is drawn as home's is: a breadcrumb, then what fits
+// of its summary four cells clear of it, which drops whole before the
+// breadcrumb loses a cell.
+func TestThePickerHeaderIsDrawnAsHomesIs(t *testing.T) {
+	twoContexts(t)
+	a := newTestPicker(t, config.Elsewhere{})
+	for _, test := range []struct {
+		width int
+		want  string
+	}{
+		{132, "  dv  ›  contexts" + strings.Repeat(" ", 132-4-width("dv  ›  contexts")-width("2 contexts")) + "2 contexts  "},
+		{29, "  dv  ›  contexts" + strings.Repeat(" ", 29-4-width("dv  ›  contexts")) + "  "},
+	} {
+		if got := stripANSI(a.renderHeader(test.width)); got != test.want {
+			t.Errorf("at %d columns the header is %q, want %q", test.width, got, test.want)
+		}
+	}
+}
+
 // The counts come from the background, so the list shows before them.
 func TestPickerCountsInTheBackground(t *testing.T) {
 	twoContexts(t)

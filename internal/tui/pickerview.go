@@ -205,16 +205,21 @@ func opensFrom(places []string, home string) string {
 func (a *App) renderPickerHeader(w int) string {
 	title := stBold.Render("dv")
 	for _, open := range a.stack {
-		if named, ok := open.(titled); ok {
-			title += stMuted.Render("  ›  ") + named.title()
+		if named, ok := open.(titled); ok && named.title() != "" {
+			title += breadcrumbSeparator + named.title()
 		}
 	}
-	right := ""
-	if picker, onTop := a.top().(*pickerScreen); onTop {
-		right = stMuted.Render(plural(len(picker.contexts), "context", "contexts"))
-	}
-	inner := w - 4
-	return "  " + pad(spread(title, right, inner), inner) + "  "
+	return headerLine(title, func(maxWidth int) string {
+		picker, onTop := a.top().(*pickerScreen)
+		if !onTop {
+			return ""
+		}
+		count := plural(len(picker.contexts), "context", "contexts")
+		if width(count) > maxWidth {
+			return ""
+		}
+		return stMuted.Render(count)
+	}, w)
 }
 
 func (p *pickerScreen) hints(a *App) []hint {

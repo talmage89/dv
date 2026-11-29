@@ -562,11 +562,19 @@ func (a *App) renderHeader(w int) string {
 	}
 	title := stBold.Render("dv") + "  " + a.repo.Name()
 	if t, ok := a.top().(titled); ok && t.title() != "" {
-		title += stMuted.Render("  ›  ") + t.title()
+		title += breadcrumbSeparator + t.title()
 	}
-	const gap = 4 // between the breadcrumb and the counts
+	return headerLine(title, a.counts, w)
+}
+
+var breadcrumbSeparator = stMuted.Render("  ›  ")
+
+// headerLine is the header of a w-wide frame: title on the left, and on the
+// right what summary gives in the cells left beside it, or nothing.
+func headerLine(title string, summary func(maxWidth int) string, w int) string {
+	const gap = 4 // between the breadcrumb and the summary
 	inner := w - 4
-	line := spread(title, a.counts(inner-width(title)-gap), inner)
+	line := spread(title, summary(inner-width(title)-gap), inner)
 	return "  " + pad(line, inner) + "  "
 }
 
