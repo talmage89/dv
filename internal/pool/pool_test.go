@@ -573,6 +573,20 @@ func TestSyncEnvAfterSuffixEditKeepsWhatDvDidNotWrite(t *testing.T) {
 			t.Errorf("%s/.env = %q, want %q", filepath.Base(worktree), got, want)
 		}
 	}
+
+	// The .env the edit kept counts as edited after the new suffix, so an
+	// auto sync keeps reporting it; only a force sync overwrites it.
+	all := []string{f.slot(1), f.slot(2), f.slot(3)}
+	auto := f.repo.SyncEnv(all, SyncAuto)
+	if len(auto.Changes) != 0 || len(auto.Issues) != 1 || auto.Issues[0].Worktree != "dev-2" || !strings.Contains(auto.Issues[0].Message, "force sync to overwrite") {
+		t.Fatalf("auto sync after the edit = %+v", auto)
+	}
+	if got, _ := os.ReadFile(filepath.Join(f.slot(2), ".env")); string(got) != "A=1\nPORT=dev-2\nHAND=1\n" {
+		t.Fatalf("after an auto sync, dev-2/.env = %q", got)
+	}
+	if forced := f.repo.SyncEnv(all, SyncForce); strings.Join(forced.Changes, ", ") != "dev-2: wrote .env" {
+		t.Fatalf("force sync after the edit = %+v", forced)
+	}
 }
 
 func TestExpectedEnv(t *testing.T) {

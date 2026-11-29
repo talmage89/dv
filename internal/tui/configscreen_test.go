@@ -13,6 +13,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/talmage89/dv/internal/config"
+	"github.com/talmage89/dv/internal/pool"
 	"github.com/talmage89/dv/internal/testrepo"
 	"github.com/talmage89/dv/keymap"
 )
@@ -365,6 +366,20 @@ func TestTheMainCloneIsReadOnly(t *testing.T) {
 	}
 }
 
+// editSuffix is the editor closing on r's env suffix after it wrote text
+// there, or, with editorErr, failing after it did.
+func editSuffix(t *testing.T, r *testrepo.Repo, text string, editorErr error) envSuffixEditedMsg {
+	t.Helper()
+	edit, err := r.Context.BeginEnvSuffixEdit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Context.SetEnvSuffix(text); err != nil {
+		t.Fatal(err)
+	}
+	return envSuffixEditedMsg{edit: edit, editor: "vi", err: editorErr}
+}
+
 // Once the editor changes the env suffix, every worktree's .env syncs when
 // syncEnv is on.
 func TestEditingTheEnvSuffixSyncs(t *testing.T) {
@@ -375,15 +390,12 @@ func TestEditingTheEnvSuffixSyncs(t *testing.T) {
 		t.Fatalf("the env suffix row = %q", got)
 	}
 
-	s.update(a, envSuffixEditedMsg{before: "", editor: "vi"})
+	s.update(a, editSuffix(t, r, "", nil))
 	if a.toast.text != "The env suffix is unchanged." {
 		t.Fatalf("toast = %q", a.toast.text)
 	}
 
-	if err := r.Context.SetEnvSuffix("PORT=3{name}\nDEBUG=1\n"); err != nil {
-		t.Fatal(err)
-	}
-	if cmd := s.update(a, envSuffixEditedMsg{before: "", editor: "vi"}); cmd != nil || !strings.Contains(a.toast.text, "syncEnv is off") {
+	if cmd := s.update(a, editSuffix(t, r, "PORT=3{name}\nDEBUG=1\n", nil)); cmd != nil || !strings.Contains(a.toast.text, "syncEnv is off") {
 		t.Fatalf("with syncEnv off: toast %q, cmd %v", a.toast.text, cmd != nil)
 	}
 	if got := lineWith(t, assertFrame(t, a), "env suffix"); !strings.Contains(got, "2 lines · PORT=3{name}") {
@@ -393,15 +405,36 @@ func TestEditingTheEnvSuffixSyncs(t *testing.T) {
 	selectRow(t, a, s, "syncEnv")
 	saved(t, a, press(a, "right"))
 	r.Write(r.Root, ".env", "SHARED=1\n")
-	sync := s.update(a, envSuffixEditedMsg{before: "", editor: "vi"})
+	if err := r.Context.SetEnvSuffix(""); err != nil {
+		t.Fatal(err)
+	}
+	sync := s.update(a, editSuffix(t, r, "PORT=3{name}\nDEBUG=1\n", nil))
 	a.Update(mustFind[syncDoneMsg](t, sync))
 	if env := read(t, r.Slot(1)+"/.env"); env != "SHARED=1\nPORT=3dev-1\nDEBUG=1\n" {
 		t.Fatalf("dev-1's .env = %q", env)
 	}
 
-	failed := s.update(a, envSuffixEditedMsg{before: "", editor: "vi", err: os.ErrPermission})
+	failed := s.update(a, editSuffix(t, r, "PORT=3{name}\nDEBUG=1\n", os.ErrPermission))
 	if failed != nil || !strings.Contains(a.toast.text, "vi did not finish") {
 		t.Fatalf("a failed editor: toast %q", a.toast.text)
+	}
+	saved := s.update(a, editSuffix(t, r, "PORT=4{name}\n", os.ErrPermission))
+	a.Update(mustFind[syncDoneMsg](t, saved))
+	if env := read(t, r.Slot(1)+"/.env"); env != "SHARED=1\nPORT=4dev-1\n" {
+		t.Fatalf("after an editor that saved, then failed, dev-1's .env = %q", env)
+	}
+}
+
+// While a sync runs, the env suffix does not open: that sync could read the
+// suffix once the editor saved it and rewrite, by its date, a .env edited by
+// hand.
+func TestTheEnvSuffixWaitsForARunningSync(t *testing.T) {
+	testrepo.New(t, 1)
+	a, s := openConfig(t)
+	selectRow(t, a, s, "env suffix")
+	a.syncing = true
+	if cmd := press(a, keys.Key(keymap.ConfigEdit)); cmd != nil || a.toast.text != "A sync is running. Edit the env suffix once it ends." {
+		t.Fatalf("enter during a sync: toast %q, cmd %v", a.toast.text, cmd != nil)
 	}
 }
 
@@ -419,11 +452,7 @@ func TestEditingTheEnvSuffixKeepsAHandEditedEnv(t *testing.T) {
 	if err := os.Chtimes(r.Slot(2)+"/.env", hourAgo, hourAgo); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Context.SetEnvSuffix("PORT=3{name}\n"); err != nil {
-		t.Fatal(err)
-	}
-
-	a.Update(mustFind[syncDoneMsg](t, s.update(a, envSuffixEditedMsg{before: "", editor: "vi"})))
+	a.Update(mustFind[syncDoneMsg](t, s.update(a, editSuffix(t, r, "PORT=3{name}\n", nil))))
 	if env := read(t, r.Slot(1)+"/.env"); env != "SHARED=1\nPORT=3dev-1\n" {
 		t.Fatalf("dev-1's .env = %q", env)
 	}
@@ -432,6 +461,21 @@ func TestEditingTheEnvSuffixKeepsAHandEditedEnv(t *testing.T) {
 	}
 	if a.toast.level != levelWarn || !strings.Contains(a.toast.text, "rewrote 2 .env files; dev-2 env: .env is not what dv wrote") {
 		t.Fatalf("toast = %q", a.toast.text)
+	}
+
+	// The syncs dv runs on its own after the edit keep reporting the hand
+	// edit rather than rewriting it: a sync from the log, and the one that
+	// opening the interface again runs.
+	a.Update(mustFind[syncDoneMsg](t, a.syncCmd(pool.SyncAuto)))
+	reopened := newTestApp(t)
+	reopened.Update(mustFind[syncDoneMsg](t, reopened.Init()))
+	for _, synced := range []*App{a, reopened} {
+		if env := read(t, r.Slot(2)+"/.env"); env != "SHARED=1\nHAND=1\n" {
+			t.Fatalf("after a later sync, dev-2's .env = %q", env)
+		}
+		if len(synced.issues) != 1 || synced.issues[0].Worktree != "dev-2" || !strings.Contains(synced.issues[0].Message, "force sync to overwrite") {
+			t.Fatalf("a later sync reported %+v, want dev-2's .env", synced.issues)
+		}
 	}
 }
 

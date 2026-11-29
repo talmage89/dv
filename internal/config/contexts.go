@@ -85,6 +85,51 @@ func (c Context) EditEnvSuffix(ctx context.Context) (edit *exec.Cmd, editor stri
 	return exec.CommandContext(ctx, "sh", "-c", editor+` "$1"`, "dv", c.EnvSuffixPath()), editor
 }
 
+// EnvSuffixEdit is the env suffix as it stood before an editor opened on
+// it, from BeginEnvSuffixEdit.
+type EnvSuffixEdit struct {
+	dvContext Context
+	// Before is the suffix's text before the edit.
+	Before        string
+	beforeChanged time.Time
+}
+
+// BeginEnvSuffixEdit records the env suffix as it stands, before an editor
+// opens on it.
+func (c Context) BeginEnvSuffixEdit() (EnvSuffixEdit, error) {
+	before, beforeChanged, err := c.EnvSuffix()
+	if err != nil {
+		return EnvSuffixEdit{}, err
+	}
+	return EnvSuffixEdit{dvContext: c, Before: before, beforeChanged: beforeChanged}, nil
+}
+
+// Finish reads the env suffix once the editor has closed, and reports
+// whether its text changed. An editor that saved the text unchanged leaves
+// the file's modification time as it was before, so sync, which weighs that
+// time against each .env, never takes saving for a change. A file the
+// editor created empty is dated at the Unix epoch, as never changed.
+func (edit EnvSuffixEdit) Finish() (after string, changed bool, err error) {
+	after, afterChanged, err := edit.dvContext.EnvSuffix()
+	if err != nil {
+		return "", false, err
+	}
+	if after != edit.Before {
+		return after, true, nil
+	}
+	if afterChanged.IsZero() || afterChanged.Equal(edit.beforeChanged) {
+		return after, false, nil
+	}
+	restored := edit.beforeChanged
+	if restored.IsZero() {
+		restored = olderEnvLineTime
+	}
+	if err := os.Chtimes(edit.dvContext.EnvSuffixPath(), time.Time{}, restored); err != nil {
+		return after, false, fmt.Errorf("put back the env suffix's modification time: %w", err)
+	}
+	return after, false, nil
+}
+
 // SetEnvSuffix replaces the env suffix with text in one rename. An empty text
 // leaves an empty file rather than none, so the next sync sees the change and
 // takes the old lines out of every .env. An env file linked from elsewhere

@@ -359,53 +359,58 @@ func (s *configScreen) submitEdit(a *App, row configRow, typed string) tea.Cmd {
 
 // envSuffixEditedMsg is the editor closing on the env suffix.
 type envSuffixEditedMsg struct {
-	before string
+	edit   config.EnvSuffixEdit
 	editor string
 	err    error
 }
 
 // editEnvSuffix suspends the interface and opens the env suffix in the
-// editor; the interface comes back when the editor closes.
+// editor; the interface comes back when the editor closes. It waits for a
+// running sync to end first: a sync that read the suffix once the editor
+// saved it would rewrite, by its date, a .env edited by hand.
 func (s *configScreen) editEnvSuffix(a *App) tea.Cmd {
-	before, _, err := a.repo.Context.EnvSuffix()
+	if a.syncing {
+		a.notify(levelWarn, "A sync is running. Edit the env suffix once it ends.")
+		return nil
+	}
+	suffixEdit, err := a.repo.Context.BeginEnvSuffixEdit()
 	if err != nil {
 		a.notify(levelError, err.Error())
 		return nil
 	}
 	edit, editor := a.repo.Context.EditEnvSuffix(a.ctx)
-	return tea.ExecProcess(edit, func(err error) tea.Msg { return envSuffixEditedMsg{before: before, editor: editor, err: err} })
+	return tea.ExecProcess(edit, func(err error) tea.Msg { return envSuffixEditedMsg{edit: suffixEdit, editor: editor, err: err} })
 }
 
 // envSuffixEdited syncs every worktree's .env once the editor changed the
 // env suffix, when syncEnv is on, rewriting only those that hold what dv
-// wrote with the suffix before.
+// wrote with the suffix before. No other sync runs meanwhile: the editor
+// opens only while none does, and the interface waits for the editor.
 func (s *configScreen) envSuffixEdited(a *App, msg envSuffixEditedMsg) tea.Cmd {
 	path := tildify(a.repo.Context.EnvSuffixPath(), a.home)
-	if msg.err != nil {
-		a.notify(levelError, fmt.Sprintf("%s did not finish (%v), so dv synced nothing; the env suffix is %s", msg.editor, msg.err, path))
-		return nil
-	}
-	after, _, err := a.repo.Context.EnvSuffix()
+	after, changed, err := msg.edit.Finish()
 	if err != nil {
 		a.notify(levelError, err.Error())
 		return nil
 	}
 	s.envSuffix = after
 	switch {
-	case after == msg.before:
+	case msg.err != nil && !changed:
+		a.notify(levelError, fmt.Sprintf("%s did not finish (%v), so dv synced nothing; the env suffix is %s", msg.editor, msg.err, path))
+		return nil
+	case msg.err != nil:
+		a.logf(levelWarn, "%s did not finish (%v), but it saved the env suffix, so dv syncs with what it saved", msg.editor, msg.err)
+	case !changed:
 		a.notify(levelInfo, "The env suffix is unchanged.")
 		return nil
-	case !a.cfg.Bool(config.KeySyncEnv):
-		a.notify(levelInfo, "Saved the env suffix. syncEnv is off, so no .env changed.")
-		return nil
 	}
-	if a.syncing {
-		a.notify(levelWarn, "Saved the env suffix. A sync is running, so no .env changed; sync again once it ends.")
+	if !a.cfg.Bool(config.KeySyncEnv) {
+		a.notify(levelInfo, "Saved the env suffix. syncEnv is off, so no .env changed.")
 		return nil
 	}
 	a.notify(levelInfo, "Saved the env suffix; syncing every worktree's .env")
 	a.syncing = true
-	repo, paths, before := a.repo, a.syncTargets(), msg.before
+	repo, paths, before := a.repo, a.syncTargets(), msg.edit.Before
 	return func() tea.Msg {
 		return syncDoneMsg{report: repo.SyncEnvAfterSuffixEdit(paths, before), suffixEdited: true}
 	}

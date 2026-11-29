@@ -121,7 +121,9 @@ func (r *Repo) SyncEnv(worktrees []string, mode SyncMode) SyncReport {
 // suffix just edited from before. It rewrites only a .env that holds exactly
 // what dv wrote from the shared source and the suffix before the edit, and
 // creates a missing one; any other .env holds something dv did not write, so
-// it is left alone and reported for a force sync.
+// it is left alone and reported for a force sync. Each .env it leaves is
+// dated now, after the edited suffix, so every auto sync after it keeps
+// reporting that .env rather than rewriting it: only a force sync does.
 func (r *Repo) SyncEnvAfterSuffixEdit(worktrees []string, before string) SyncReport {
 	var rep SyncReport
 	inputs, ok := r.readEnvInputs(&rep)
@@ -131,6 +133,10 @@ func (r *Repo) SyncEnvAfterSuffixEdit(worktrees []string, before string) SyncRep
 	r.writeEnvs(&rep, worktrees, inputs, envRule{
 		replaces: func(_ string, have []byte, name string) bool {
 			return bytes.Equal(have, expectedEnv(inputs.source, []byte(before), name))
+		},
+		keep: func(dst string) error {
+			now := time.Now()
+			return os.Chtimes(dst, now, now)
 		},
 		kept: ".env is not what dv wrote with the env suffix before this edit, so dv left it; force sync to overwrite",
 	})
@@ -182,6 +188,8 @@ type envRule struct {
 	// replaces reports whether the .env at dst, holding have, in the worktree
 	// named name, may be replaced.
 	replaces func(dst string, have []byte, name string) bool
+	// keep, when set, is done to the .env at dst once the rule keeps it.
+	keep func(dst string) error
 	// kept is what the report says of a .env the rule keeps.
 	kept string
 }
@@ -202,6 +210,12 @@ func (r *Repo) writeEnvs(rep *SyncReport, worktrees []string, inputs envInputs, 
 		case bytes.Equal(have, want):
 			continue
 		case !rule.replaces(dst, have, name):
+			if rule.keep != nil {
+				if err := rule.keep(dst); err != nil {
+					rep.issue(name, "env", SeverityError, ".env is not what dv wrote, so dv left it, but it could not date it to keep the next sync from overwriting it (%v); save what you changed in it before syncing again", err)
+					continue
+				}
+			}
 			rep.issue(name, "env", SeverityWarn, "%s", rule.kept)
 			continue
 		}

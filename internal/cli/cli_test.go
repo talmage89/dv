@@ -568,6 +568,63 @@ func TestConfigEnvKeepsAHandEditedEnv(t *testing.T) {
 	if env, _ := os.ReadFile(handEdited); string(env) != "SHARED=1\nHAND=1\n" {
 		t.Fatalf("dev-2's .env = %q", env)
 	}
+
+	// A plain sync after the edit keeps reporting the hand edit.
+	code, stdout, stderr = run(t, "sync")
+	if code != 1 || strings.Contains(stdout, "dev-2: wrote .env") || !strings.Contains(stderr, "dev-2 env: .env was edited after the shared source and the env suffix; force sync to overwrite") {
+		t.Fatalf("dv sync after the edit: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if env, _ := os.ReadFile(handEdited); string(env) != "SHARED=1\nHAND=1\n" {
+		t.Fatalf("after dv sync, dev-2's .env = %q", env)
+	}
+}
+
+// An editor that saves the env suffix without changing it leaves its date
+// as it was, so a .env edited by hand after the suffix last changed stays
+// newer than it, and the next sync keeps it.
+func TestConfigEnvSavedUnchangedKeepsAHandEditedEnv(t *testing.T) {
+	r := testrepo.New(t, 1)
+	ctx := context.Background()
+	if err := config.Set(ctx, r.Context.File(), config.KeySyncEnv, "true"); err != nil {
+		t.Fatal(err)
+	}
+	r.Write(r.Root, ".env", "SHARED=1\n")
+	if err := r.Context.SetEnvSuffix("PORT_{name}=1\n"); err != nil {
+		t.Fatal(err)
+	}
+	dayAgo := time.Now().Add(-24 * time.Hour)
+	for _, path := range []string{filepath.Join(r.Root, ".env"), r.Context.EnvSuffixPath()} {
+		if err := os.Chtimes(path, dayAgo, dayAgo); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code, _, stderr := run(t, "sync", "env"); code != 0 {
+		t.Fatalf("dv sync env: exit %d, %q", code, stderr)
+	}
+	handEdited := filepath.Join(r.Slot(1), ".env")
+	r.Write(r.Slot(1), ".env", "SHARED=1\nPORT_dev-1=1\nHAND=1\n")
+	hourAgo := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(handEdited, hourAgo, hourAgo); err != nil {
+		t.Fatal(err)
+	}
+	editor := filepath.Join(t.TempDir(), "editor")
+	if err := os.WriteFile(editor, []byte("#!/bin/sh\ncat \"$1\" > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EDITOR", editor)
+
+	if code, stdout, _ := run(t, "config", "env"); code != 0 || stdout != "The env suffix is unchanged.\n" {
+		t.Fatalf("an editor that saved unchanged: exit %d, %q", code, stdout)
+	}
+	if info, err := os.Stat(r.Context.EnvSuffixPath()); err != nil || !info.ModTime().Equal(dayAgo) {
+		t.Fatalf("the env suffix's date moved: %v, %v", info.ModTime(), err)
+	}
+	if code, stdout, stderr := run(t, "sync", "env"); code != 1 || strings.Contains(stdout, "wrote") || !strings.Contains(stderr, "dev-1 env: .env was edited after") {
+		t.Fatalf("dv sync env after: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if env, _ := os.ReadFile(handEdited); string(env) != "SHARED=1\nPORT_dev-1=1\nHAND=1\n" {
+		t.Fatalf("dev-1's .env = %q", env)
+	}
 }
 
 func TestTildifyWithinShortensTheHomeDirectoryAndPathsUnderIt(t *testing.T) {

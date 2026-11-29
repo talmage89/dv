@@ -214,21 +214,23 @@ func (s *session) editEnvSuffix(location config.Location) int {
 	if !ok {
 		return fail(errors.New("the env suffix belongs to a context: run dv config env inside one, or pass --ctx"))
 	}
-	before, _, err := in.Context.EnvSuffix()
+	suffixEdit, err := in.Context.BeginEnvSuffixEdit()
 	if err != nil {
 		return fail(err)
 	}
 	path := in.Context.EnvSuffixPath()
 	edit, editor := in.Context.EditEnvSuffix(s.ctx)
 	edit.Stdin, edit.Stdout, edit.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if err := edit.Run(); err != nil {
-		return fail(fmt.Errorf("%s did not finish (%w), so dv synced nothing; the env suffix is %s", editor, err, path))
-	}
-	after, _, err := in.Context.EnvSuffix()
-	if err != nil {
+	editorErr := edit.Run()
+	_, changed, err := suffixEdit.Finish()
+	switch {
+	case err != nil:
 		return fail(err)
-	}
-	if after == before {
+	case editorErr != nil && !changed:
+		return fail(fmt.Errorf("%s did not finish (%w), so dv synced nothing; the env suffix is %s", editor, editorErr, path))
+	case editorErr != nil:
+		fmt.Fprintf(os.Stderr, "warning: %s did not finish (%v), but it saved the env suffix, so dv syncs with what it saved\n", editor, editorErr)
+	case !changed:
 		fmt.Println("The env suffix is unchanged.")
 		return 0
 	}
@@ -245,5 +247,5 @@ func (s *session) editEnvSuffix(location config.Location) int {
 	if err != nil {
 		return fail(err)
 	}
-	return printSyncReport(repo.SyncEnvAfterSuffixEdit(paths, before))
+	return printSyncReport(repo.SyncEnvAfterSuffixEdit(paths, suffixEdit.Before))
 }

@@ -555,7 +555,8 @@ func (o olderSettings) carried(key Key) (string, bool) {
 // olderEnvLineTime dates the env suffix made from envLine before every
 // worktree .env, as if it had never changed. The older dv judged a diverged
 // .env by the shared source's time alone; a suffix dated now would make the
-// first auto sync overwrite every .env edited by hand.
+// first auto sync overwrite every .env edited by hand. An env suffix an
+// editor created empty is dated the same way.
 var olderEnvLineTime = time.Unix(0, 0)
 
 // carryEnvLine makes envLine the context's env suffix, one line long and
