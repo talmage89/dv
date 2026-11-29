@@ -143,6 +143,28 @@ func TestAFailedRemoveThatLeftAStashIsLoggedAndUndone(t *testing.T) {
 	if status := r.Git(r.Slot(1), "status", "--porcelain"); status != "M README.md\n?? untracked.txt" {
 		t.Fatalf("dev-1 =\n%s\nwant the stashed changes back; toast %+v", status, a.toast)
 	}
+	if want := "Applied stash " + stash + " in dev-1"; a.toast == nil || a.toast.text != want {
+		t.Fatalf("toast = %+v, want %q: the branch never left dev-1", a.toast, want)
+	}
+}
+
+// An undo whose work someone has already done changes nothing, and says so
+// rather than claiming it checked the branch out.
+func TestAnUndoWithNothingLeftSaysSo(t *testing.T) {
+	r := testrepo.New(t, 1)
+	r.Checkout(1, "me/work")
+	a := newTestApp(t)
+	finishAction(t, a, press(a, keys.Key(keymap.HomeDetach)))
+	r.Git(r.Slot(1), "checkout", "-q", "me/work")
+
+	press(a, keys.Key(keymap.HomeLog))
+	finishAction(t, a, press(a, keys.Key(keymap.LogUndo)))
+	if want := "Nothing was left to undo for me/work"; a.toast == nil || a.toast.text != want {
+		t.Fatalf("toast = %+v, want %q", a.toast, want)
+	}
+	if actions, _ := a.repo.Actions(); len(actions) != 1 {
+		t.Fatalf("action log = %+v, want the detach alone", actions)
+	}
 }
 
 // Undoing a remove when no worktree is free restores the branch, then

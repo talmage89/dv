@@ -148,29 +148,40 @@ func (s *logScreen) undo(a *App) tea.Cmd {
 	return a.runOp(action{label: "undoing " + string(entry.Kind) + " " + entry.Branch, steps: []step{undoStep}})
 }
 
-// undoneMessage says what undoing entry did.
+// undoneMessage says what undoing entry changed, which is less than its
+// steps for an undo run again after it stopped partway, or for a failed
+// action, which never moved the branch.
 func undoneMessage(entry pool.Action, undone pool.Undone) string {
+	restored := slices.Contains(undone.Changed, pool.RestoreBranch)
+	checkedOut := slices.Contains(undone.Changed, pool.CheckOutAgain)
+	worktree := filepath.Base(undone.Worktree)
 	var done []string
-	for _, step := range entry.UndoSteps() {
+	for _, step := range undone.Changed {
 		switch {
 		case step == pool.RestoreBranch:
-			restored := "Restored " + entry.Branch + " at " + pool.ShortCommit(entry.Commit)
+			restore := "restored " + entry.Branch + " at " + pool.ShortCommit(entry.Commit)
 			if upstream := entry.Upstream; upstream != (pool.Upstream{}) && undone.Upstream == (pool.Upstream{}) {
-				restored += " without its upstream, which is gone from " + upstream.Remote
+				restore += " without its upstream, which is gone from " + upstream.Remote
 			}
 			if entry.Parked {
-				restored += ", and parked it"
+				restore += ", and parked it"
 			}
-			done = append(done, restored)
-		case step == pool.CheckOutAgain && entry.DeletedBranch():
-			done = append(done, "checked it out again in "+filepath.Base(undone.Worktree))
+			done = append(done, restore)
+		case step == pool.CheckOutAgain && restored:
+			done = append(done, "checked it out again in "+worktree)
 		case step == pool.CheckOutAgain:
-			done = append(done, "Checked "+entry.Branch+" out again in "+filepath.Base(undone.Worktree))
-		case step == pool.ApplyStash:
+			done = append(done, "checked "+entry.Branch+" out again in "+worktree)
+		case step == pool.ApplyStash && checkedOut:
 			done = append(done, "applied stash "+pool.ShortCommit(entry.Stash))
+		case step == pool.ApplyStash:
+			done = append(done, "applied stash "+pool.ShortCommit(entry.Stash)+" in "+worktree)
 		}
 	}
-	return strings.Join(done, ", ")
+	if len(done) == 0 {
+		return "Nothing was left to undo for " + entry.Branch
+	}
+	message := strings.Join(done, ", ")
+	return strings.ToUpper(message[:1]) + message[1:]
 }
 
 // undoWords describes in plain words what undoing entry does.
