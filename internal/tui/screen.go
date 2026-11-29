@@ -258,6 +258,17 @@ func (a *App) typedPast(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 	return opened.typing(opened.typed + msg.Text), true
 }
 
+// typingHolds reports whether typing may have opened the screen open and
+// its guard does not listen yet, and how long until it does.
+func (a *App) typingHolds(open screen) (wait time.Duration, held bool) {
+	opened := a.typedOpen
+	if opened == nil || opened.screen != open {
+		return 0, false
+	}
+	wait = opened.guard.until.Sub(a.now())
+	return wait, wait > 0
+}
+
 // typingWaits reports whether the screen typing opened ignored a key and
 // is not listening yet, so its hints say so.
 func (a *App) typingWaits() bool {

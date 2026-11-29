@@ -81,6 +81,9 @@ type (
 	}
 	// sweepCloseMsg says the countdown it numbers may have run out.
 	sweepCloseMsg struct{ countdown int }
+	// sweepHeldMsg says the typing guard that held sweep's start may
+	// listen now.
+	sweepHeldMsg struct{ sweep *sweepScreen }
 )
 
 // openSweep shows the sweep under way, or starts one.
@@ -125,8 +128,8 @@ func (s *sweepScreen) fetched(a *App, err error) tea.Cmd {
 	}))
 }
 
-// listed takes the candidates, choosing the clean ones and sweeping them at
-// once.
+// listed takes the candidates, choosing the clean ones and sweeping them as
+// soon as typing cannot have opened the screen.
 func (s *sweepScreen) listed(a *App, msg sweepListMsg) tea.Cmd {
 	if s.phase != sweepListing {
 		return nil
@@ -143,6 +146,17 @@ func (s *sweepScreen) listed(a *App, msg sweepListMsg) tea.Cmd {
 		return s.countDown()
 	}
 	s.guard.start(a.now())
+	return s.sweepOnceTypingListens(a)
+}
+
+// sweepOnceTypingListens sweeps the chosen candidates, unless typing may
+// have opened the screen and its guard does not listen yet. Then it waits
+// for the guard: a key that types meanwhile closes the screen, and a sweep
+// that typing closed never starts.
+func (s *sweepScreen) sweepOnceTypingListens(a *App) tea.Cmd {
+	if wait, held := a.typingHolds(s); held {
+		return tea.Tick(wait, func(time.Time) tea.Msg { return sweepHeldMsg{sweep: s} })
+	}
 	return s.sweepChosen(a)
 }
 
@@ -159,6 +173,11 @@ func (a *App) routeSweep(msg tea.Msg) tea.Cmd {
 		return a.sweep.listed(a, msg)
 	case sweepCloseMsg:
 		return a.sweep.closeDue(a, msg)
+	case sweepHeldMsg:
+		if msg.sweep != a.sweep {
+			return nil // typing closed it
+		}
+		return a.sweep.sweepOnceTypingListens(a)
 	case fetchDoneMsg:
 		return a.sweep.fetched(a, msg.err)
 	}

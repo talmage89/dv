@@ -173,6 +173,61 @@ func TestTypingPastTheSweepKeyChoosesAndSweepsNothing(t *testing.T) {
 	}
 }
 
+// A word typed past s in list focus sweeps nothing, even a clean candidate
+// and even when the fetch and the listing beat its next key: the sweep
+// waits for the guard that typing raised before it starts, and the next
+// key closes it before then.
+func TestTypingPastTheSweepKeySweepsNoCleanCandidate(t *testing.T) {
+	r := testrepo.New(t, 1)
+	mergedBranch(r, 1, "me/merged")
+	r.Git(r.Main, "fetch", "-q", "--prune")
+	a := newTestApp(t)
+
+	press(a, "esc")
+	fetched := mustFind[sweepFetchMsg](t, pressPaced(a, typingPause, "s"))
+	_, listing := a.Update(fetched)
+	_, listed := a.Update(mustFind[sweepListMsg](t, listing))
+	if a.working() != 0 {
+		t.Fatalf("the sweep started %s before the guard typing raised listened", a.workingLabel())
+	}
+	pressPaced(a, typingPause, "t")
+	if a.sweep != nil || homeOf(a).query() != "st" {
+		t.Fatalf("typing past s left the sweep open %v, search %q; want the word in the search", a.sweep != nil, homeOf(a).query())
+	}
+	stopClock(a, a.now().Add(listenDelay))
+	runToRest(a, listed)
+	if a.working() != 0 || r.Git(r.Main, "branch", "--list", "me/merged") == "" {
+		t.Fatalf("typing \"st\" in list focus swept me/merged: working %d", a.working())
+	}
+}
+
+// A sweep that s opened from the list, with no key after it, sweeps its
+// clean candidates once the guard typing raised listens.
+func TestASweepOpenedFromTheListSweepsOnceItListens(t *testing.T) {
+	r := testrepo.New(t, 1)
+	mergedBranch(r, 1, "me/merged")
+	r.Git(r.Main, "fetch", "-q", "--prune")
+	a := newTestApp(t)
+
+	press(a, "esc")
+	fetched := mustFind[sweepFetchMsg](t, pressPaced(a, typingPause, "s"))
+	_, listing := a.Update(fetched)
+	_, listed := a.Update(mustFind[sweepListMsg](t, listing))
+	held := mustFind[sweepHeldMsg](t, listed)
+	if a.working() != 0 {
+		t.Fatalf("the sweep started %s before the guard listened", a.workingLabel())
+	}
+	stopClock(a, a.now().Add(listenDelay))
+	_, sweeping := a.Update(held)
+	if a.workingLabel() != "sweeping" {
+		t.Fatalf("activity = %q once the guard listened, want sweeping", a.workingLabel())
+	}
+	finishAction(t, a, sweeping)
+	if out := r.Git(r.Main, "branch", "--list", "me/merged"); out != "" {
+		t.Fatalf("me/merged is still there: %s", out)
+	}
+}
+
 // A sweep left while it works comes back on s, and a word typed past that s
 // chooses nothing either: it closes the screen again, the sweep goes on
 // with what it was sweeping, and the word goes to the search.

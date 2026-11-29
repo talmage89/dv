@@ -523,7 +523,7 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		a.fetchErr, a.refsResolved = "", false
 		return a, tea.Batch(a.reloadSnapshot(), a.routeSweep(msg))
-	case sweepFetchMsg, sweepListMsg, sweepCloseMsg:
+	case sweepFetchMsg, sweepListMsg, sweepCloseMsg, sweepHeldMsg:
 		return a, a.routeSweep(msg)
 	case syncDoneMsg:
 		a.syncing = false
