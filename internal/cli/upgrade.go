@@ -154,7 +154,7 @@ func upgradeNotice(upgraded config.Upgraded, fromGitConfig bool, pool config.Upg
 	}
 	notice := []string{
 		copied + ".",
-		"dv ignores [dev] from now on; once no older dv needs it, remove it with git config --global --remove-section dev",
+		"dv ignores [dev] from now on; once no older dv needs it, remove it with git config --global --remove-section dev.",
 	}
 	if behind, ok := leftBehind(upgraded, pool); ok {
 		notice = append(notice, behind)

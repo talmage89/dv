@@ -613,9 +613,10 @@ func asContext(ctx context.Context, upgraded Context) (RepositoryAsContext, erro
 
 // stageShared writes the older dv's settings for all contexts to the shared
 // file under a temporary name, which it returns with the settings written,
-// for linkShared to put in place. Settings the older dv would have ignored,
-// and those at their defaults, are left out. The caller removes the
-// temporary file.
+// for linkShared to put in place. Settings the older dv would have ignored
+// are left out; any other that [dev] set is written, even one equal to its
+// default, so it keeps its value if the default changes. The caller removes
+// the temporary file.
 func (o olderSettings) stageShared(ctx context.Context, shared File) (string, []Key, error) {
 	staged := shared.Path + stagedSuffix
 	if err := os.WriteFile(staged, nil, 0o644); err != nil {

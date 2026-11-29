@@ -35,7 +35,7 @@ func TestUpgradePrintsItsNoticeOnce(t *testing.T) {
 	notice := captureStderr(t, func() { code = Main(ctx, []string{"ls"}, "test") })
 	want := strings.Join([]string{
 		"dv: copied [dev] from your global git config into ~/config/dv: the context app (~/code/app, pool ~/code/app-worktrees, envLine in contexts/app/env); palette for all contexts.",
-		"dv ignores [dev] from now on; once no older dv needs it, remove it with git config --global --remove-section dev",
+		"dv ignores [dev] from now on; once no older dv needs it, remove it with git config --global --remove-section dev.",
 	}, "\n") + "\n"
 	if code != 0 || notice != want {
 		t.Fatalf("first run: exit %d, stderr\n%s\nwant\n%s", code, notice, want)
@@ -64,7 +64,7 @@ func TestAKilledRunLeavesTheUpgradeNoticeToTheNext(t *testing.T) {
 	notice := captureStderr(t, func() { code = Main(ctx, []string{"ls"}, "test") })
 	want := strings.Join([]string{
 		"dv: copied [dev] from your global git config into ~/config/dv: the context app (~/code/app, pool ~/code/app-worktrees, envLine in contexts/app/env); palette for all contexts.",
-		"dv ignores [dev] from now on; once no older dv needs it, remove it with git config --global --remove-section dev",
+		"dv ignores [dev] from now on; once no older dv needs it, remove it with git config --global --remove-section dev.",
 	}, "\n") + "\n"
 	if code != 0 || notice != want {
 		t.Fatalf("the next run: exit %d, stderr\n%s\nwant\n%s", code, notice, want)
@@ -95,7 +95,7 @@ func TestUpgradeNoticeNamesWhatStayedBehind(t *testing.T) {
 	if !strings.HasPrefix(settingsDir, home) {
 		t.Fatalf("the settings directory %s is outside the isolated home", settingsDir)
 	}
-	const copied = "dv ignores [dev] from now on; once no older dv needs it, remove it with git config --global --remove-section dev"
+	const copied = "dv ignores [dev] from now on; once no older dv needs it, remove it with git config --global --remove-section dev."
 	refusedPool := config.RepositoryRefused{Path: filepath.Join(home, "other", "app"), Reason: errors.New("a context named app already exists; choose another name")}
 	for _, example := range []struct {
 		upgraded      config.Upgraded
