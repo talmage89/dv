@@ -286,12 +286,13 @@ func (s *session) notInContext(location config.Location, basis config.Basis) err
 	situation, recovery := "not in a context", "Run dv inside one"
 	switch place := location.(type) {
 	case config.InRepository:
+		clone := tildify(place.Main)
 		if chosenBy == "" {
-			situation += ": " + place.Main + " is a clone dv does not manage yet"
+			situation += ": " + clone + " is a clone dv does not manage yet"
 			recovery = "Run dv init to set it up"
 		} else {
-			situation += ": " + chosenBy + " points into " + place.Main + ", a clone dv does not manage yet"
-			recovery = "Run dv init " + place.Main + " to set it up"
+			situation += ": " + chosenBy + " points into " + clone + ", a clone dv does not manage yet"
+			recovery = "Run dv init " + clone + " to set it up"
 		}
 	case config.Elsewhere:
 		if chosenBy != "" {

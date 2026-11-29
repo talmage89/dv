@@ -133,11 +133,21 @@ func TestInitRefusesWithoutChangingAnything(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, stdout, stderr := run(t, "init", other.Main, "--pool", "taken", "--yes")
-	if code != 1 || stdout != "" || !strings.Contains(stderr, filepath.Join(r.Dir, "taken")+" already exists") {
+	if code != 1 || stdout != "" || !strings.Contains(stderr, tildify(filepath.Join(r.Dir, "taken"))+" already exists") {
 		t.Fatalf("onto a directory: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	if _, err := os.Stat(filepath.Join(other.Main, ".git")); err != nil {
 		t.Fatal("the clone moved")
+	}
+
+	// Outside every clone, the refusal names the directory rather than ".".
+	plain := filepath.Join(r.Dir, "plain")
+	if err := os.Mkdir(plain, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(plain)
+	if code, _, stderr := run(t, "init"); code != 1 || stderr != "dv: "+tildify(plain)+" is not inside a git clone.\n" {
+		t.Fatalf("outside every clone: exit %d, stderr %q", code, stderr)
 	}
 }
 
@@ -190,7 +200,7 @@ func TestCtxPicksTheContext(t *testing.T) {
 
 	stray := testrepo.BuildClone(t, r.Dir, "web", 0)
 	code, _, stderr := run(t, "--ctx", stray.Main, "ls")
-	if want := "dv: not in a context: --ctx " + stray.Main + " points into " + stray.Main + ", a clone dv does not manage yet. Run dv init " + stray.Main + " to set it up, or pass --ctx with one of: app\n"; code != 1 || stderr != want {
+	if want := "dv: not in a context: --ctx " + stray.Main + " points into " + tildify(stray.Main) + ", a clone dv does not manage yet. Run dv init " + tildify(stray.Main) + " to set it up, or pass --ctx with one of: app\n"; code != 1 || stderr != want {
 		t.Fatalf("into a clone: exit %d, stderr %q, want %q", code, stderr, want)
 	}
 	if code, _, stderr := run(t, "--ctx", "nowhere", "ls"); code != 1 || !strings.Contains(stderr, "--ctx: no context is named nowhere") {

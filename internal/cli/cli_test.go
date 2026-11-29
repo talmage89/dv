@@ -193,7 +193,7 @@ func TestOutsideAContextTheCommandLineNamesTheContexts(t *testing.T) {
 	other := testrepo.Build(t, filepath.Join(r.Dir, "other"), testrepo.Beside, 0)
 	t.Chdir(other.Main)
 	out = captureStderr(t, func() { code = Main(context.Background(), []string{"main"}, "test") })
-	if want := "dv: not in a context: " + other.Main + " is a clone dv does not manage yet. Run dv init to set it up, or pass --ctx with one of: app\n"; code != 1 || out != want {
+	if want := "dv: not in a context: " + tildify(other.Main) + " is a clone dv does not manage yet. Run dv init to set it up, or pass --ctx with one of: app\n"; code != 1 || out != want {
 		t.Fatalf("in an unregistered clone: exit %d, stderr %q", code, out)
 	}
 
@@ -201,7 +201,7 @@ func TestOutsideAContextTheCommandLineNamesTheContexts(t *testing.T) {
 	t.Chdir(r.Dir)
 	t.Setenv("DEV_REPO", other.Main)
 	out = captureStderr(t, func() { code = Main(context.Background(), []string{"main"}, "test") })
-	if want := "dv: not in a context: $DEV_REPO points into " + other.Main + ", a clone dv does not manage yet. Run dv init " + other.Main + " to set it up, or pass --ctx with one of: app\n"; code != 1 || out != want {
+	if want := "dv: not in a context: $DEV_REPO points into " + tildify(other.Main) + ", a clone dv does not manage yet. Run dv init " + tildify(other.Main) + " to set it up, or pass --ctx with one of: app\n"; code != 1 || out != want {
 		t.Fatalf("with DEV_REPO in an unregistered clone: exit %d, stderr %q, want %q", code, out, want)
 	}
 
@@ -243,7 +243,7 @@ func TestAnUnregisteredCloneInAPoolActsOnNoContext(t *testing.T) {
 	out := captureStderr(t, func() {
 		captureStdout(t, func() { code = Main(context.Background(), []string{"new", "stray-branch"}, "test") })
 	})
-	if code != 1 || !strings.Contains(out, "not in a context: "+stray.Main+" is a clone dv does not manage yet") {
+	if code != 1 || !strings.Contains(out, "not in a context: "+tildify(stray.Main)+" is a clone dv does not manage yet") {
 		t.Fatalf("dv new in a clone inside app's pool: exit %d, stderr %q", code, out)
 	}
 	for _, clone := range []*testrepo.Repo{r, stray} {
@@ -534,5 +534,21 @@ func TestConfigEnvEditsTheSuffixAndSyncs(t *testing.T) {
 	t.Setenv("EDITOR", "false")
 	if code, _, stderr := run(t, "config", "env"); code != 1 || !strings.Contains(stderr, "dv synced nothing") {
 		t.Fatalf("a failing editor: exit %d, %q", code, stderr)
+	}
+}
+
+func TestTildifyWithinShortensTheHomeDirectoryAndPathsUnderIt(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for text, want := range map[string]string{
+		home + " is not inside a git clone.":       "~ is not inside a git clone.",
+		home + "/code/services already exists.":    "~/code/services already exists.",
+		"from " + home + ", or " + home + "/code.": "from ~, or ~/code.",
+		home + "-other/code is elsewhere":          home + "-other/code is elsewhere",
+		home + ".d/x":                              home + ".d/x",
+	} {
+		if got := tildifyWithin(text); got != want {
+			t.Errorf("tildifyWithin(%q) = %q, want %q", text, got, want)
+		}
 	}
 }

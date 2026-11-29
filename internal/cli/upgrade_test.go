@@ -342,7 +342,7 @@ func TestEveryCommandWorksInACloneWithASeparateGitDirectory(t *testing.T) {
 			t.Fatalf("dv config palette in %s: exit %d, stderr %q", dir, code, stderr)
 		}
 	}
-	if code, stderr := run(app.Main, "ls"); code != 1 || !strings.Contains(stderr, "not in a context: "+app.Main+" is a clone dv does not manage yet") {
+	if code, stderr := run(app.Main, "ls"); code != 1 || !strings.Contains(stderr, "not in a context: "+tildify(app.Main)+" is a clone dv does not manage yet") {
 		t.Fatalf("dv ls in the clone: exit %d, stderr %q", code, stderr)
 	}
 

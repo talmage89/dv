@@ -51,9 +51,13 @@ func (s *session) initClone(args []string) int {
 		fmt.Fprintln(os.Stderr, initUsage)
 		return 2
 	}
-	dir := "."
+	// The clone is named by its whole path, so a refusal says where.
+	dir, err := os.Getwd()
+	if err != nil {
+		return fail(err)
+	}
 	if len(positional) == 1 {
-		dir = positional[0]
+		dir = config.ExpandHome(positional[0])
 	}
 
 	notice, err := s.upgrade()
@@ -128,7 +132,7 @@ func (s *session) setUp(flags setupFlags, source pool.SetupSource) int {
 	}
 	if !plan.Ready() {
 		for _, problem := range plan.Problems {
-			fmt.Fprintln(os.Stderr, "dv:", problem.Message)
+			fmt.Fprintln(os.Stderr, "dv:", tildifyWithin(problem.Message))
 		}
 		return 1
 	}
