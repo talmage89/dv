@@ -95,7 +95,8 @@ func pressPaced(a *App, pause time.Duration, keys ...string) tea.Cmd {
 	return last
 }
 
-// find runs cmd (expanding batches) and returns the first message of type T.
+// find runs cmd (expanding batches, and unwrapping the reports of a
+// context's background work) and returns the first message of type T.
 // Commands are run concurrently with a deadline so timers (cursor blink,
 // ticks) cannot stall the test.
 func find[T tea.Msg](cmd tea.Cmd) (T, bool) {
@@ -107,6 +108,9 @@ func find[T tea.Msg](cmd tea.Cmd) (T, bool) {
 	go func() { out <- cmd() }()
 	select {
 	case msg := <-out:
+		if bound, ok := msg.(contextMsg); ok {
+			msg = bound.msg
+		}
 		if m, ok := msg.(T); ok {
 			return m, true
 		}
@@ -235,15 +239,18 @@ func TestEveryScreenFits(t *testing.T) {
 	}
 }
 
-func TestContextsKeyEndsAskingForThePicker(t *testing.T) {
+// The contexts key opens the picker over home, with the context still open
+// under it.
+func TestContextsKeyOpensThePickerOverHome(t *testing.T) {
 	testrepo.New(t, 1)
 	a := newTestApp(t)
+	repo := a.repo
 	cmd := press(a, keys.Key(keymap.HomeContexts))
-	if a.exit != ExitPicker || a.cdTarget != "" {
-		t.Fatalf("exit = %v, cd = %q; want the picker and no directory", a.exit, a.cdTarget)
+	if _, quits := find[tea.QuitMsg](cmd); quits {
+		t.Fatal("the contexts key ended the interface")
 	}
-	if _, ok := find[tea.QuitMsg](cmd); !ok {
-		t.Fatal("the contexts key did not end the interface")
+	if _, picking := a.top().(*pickerScreen); !picking || len(a.stack) != 2 || a.repo != repo {
+		t.Fatalf("the screens are %#v, open on %v; want the picker over home on the same context", a.stack, a.repo)
 	}
 }
 

@@ -151,6 +151,9 @@ func runToRest(a *App, cmd tea.Cmd) {
 		case <-time.After(time.Second):
 			continue
 		}
+		if bound, ok := msg.(contextMsg); ok {
+			msg = bound.msg
+		}
 		switch msg := msg.(type) {
 		case tea.BatchMsg:
 			pending = append(pending, msg...)

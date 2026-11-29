@@ -67,14 +67,14 @@ func (a *App) measureNearness() tea.Cmd {
 		return nil
 	}
 	a.measuring = true
-	repo, ctx := a.repo, a.ctx
+	repo, ctx := a.repo, a.background
 	measured := make(map[pool.CommitPair]int, len(a.filesApart))
 	maps.Copy(measured, a.filesApart)
 	var refs []string
 	if resolveRefs {
 		refs = a.nearnessRefs()
 	}
-	return func() tea.Msg {
+	return a.bound(func() tea.Msg {
 		var refCommits map[string]string
 		if resolveRefs {
 			refCommits = repo.ResolveCommits(ctx, refs)
@@ -85,7 +85,7 @@ func (a *App) measureNearness() tea.Cmd {
 		}
 		apart, _ := repo.FilesApart(ctx, unmeasured)
 		return nearnessMeasuredMsg{refCommits: refCommits, apart: apart}
-	}
+	})
 }
 
 // unmeasuredPairs are the pairs of heads and targets that measured has not
