@@ -26,10 +26,14 @@ type logScreen struct {
 	err    error // the log could not be read
 	cursor int
 	offset int // first visible entry
+	// guard keeps undo and sync from acting on keys typed on past the one
+	// that opened the log.
+	guard keyGuard
 }
 
 func newLogScreen(a *App) *logScreen {
 	s := &logScreen{}
+	s.guard.start(a.now())
 	s.reload(a)
 	return s
 }
@@ -63,7 +67,17 @@ func (s *logScreen) update(a *App, msg tea.Msg) tea.Cmd {
 	if !ok {
 		return nil
 	}
-	switch k := press.String(); {
+	k := press.String()
+	listening, redraw := s.guard.press(a.now())
+	acts := keys.Is(k, keymap.LogUndo) || keys.Is(k, keymap.LogSync) || keys.Is(k, keymap.LogForceSync)
+	if !listening && acts {
+		return redraw
+	}
+	return tea.Batch(redraw, s.key(a, k))
+}
+
+func (s *logScreen) key(a *App, k string) tea.Cmd {
+	switch {
 	case keys.Is(k, keymap.ListHelp):
 		a.openHelp()
 	case keys.Is(k, keymap.ListBack):
@@ -456,6 +470,9 @@ func (s *logScreen) footer(a *App, w int) []string {
 }
 
 func (s *logScreen) hints(a *App) []hint {
+	if s.guard.deaf(a.now()) {
+		return []hint{notListening, {keys.Key(keymap.ListBack), "back"}}
+	}
 	hints := []hint{{keys.Pair(keymap.ListUp, keymap.ListDown), "move"}, {keys.Key(keymap.LogUndo), "undo"}}
 	if len(a.issues) > 0 {
 		hints = append(hints, hint{keys.Key(keymap.LogSync), "sync"}, hint{keys.Key(keymap.LogForceSync), "force sync"})

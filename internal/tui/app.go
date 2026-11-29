@@ -97,6 +97,9 @@ type App struct {
 	cfg    *config.Config
 	repo   *pool.Repo
 	home   string // $HOME, for abbreviating paths
+	// now is the time a key arrives, by which a prompt or screen opened by
+	// a key decides whether it listens yet.
+	now func() time.Time
 
 	// observed is the pool as git last reported it. snap and statuses are
 	// what screens show: observed with every running action's prediction
@@ -171,6 +174,7 @@ func newApp(ctx context.Context, cfg *config.Config, repo *pool.Repo, opts Optio
 		cfg:      cfg,
 		repo:     repo,
 		home:     home,
+		now:      time.Now,
 		fresh:    map[string]bool{},
 		sessions: cache.Sessions,
 		agents:   agentRuntimeInstalled(),
@@ -368,6 +372,8 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case stepDoneMsg:
 		return a, a.stepDone(msg)
+	case listeningMsg:
+		return a, nil // the redraw is all it asks for
 	case commitsCountedMsg:
 		msg.prompt.counted(msg.count, msg.err)
 		return a, nil
@@ -463,7 +469,7 @@ func (a *App) hints() []hint {
 	case a.quitting:
 		return []hint{{"ctrl+c", "cancel"}}
 	case a.modal != nil:
-		return a.modal.hints(a.w - 4)
+		return a.modal.hints(a.now(), a.w-4)
 	}
 	return a.top().hints(a)
 }

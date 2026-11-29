@@ -263,6 +263,8 @@ func (s *sweepScreen) hints(a *App) []hint {
 		return []hint{{keys.Key(keymap.ListBack), "cancel"}}
 	case s.leftToChoose() == 0 && !s.working():
 		return []hint{back}
+	case s.guard.deaf(a.now()):
+		return []hint{notListening, back}
 	}
 	item := &s.items[s.cursor]
 	answers := func(short bool) []rankedHint {

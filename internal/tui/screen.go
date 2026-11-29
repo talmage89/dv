@@ -42,6 +42,11 @@ type helpSection struct {
 // uncommitted changes before going ahead. Where going ahead loses something
 // no undo brings back, only the key its hint names goes ahead, never another
 // key bound to yes such as enter, which is easy to press out of habit.
+//
+// A prompt opens on one key, so typing that runs on past that key must never
+// answer it: its guard ignores the answers until it listens, and a prompt
+// that discards hands any other key, with what was typed since it opened, to
+// the screen under it when that screen takes typing.
 type modal struct {
 	title   string
 	body    promptBody
@@ -51,6 +56,12 @@ type modal struct {
 	// offers none.
 	stashText string
 	onStash   func() tea.Cmd
+	guard     keyGuard
+	// typing takes the keys typed into a prompt that discards, when the
+	// screen it opened over takes typing; typed is that text, starting with
+	// the key that opened the prompt.
+	typing func(typed string) tea.Cmd
+	typed  string
 }
 
 // promptBody is what a prompt says, which may change while it is open.
@@ -71,24 +82,67 @@ func (body fixedBody) lines() []string { return body.text }
 
 func (body fixedBody) danger() bool { return body.dangerous }
 
+// prompt opens m, which takes its answers once its guard listens.
+func (a *App) prompt(m *modal) {
+	m.guard.start(a.now())
+	a.modal = m
+}
+
 func (a *App) confirm(title string, lines []string, danger bool, yesText string, onYes func() tea.Cmd) {
-	a.modal = &modal{title: title, body: fixedBody{text: lines, dangerous: danger}, yesText: yesText, onYes: onYes}
+	a.prompt(&modal{title: title, body: fixedBody{text: lines, dangerous: danger}, yesText: yesText, onYes: onYes})
+}
+
+// takeTyping hands the keys typed into the prompt, starting with opener,
+// the text of the key that opened it, to typing should the prompt discard.
+func (m *modal) takeTyping(opener string, typing func(typed string) tea.Cmd) {
+	m.typed, m.typing = opener, typing
 }
 
 func (m *modal) update(a *App, msg tea.KeyPressMsg) tea.Cmd {
-	switch k := msg.String(); {
-	case m.goesAhead(k):
+	pressed := msg.String()
+	if pressed == "ctrl+c" {
+		a.modal = nil
+		return nil
+	}
+	listening, redraw := m.guard.press(a.now())
+	m.typed += msg.Text
+	switch {
+	case !m.answers(pressed):
+		return tea.Batch(redraw, m.typedPast(a))
+	case !listening:
+		return redraw
+	case m.goesAhead(pressed):
 		a.modal = nil
 		if m.onYes != nil {
 			return m.onYes()
 		}
-	case m.onStash != nil && keys.Is(k, keymap.ModalStash):
+	case keys.Is(pressed, keymap.ModalStash):
 		a.modal = nil
 		return m.onStash()
-	case k == "ctrl+c", keys.Is(k, keymap.ModalNo):
+	case keys.Is(pressed, keymap.ModalNo):
 		a.modal = nil
 	}
 	return nil
+}
+
+// answers reports whether pressed is bound to one of the prompt's answers,
+// whether or not it goes ahead here.
+func (m *modal) answers(pressed string) bool {
+	stash := m.onStash != nil && keys.Is(pressed, keymap.ModalStash)
+	return keys.Is(pressed, keymap.ModalYes) || stash || keys.Is(pressed, keymap.ModalNo)
+}
+
+// typedPast takes a key that answers nothing. A prompt that discards was
+// opened by typing that went on, so it closes, and what was typed goes to
+// the screen under it, as if it had never opened. Any other prompt ignores
+// the key.
+func (m *modal) typedPast(a *App) tea.Cmd {
+	if !m.body.danger() || m.typing == nil {
+		return nil
+	}
+	a.modal = nil
+	a.notify(levelNote, "Did not "+m.yesLabel()+": what you typed went to the search")
+	return m.typing(m.typed)
 }
 
 // goesAhead reports whether pressed answers yes: any key bound to yes, or
@@ -99,6 +153,54 @@ func (m *modal) goesAhead(pressed string) bool {
 	}
 	return keys.Is(pressed, keymap.ModalYes)
 }
+
+// yesLabel names going ahead.
+func (m *modal) yesLabel() string {
+	if m.yesText == "" {
+		return "confirm"
+	}
+	return m.yesText
+}
+
+// listenDelay is how long a prompt or screen opened by one key ignores the
+// keys that answer it, and how long more after each key pressed meanwhile.
+// Fast typing presses keys 100 to 200 ms apart and slow typing rarely more
+// than 400, so a word typed past the opening key never reaches an answer;
+// reading a prompt and deciding takes well over half a second, so a person
+// who means to answer never meets the guard.
+const listenDelay = 500 * time.Millisecond
+
+// keyGuard keeps the keys that answer a prompt or screen opened by one key
+// from acting until listenDelay has passed with no key pressed.
+type keyGuard struct {
+	until   time.Time // when it starts listening
+	refused bool      // a key came while it was not listening
+}
+
+func (g *keyGuard) start(now time.Time) { *g = keyGuard{until: now.Add(listenDelay)} }
+
+// press takes a key pressed at now and reports whether the keys that answer
+// may act on it. A key pressed before then makes it wait listenDelay more,
+// and redraw redraws the screen once that wait is over, so it stops saying
+// it is not listening.
+func (g *keyGuard) press(now time.Time) (listening bool, redraw tea.Cmd) {
+	if !now.Before(g.until) {
+		return true, nil
+	}
+	g.until, g.refused = now.Add(listenDelay), true
+	return false, tea.Tick(listenDelay, func(time.Time) tea.Msg { return listeningMsg{} })
+}
+
+// deaf reports whether, at now, a key has come while the guard was not
+// listening and the wait it started is not over, so the screen says so.
+func (g *keyGuard) deaf(now time.Time) bool { return g.refused && now.Before(g.until) }
+
+// listeningMsg redraws a screen whose guard may have started listening.
+type listeningMsg struct{}
+
+// notListening is the hint row of a prompt or screen that ignored a key
+// because it was not listening yet.
+var notListening = hint{"", "not listening yet…"}
 
 const (
 	// promptWidth is the widest a prompt's box grows.
@@ -192,13 +294,14 @@ func (m *modal) content(w int, spaced bool) []string {
 	return wrapped
 }
 
-// hints are the prompt's answers fitted to w cells. Yes and cancel always
-// stay; the stash answer shortens to its key's verb, then drops.
-func (m *modal) hints(w int) []hint {
-	yes := m.yesText
-	if yes == "" {
-		yes = "confirm"
+// hints are the prompt's answers fitted to w cells, or, while it ignores
+// keys at now, that it is not listening. Yes and cancel always stay; the
+// stash answer shortens to its key's verb, then drops.
+func (m *modal) hints(now time.Time, w int) []hint {
+	if m.guard.deaf(now) {
+		return []hint{notListening}
 	}
+	yes := m.yesLabel()
 	if m.body.danger() {
 		yes = stErr.Render(yes)
 	}

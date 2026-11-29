@@ -42,6 +42,7 @@ func newTestAppWith(t testing.TB, opts Options) *App {
 		t.Fatal(err)
 	}
 	t.Cleanup(a.cancel)
+	stopClock(a, time.Now())
 	a.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	// Fill statuses synchronously instead of streaming.
 	for _, s := range a.snap.All() {
@@ -51,9 +52,28 @@ func newTestAppWith(t testing.TB, opts Options) *App {
 	return a
 }
 
+// stopClock stops a's clock at at: it moves only as keys are pressed.
+func stopClock(a *App, at time.Time) {
+	a.now = func() time.Time { return at }
+}
+
+// readingPause is how long a person takes between two keys pressed through
+// press, by a's clock: long enough to read what the first opened.
+const readingPause = time.Second
+
+// typingPause is how long fast typing takes between two keys.
+const typingPause = 120 * time.Millisecond
+
+// press presses keys as a person does, reading the screen between them.
 func press(a *App, keys ...string) tea.Cmd {
+	return pressPaced(a, readingPause, keys...)
+}
+
+// pressPaced presses keys pause apart by a's clock.
+func pressPaced(a *App, pause time.Duration, keys ...string) tea.Cmd {
 	var last tea.Cmd
 	for _, k := range keys {
+		stopClock(a, a.now().Add(pause))
 		var msg tea.KeyPressMsg
 		switch k {
 		case "enter":

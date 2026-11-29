@@ -62,16 +62,17 @@ func free(a *App, act freeing, branch *pool.Branch) tea.Cmd {
 	if !prompt.asks() {
 		return a.runOp(freeAction(a, act.withoutAsking(), branch, pool.RefuseChanges))
 	}
-	a.modal = &modal{
+	asked := &modal{
 		title:   act.title,
 		body:    prompt,
 		yesText: act.title,
 		onYes:   func() tea.Cmd { return a.runOp(freeAction(a, act, branch, prompt.yesChanges())) },
 	}
 	if prompt.stake.ChangesAtStake() {
-		a.modal.stashText = "stash and " + act.title
-		a.modal.onStash = func() tea.Cmd { return a.runOp(freeAction(a, act, branch, pool.StashChanges)) }
+		asked.stashText = "stash and " + act.title
+		asked.onStash = func() tea.Cmd { return a.runOp(freeAction(a, act, branch, pool.StashChanges)) }
 	}
+	a.prompt(asked)
 	return count
 }
 

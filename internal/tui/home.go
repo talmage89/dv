@@ -278,7 +278,11 @@ func (h *homeScreen) key(a *App, msg tea.KeyPressMsg) tea.Cmd {
 		return h.typeKey(msg)
 	}
 	if action, ok := h.action(pressed); ok {
-		return h.run(a, action)
+		cmd := h.run(a, action)
+		if a.modal != nil {
+			a.modal.takeTyping(msg.Text, func(typed string) tea.Cmd { return h.typeIntoSearch(a, typed) })
+		}
+		return cmd
 	}
 	if h.focus == focusSearch {
 		return h.typeKey(msg)
@@ -314,6 +318,17 @@ func (h *homeScreen) typeKey(msg tea.KeyPressMsg) tea.Cmd {
 		h.resetSelection()
 	}
 	return cmd
+}
+
+// typeIntoSearch types text into the search, as if the search had focus
+// before the first of it was typed.
+func (h *homeScreen) typeIntoSearch(a *App, text string) tea.Cmd {
+	h.jumping = false
+	cmds := []tea.Cmd{h.focusSearch()}
+	for _, typed := range text {
+		cmds = append(cmds, h.typeKey(tea.KeyPressMsg{Code: typed, Text: string(typed)}))
+	}
+	return tea.Batch(append(cmds, h.followSelection(a))...)
 }
 
 func (h *homeScreen) run(a *App, action keymap.Action) tea.Cmd {

@@ -34,6 +34,10 @@ type sweepScreen struct {
 	// the latest closes the screen.
 	closeAt time.Time
 	closes  int
+	// guard keeps choose, choose all, stash and sweep from acting on keys
+	// typed on past the one that opened the screen, from when it opens and
+	// from when its candidates appear.
+	guard keyGuard
 }
 
 type sweepPhase int
@@ -83,9 +87,11 @@ type (
 func (a *App) openSweep() tea.Cmd {
 	if a.sweep == nil {
 		a.sweep = &sweepScreen{}
+		a.sweep.guard.start(a.now())
 		return a.push(a.sweep)
 	}
 	if a.top() != a.sweep {
+		a.sweep.guard.start(a.now())
 		a.stack = append(a.stack, a.sweep)
 	}
 	return nil
@@ -136,6 +142,7 @@ func (s *sweepScreen) listed(a *App, msg sweepListMsg) tea.Cmd {
 	if len(s.items) == 0 {
 		return s.countDown()
 	}
+	s.guard.start(a.now())
 	return s.sweepChosen(a)
 }
 
@@ -160,9 +167,24 @@ func (a *App) routeSweep(msg tea.Msg) tea.Cmd {
 
 func (s *sweepScreen) update(a *App, msg tea.Msg) tea.Cmd {
 	if press, ok := msg.(tea.KeyPressMsg); ok {
-		return s.key(a, press.String())
+		listening, redraw := s.guard.press(a.now())
+		if !listening && s.answers(press.String()) {
+			return redraw
+		}
+		return tea.Batch(redraw, s.key(a, press.String()))
 	}
 	return nil
+}
+
+// answers reports whether k chooses, stashes or sweeps, which the guard
+// holds back.
+func (s *sweepScreen) answers(k string) bool {
+	for _, action := range []keymap.Action{keymap.ListToggle, keymap.ListToggleAll, keymap.ListStash, keymap.ListConfirm} {
+		if keys.Is(k, action) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *sweepScreen) key(a *App, k string) tea.Cmd {
