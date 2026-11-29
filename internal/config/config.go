@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // Source says where a resolved value came from.
@@ -59,6 +60,16 @@ type Config struct {
 	values     map[Key]Value // each setting's value from its environment variable or a file
 	shared     map[Key]Value // the shared file's values
 	overridden map[Key]bool  // shared settings the context's own file sets
+	defaults   *defaults     // each default worked out once, since some run git
+}
+
+// defaults remembers each setting's default once it is worked out. A
+// screen redraws many times a second, and the defaults of base and emails
+// run git, so working them out on every read would make each keypress wait
+// on git. The settings are loaded again whenever they change.
+type defaults struct {
+	mutex  sync.Mutex
+	values map[Key]string
 }
 
 // Load resolves every setting as it applies inside the context. Environment
@@ -97,7 +108,12 @@ func readShared(ctx context.Context) (map[string][]string, error) {
 // stored resolves each setting from the files alone: a context's own file,
 // else, for a shared setting, the shared file.
 func stored(shared, own map[string][]string) *Config {
-	settings := &Config{values: map[Key]Value{}, shared: map[Key]Value{}, overridden: map[Key]bool{}}
+	settings := &Config{
+		values:     map[Key]Value{},
+		shared:     map[Key]Value{},
+		overridden: map[Key]bool{},
+		defaults:   &defaults{values: map[Key]string{}},
+	}
 	for _, spec := range Specs {
 		name := strings.ToLower(string(spec.Key))
 		isShared := spec.Scope == ScopeShared
@@ -182,10 +198,20 @@ func (c *Config) Overridden(key Key) bool { return c.overridden[key] }
 
 func (c *Config) defaultValue(key Key) Value {
 	spec, _ := SpecFor(key)
-	if spec.Default != nil {
-		return Value{Value: spec.Default(c), Source: SourceDefault}
+	if spec.Default == nil {
+		return Value{Source: SourceDefault}
 	}
-	return Value{Source: SourceDefault}
+	c.defaults.mutex.Lock()
+	value, known := c.defaults.values[key]
+	c.defaults.mutex.Unlock()
+	if !known {
+		// Worked out unlocked, since one default may read another.
+		value = spec.Default(c)
+		c.defaults.mutex.Lock()
+		c.defaults.values[key] = value
+		c.defaults.mutex.Unlock()
+	}
+	return Value{Value: value, Source: SourceDefault}
 }
 
 // String is shorthand for Get(key).Value.
