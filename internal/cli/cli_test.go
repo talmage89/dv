@@ -697,19 +697,3 @@ func TestConfigEnvSavedUnchangedKeepsAHandEditedEnv(t *testing.T) {
 		t.Fatalf("dev-1's .env = %q", env)
 	}
 }
-
-func TestTildifyWithinShortensTheHomeDirectoryAndPathsUnderIt(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	for text, want := range map[string]string{
-		home + " is not inside a git clone.":       "~ is not inside a git clone.",
-		home + "/code/services already exists.":    "~/code/services already exists.",
-		"from " + home + ", or " + home + "/code.": "from ~, or ~/code.",
-		home + "-other/code is elsewhere":          home + "-other/code is elsewhere",
-		home + ".d/x":                              home + ".d/x",
-	} {
-		if got := tildifyWithin(text); got != want {
-			t.Errorf("tildifyWithin(%q) = %q, want %q", text, got, want)
-		}
-	}
-}

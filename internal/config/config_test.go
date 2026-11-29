@@ -499,3 +499,25 @@ func TestTakingTheSettingsLockClearsAbandonedStaging(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TildifyWithin writes the home directory itself and every path under it
+// with ~, and never a longer name that merely starts the same.
+func TestTildifyWithinShortensTheHomeDirectoryAndPathsUnderIt(t *testing.T) {
+	home := "/home/alex"
+	for text, want := range map[string]string{
+		home + " is not inside a git clone.":       "~ is not inside a git clone.",
+		home + "/code/services already exists.":    "~/code/services already exists.",
+		"from " + home + ", or " + home + "/code.": "from ~, or ~/code.",
+		"the git working tree " + home + ", so":    "the git working tree ~, so",
+		home + "-other/code is elsewhere":          home + "-other/code is elsewhere",
+		home + ".d/x":                              home + ".d/x",
+		home + "x":                                 home + "x",
+	} {
+		if got := TildifyWithin(text, home); got != want {
+			t.Errorf("TildifyWithin(%q) = %q, want %q", text, got, want)
+		}
+	}
+	if got := TildifyWithin(home+"/code", ""); got != home+"/code" {
+		t.Errorf("with no home, TildifyWithin changed the text to %q", got)
+	}
+}

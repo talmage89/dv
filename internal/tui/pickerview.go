@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/talmage89/dv/internal/config"
 	"github.com/talmage89/dv/internal/pool"
 	"github.com/talmage89/dv/keymap"
 )
@@ -56,7 +57,7 @@ func (p *pickerScreen) view(a *App, w, h int) string {
 	}
 	if p.setUpFailure != "" {
 		body = append(body, "")
-		for _, line := range wrap("Set-up failed: "+tildifyWithin(p.setUpFailure, a.home), inner-4) {
+		for _, line := range wrap("Set-up failed: "+config.TildifyWithin(p.setUpFailure, a.home), inner-4) {
 			body = append(body, "    "+stErr.Render(line))
 		}
 	}

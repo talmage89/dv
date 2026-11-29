@@ -131,9 +131,10 @@ func (s *session) setUp(flags setupFlags, source pool.SetupSource) int {
 		request.PoolName = config.BesidePoolName(plan.Repo)
 		plan = pool.PlanSetup(s.ctx, request)
 	}
+	home, _ := os.UserHomeDir()
 	if !plan.Ready() {
 		for _, problem := range plan.Problems {
-			fmt.Fprintln(os.Stderr, "dv:", tildifyWithin(problem.Message))
+			fmt.Fprintln(os.Stderr, "dv:", config.TildifyWithin(problem.Message, home))
 		}
 		return 1
 	}
@@ -144,7 +145,7 @@ func (s *session) setUp(flags setupFlags, source pool.SetupSource) int {
 		fmt.Fprintf(os.Stderr, "note: dv keeps the layout the clone has rather than the %s template, so nothing moves\n", flags.template)
 	}
 	for _, warning := range plan.Warnings {
-		fmt.Fprintln(os.Stderr, "warning:", tildifyWithin(warning))
+		fmt.Fprintln(os.Stderr, "warning:", config.TildifyWithin(warning, home))
 	}
 	confirmed := true
 	switch {

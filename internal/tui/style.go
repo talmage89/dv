@@ -389,14 +389,6 @@ func tildify(p, home string) string {
 	return p
 }
 
-// tildifyWithin shortens every path under home in text to start with ~.
-func tildifyWithin(text, home string) string {
-	if home == "" {
-		return text
-	}
-	return strings.ReplaceAll(text, home+"/", "~/")
-}
-
 // wrap breaks s into lines of at most w cells, between words where it can
 // and inside a word longer than a line, such as a long path. It never breaks
 // at a hyphen, which ansi always would, since a flag such as

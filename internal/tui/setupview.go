@@ -116,7 +116,7 @@ func (s *setupScreen) fieldValue(a *App, field pool.SetupField, focused bool, va
 		return inputView(s.source, valueWidth)
 	case pool.FieldTemplate:
 		template := s.chosenTemplate()
-		return choice(template.Name) + stMuted.Render("   "+tildifyWithin(template.Description(), a.home))
+		return choice(template.Name) + stMuted.Render("   "+config.TildifyWithin(template.Description(), a.home))
 	case pool.FieldWorktrees:
 		return choice(strconv.Itoa(s.worktrees)) + stMuted.Render("   to start with; config changes it later")
 	}
@@ -165,7 +165,7 @@ func (s *setupScreen) fieldNotes(a *App, field pool.SetupField) []styledLine {
 // problemLine is a plan's problem as the screen shows it, with paths under
 // the home directory shortened as everywhere else on the screen.
 func problemLine(problem pool.SetupProblem, home string) styledLine {
-	message := tildifyWithin(problem.Message, home)
+	message := config.TildifyWithin(problem.Message, home)
 	if problem.Kind == pool.ProblemIncomplete {
 		return styledLine{message, stMuted}
 	}
@@ -186,7 +186,7 @@ func (s *setupScreen) outcome(a *App) []styledLine {
 	}
 	var lines []styledLine
 	for _, warning := range plan.Warnings {
-		lines = append(lines, styledLine{tildifyWithin(warning, a.home), stWarn})
+		lines = append(lines, styledLine{config.TildifyWithin(warning, a.home), stWarn})
 	}
 	lines = append(lines, styledLine{"dv will open " + plan.Name + " " + opensFrom(plan.OpensFrom, a.home) + ".", stMuted})
 

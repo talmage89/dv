@@ -472,6 +472,43 @@ func parseList(spec Spec, value string) (chosen, unknown []string) {
 
 func joinList(options []string) string { return strings.Join(options, ", ") }
 
+// TildifyWithin writes home, and every path under it, in text with ~. home
+// counts where a path or a word ends after it, so a longer name that starts
+// the same stays as it is. An empty home leaves text as it is.
+func TildifyWithin(text, home string) string {
+	if home == "" {
+		return text
+	}
+	var shortened strings.Builder
+	for {
+		before, after, found := strings.Cut(text, home)
+		if !found {
+			shortened.WriteString(text)
+			return shortened.String()
+		}
+		shortened.WriteString(before)
+		if endsPath(after) {
+			shortened.WriteString("~")
+		} else {
+			shortened.WriteString(home)
+		}
+		text = after
+	}
+}
+
+// endsPath reports whether rest, the text after a path, starts where that
+// path ends: at a separator, a space, the end, or punctuation that ends a
+// sentence or clause.
+func endsPath(rest string) bool {
+	if rest == "" || rest[0] == filepath.Separator || rest[0] == ' ' || rest[0] == '\n' {
+		return true
+	}
+	if strings.ContainsRune(".,;:)", rune(rest[0])) {
+		return len(rest) == 1 || rest[1] == ' ' || rest[1] == '\n'
+	}
+	return false
+}
+
 // ExpandHome expands a leading ~ in a path the user typed to their home
 // directory.
 func ExpandHome(p string) string {

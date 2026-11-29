@@ -85,7 +85,7 @@ func TestCloneSetUpWarnsUnderAnEnclosingWorkingTree(t *testing.T) {
 	planNow(t, a, nil)
 	planNow(t, a, nil)
 	screen := strings.Join(strings.Fields(assertFrame(t, a)), " ")
-	if !setup.plan.Ready() || !strings.Contains(screen, "~/work is inside the git working tree "+home+", so the clone will sit inside that repository.") ||
+	if !setup.plan.Ready() || !strings.Contains(screen, "~/work is inside the git working tree ~, so the clone will sit inside that repository.") ||
 		!strings.Contains(screen, "dv will open web") {
 		t.Fatalf("ready %v, problems %+v; the screen:\n%s", setup.plan.Ready(), setup.plan.Problems, assertFrame(t, a))
 	}
