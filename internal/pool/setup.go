@@ -202,7 +202,7 @@ func (p *SetupPlan) incomplete(field SetupField, message string) {
 func PlanSetup(ctx context.Context, request SetupRequest) SetupPlan {
 	plan := SetupPlan{Request: request}
 	if request.Worktrees < 0 || request.Worktrees > MaxSlots {
-		plan.refuse(FieldWorktrees, "A context starts with 0 to %d worktrees.", MaxSlots)
+		plan.refuse(FieldWorktrees, "A context starts with 0 to %d worktrees. Pick a number in that range.", MaxSlots)
 	}
 	var worktrees []gitx.Worktree
 	found := false
@@ -240,7 +240,7 @@ func PlanSetup(ctx context.Context, request SetupRequest) SetupPlan {
 		plan.checkMove(ctx, source.Path, worktrees)
 		plan.checkRoot()
 		if err := plan.registration().Check(ctx, source.Path); err != nil {
-			plan.refuse(FieldNone, "%v", err)
+			plan.refuseRegistration(err)
 		}
 		plan.BaseRef = detachTarget(ctx, source.Path, config.DefaultBase(ctx, source.Path))
 	case NewClone:
@@ -249,13 +249,44 @@ func PlanSetup(ctx context.Context, request SetupRequest) SetupPlan {
 		}
 		plan.checkRoot()
 		if err := plan.registration().CheckNew(ctx); err != nil {
-			plan.refuse(FieldNone, "%v", err)
+			plan.refuseRegistration(err)
 		}
 		plan.ChangeInto = plan.Main
 	}
 	plan.listDirectories(worktrees)
 	plan.OpensFrom = plan.registration().OpensFrom()
 	return plan
+}
+
+// refuseRegistration refuses the plan for err, the reason Register would
+// refuse its context, with the recovery set-up can offer.
+func (p *SetupPlan) refuseRegistration(err error) {
+	p.Problems = append(p.Problems, p.registrationRefusal(err))
+}
+
+// registrationRefusal is the problem err, a refusal of the plan's context
+// by Register's rules, makes: the situation and a recovery the person can
+// take, given that a context is named after its clone's directory.
+func (p SetupPlan) registrationRefusal(err error) SetupProblem {
+	var nameTaken *config.NameTakenError
+	var rootTaken *config.RootTakenError
+	_, cloning := p.Source.(NewClone)
+	problem := SetupProblem{Field: FieldNone, Kind: ProblemRefused, Message: err.Error()}
+	switch {
+	case errors.As(err, &nameTaken) && cloning:
+		problem.Message = fmt.Sprintf("A context named %s already exists, and dv names a context after its clone's directory. "+
+			"Forget %s first, in the picker or with dv contexts forget %s, or clone the repository with git clone into a directory of another name and set that clone up.",
+			nameTaken.Name, nameTaken.Name, nameTaken.Name)
+	case errors.As(err, &nameTaken):
+		problem.Message = fmt.Sprintf("A context named %s already exists, and dv names a context after its clone's directory. "+
+			"Forget %s first, in the picker or with dv contexts forget %s, or rename this clone's directory and set it up again.",
+			nameTaken.Name, nameTaken.Name, nameTaken.Name)
+	case errors.As(err, &rootTaken):
+		problem.Field = p.placingField()
+		problem.Message = fmt.Sprintf("The context %s already uses %s as its pool directory. Pick another pool name or template, or forget %s first, in the picker or with dv contexts forget %s.",
+			rootTaken.Context, rootTaken.Root, rootTaken.Context, rootTaken.Context)
+	}
+	return problem
 }
 
 // findClone resolves the clone a request names by any path inside it, and
@@ -269,7 +300,7 @@ func (p *SetupPlan) findClone(ctx context.Context, path string) ([]gitx.Worktree
 	}
 	path = config.ExpandHome(path)
 	if info, err := os.Stat(path); err != nil || !info.IsDir() {
-		p.refuse(FieldSource, "%s is not a directory.", path)
+		p.refuse(FieldSource, "%s is not a directory. Name a directory inside the clone.", path)
 		return nil, false
 	}
 	location, _, err := config.Locate(ctx, path)
@@ -280,10 +311,11 @@ func (p *SetupPlan) findClone(ctx context.Context, path string) ([]gitx.Worktree
 	var main string
 	switch place := location.(type) {
 	case config.InContext:
-		p.refuse(FieldSource, "%s is in the context %s already.", path, place.Context.Name())
+		p.refuse(FieldSource, "%s is in the context %s already, so dv opens it as that context. To set it up again, forget %s first, in the picker or with dv contexts forget %s.",
+			path, place.Context.Name(), place.Context.Name(), place.Context.Name())
 		return nil, false
 	case config.Elsewhere:
-		p.refuse(FieldSource, "%s is not inside a git clone.", path)
+		p.refuse(FieldSource, "%s is not inside a git clone. Name a directory inside one, or clone a repository with dv clone <url>.", path)
 		return nil, false
 	case config.InRepository:
 		main = place.Main
@@ -320,7 +352,7 @@ func (p *SetupPlan) findRepository(source NewClone) bool {
 	}
 	repo := repositoryName(url)
 	if config.ContextName(repo) == "" || repo == "." || repo == ".." {
-		p.refuse(FieldSource, "dv cannot tell the repository's name from %s.", url)
+		p.refuse(FieldSource, "dv cannot tell the repository's name from %s. Clone it with git clone into a directory you name, then set that clone up.", url)
 		return false
 	}
 	into, err := filepath.Abs(config.ExpandHome(source.Into))
@@ -328,7 +360,7 @@ func (p *SetupPlan) findRepository(source NewClone) bool {
 		into, err = filepath.EvalSymlinks(into)
 	}
 	if err != nil {
-		p.refuse(FieldSource, "%s is not a directory to clone into.", source.Into)
+		p.refuse(FieldSource, "%s is not a directory to clone into. Clone from a directory that exists.", source.Into)
 		return false
 	}
 	p.Source = NewClone{URL: url, Into: into}
@@ -372,7 +404,7 @@ func (p *SetupPlan) place(poolName string) bool {
 		return false
 	}
 	if strings.ContainsRune(prefix, filepath.Separator) {
-		p.refuse(FieldTemplate, "The template's prefix %q cannot contain %c.", prefix, filepath.Separator)
+		p.refuse(FieldTemplate, "The template's prefix %q cannot contain %c. Fix the template's prefix line, or pick another template.", prefix, filepath.Separator)
 		return false
 	}
 	p.Main = filepath.Join(p.Base, main)
@@ -399,7 +431,7 @@ func (p *SetupPlan) checkMove(ctx context.Context, clone string, worktrees []git
 		return
 	}
 	if _, intoItself := inside(clone, p.Main); intoItself {
-		p.refuse(FieldTemplate, "The template would move %s into itself.", clone)
+		p.refuse(FieldTemplate, "The template would move %s into itself. Pick another template.", clone)
 		return
 	}
 	if exists(p.Main) {
@@ -635,6 +667,17 @@ func (s *Setup) Run(ctx context.Context, progress func(SetupStep)) error {
 	return nil
 }
 
+// setupRefused is a step's refusal, saying it as set-up does, with the
+// cause it came from.
+type setupRefused struct {
+	message string
+	cause   error
+}
+
+func (refused setupRefused) Error() string { return refused.message }
+
+func (refused setupRefused) Unwrap() error { return refused.cause }
+
 // setupCancelled is the failure of a step that found its set-up cancelled
 // before it began.
 type setupCancelled struct{ cause error }
@@ -789,7 +832,8 @@ func (s *Setup) register(ctx context.Context) error {
 	}
 	registered, err := config.Register(ctx, s.plan.registration())
 	if err != nil {
-		return s.unregistered(ctx, fmt.Errorf("register %s: %w", s.plan.Name, err))
+		refusal := s.plan.registrationRefusal(err)
+		return s.unregistered(ctx, fmt.Errorf("register %s: %w", s.plan.Name, setupRefused{refusal.Message, err}))
 	}
 	s.context = registered
 	// Recency only orders the contexts dv lists, so failing to record it

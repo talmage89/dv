@@ -657,3 +657,40 @@ func TestAStepACancelStoppedSaysSo(t *testing.T) {
 		t.Fatal("the clone is not back where it was")
 	}
 }
+
+// A name or a pool directory another context has is refused with a
+// recovery the person can take, since a context is named after its
+// clone's directory and no field chooses another name.
+func TestARefusedRegistrationSaysWhatToDo(t *testing.T) {
+	r := cloneToSetUp(t, 0)
+	other := testrepo.BuildClone(t, filepath.Join(r.Dir, "elsewhere"), "api", 0)
+	other.Register("api")
+
+	plan := PlanSetup(context.Background(), nestedRequest(r.Main))
+	if plan.Ready() || !strings.Contains(plan.Problems[0].Message, "Forget api first, in the picker or with dv contexts forget api, or rename this clone's directory and set it up again.") {
+		t.Fatalf("an existing clone: %+v", plan.Problems)
+	}
+
+	into := filepath.Join(r.Dir, "work")
+	if err := os.Mkdir(into, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cloning := SetupRequest{Source: NewClone{URL: "https://example.com/team/api.git", Into: into}, Template: config.TemplateNested, PoolName: "services", Worktrees: 1}
+	plan = PlanSetup(context.Background(), cloning)
+	if plan.Ready() || !strings.Contains(plan.Problems[0].Message, "or clone the repository with git clone into a directory of another name and set that clone up.") {
+		t.Fatalf("a new clone: %+v", plan.Problems)
+	}
+
+	web := testrepo.BuildClone(t, filepath.Join(r.Dir, "elsewhere"), "web", 0)
+	if _, err := config.Register(context.Background(), config.Registration{Name: "web", Main: web.Main, Root: filepath.Join(r.Dir, "services"), Prefix: "dev-"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Context.Forget(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	plan = PlanSetup(context.Background(), nestedRequest(r.Main))
+	want := "The context web already uses " + filepath.Join(r.Dir, "services") + " as its pool directory. Pick another pool name or template, or forget web first"
+	if plan.Ready() || plan.Problems[0].Field != FieldPoolName || !strings.Contains(plan.Problems[0].Message, want) {
+		t.Fatalf("a pool directory in use: %+v", plan.Problems)
+	}
+}

@@ -459,6 +459,23 @@ func (existing registrations) refuseUnreadable(refused string) error {
 // refuses.
 const refusedRegistration = "dv registers no context"
 
+// NameTakenError refuses a context a name another context already has.
+type NameTakenError struct{ Name string }
+
+func (taken *NameTakenError) Error() string {
+	return fmt.Sprintf("a context named %s already exists; forget it first to use the name here", taken.Name)
+}
+
+// RootTakenError refuses a pool directory another context already uses.
+type RootTakenError struct {
+	Context string // the context that uses it
+	Root    string
+}
+
+func (taken *RootTakenError) Error() string {
+	return fmt.Sprintf("the context %s already uses %s as its pool directory; pick another directory, or forget %s first", taken.Context, taken.Root, taken.Context)
+}
+
 // refuseTakenName refuses a name some context already has, even one whose
 // settings file cannot be read.
 func refuseTakenName(name string) error {
@@ -467,7 +484,7 @@ func refuseTakenName(name string) error {
 		return err
 	}
 	if taken {
-		return fmt.Errorf("a context named %s already exists; choose another name", name)
+		return &NameTakenError{Name: name}
 	}
 	return nil
 }
@@ -481,7 +498,7 @@ func (existing registrations) refuseRepository(ctx context.Context, main string)
 	}
 	for _, other := range existing.readable {
 		if other.holdsRepository(ctx, repository) {
-			return fmt.Errorf("%s is already registered as the context %s", main, other.Name)
+			return fmt.Errorf("%s is already registered as the context %s; open it as %s, or forget %s first", main, other.Name, other.Name, other.Name)
 		}
 	}
 	return nil
@@ -492,7 +509,7 @@ func (existing registrations) refuseRepository(ctx context.Context, main string)
 func (existing registrations) refuseRoot(root string) error {
 	for _, other := range existing.readable {
 		if sameDirectory(other.Root, root) {
-			return fmt.Errorf("the context %s already uses %s as its pool directory", other.Name, root)
+			return &RootTakenError{Context: other.Name, Root: root}
 		}
 	}
 	return nil

@@ -147,7 +147,7 @@ func TestInitRefusesWithoutChangingAnything(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir(plain)
-	if code, _, stderr := run(t, "init"); code != 1 || stderr != "dv: "+tildify(plain)+" is not inside a git clone.\n" {
+	if code, _, stderr := run(t, "init"); code != 1 || stderr != "dv: "+tildify(plain)+" is not inside a git clone. Name a directory inside one, or clone a repository with dv clone <url>.\n" {
 		t.Fatalf("outside every clone: exit %d, stderr %q", code, stderr)
 	}
 }
@@ -267,5 +267,22 @@ func TestInitThatFailsAfterRegisteringStillChangesIntoTheClone(t *testing.T) {
 	}
 	if moved := filepath.Join(r.Dir, "services", "api"); readCD(t, cdPath) != moved {
 		t.Fatalf("cd %q, want %q", readCD(t, cdPath), moved)
+	}
+}
+
+// dv clone of a repository whose name a context has says how to get past
+// it, since dv clone has no way to choose another name.
+func TestCloneOfATakenNameSaysWhatToDo(t *testing.T) {
+	r := testrepo.New(t, 0)
+	work := filepath.Join(r.Dir, "work")
+	if err := os.Mkdir(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(work)
+	code, _, stderr := run(t, "clone", "https://example.com/team/app.git", "--yes")
+	want := "dv: A context named app already exists, and dv names a context after its clone's directory. " +
+		"Forget app first, in the picker or with dv contexts forget app, or clone the repository with git clone into a directory of another name and set that clone up.\n"
+	if code != 1 || stderr != want {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
 	}
 }
