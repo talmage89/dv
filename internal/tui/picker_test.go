@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image/color"
 	"io"
@@ -580,8 +581,8 @@ func TestThePickerDetailLinesKeepWordsWhole(t *testing.T) {
 }
 
 // Opening another context while an action works in the open one waits for
-// it, as quitting does, and says so; the action's result is reported, and
-// then the other context opens.
+// it, as quitting does, and says so; then the other context opens, with no
+// message carried over from the one it left.
 func TestOpeningAnotherContextWaitsForTheActionsOfTheOpenOne(t *testing.T) {
 	project, _ := twoContexts(t)
 	a := newTestPickerFromHome(t, project)
@@ -610,8 +611,67 @@ func TestOpeningAnotherContextWaitsForTheActionsOfTheOpenOne(t *testing.T) {
 	if _, home := a.top().(*homeScreen); !home || a.leaving || a.repo.Name() != "docs-site" {
 		t.Fatalf("once the action ended, the screens are %#v on %v, leaving %v; want docs-site's home", a.stack, a.repo, a.leaving)
 	}
-	if a.toast == nil || a.toast.text != "Parked me/feature" {
-		t.Fatalf("the action's result was not reported: %+v", a.toast)
+	if a.toast != nil {
+		t.Fatalf("my-project's message carried over to docs-site: %+v", a.toast)
+	}
+}
+
+// A message shown in one context never carries over to the next one opened.
+func TestAMessageDoesNotCarryOverASwitch(t *testing.T) {
+	project, _ := twoContexts(t)
+	a := newTestPickerFromHome(t, project)
+	a.notify(levelInfo, "Parked me/feature")
+	press(a, "up")
+	press(a, keys.Key(keymap.PickerOpen))
+	if a.repo.Name() != "docs-site" || a.toast != nil {
+		t.Fatalf("open on %v with message %+v; want docs-site with none", a.repo.Name(), a.toast)
+	}
+}
+
+// A failure that arrives while opening another context waits reaches the
+// next context's message line, named with the context it came from; were
+// the interface to close first, it would print on stderr, as quitting does.
+func TestAFailureWhileASwitchWaitsReachesTheNextScreen(t *testing.T) {
+	for _, quits := range []bool{false, true} {
+		t.Run(fmt.Sprintf("quits %v", quits), func(t *testing.T) {
+			project, _ := twoContexts(t)
+			a := newTestPickerFromHome(t, project)
+			failing, lasting := make(chan struct{}), make(chan struct{})
+			failed := a.runOp(action{label: "parking me/feature", steps: []step{{
+				row:  "me/feature",
+				verb: "parking",
+				work: func(context.Context) opResult {
+					<-failing
+					return opResult{err: errors.New("cancelled parking me/feature: dev-1 still holds it")}
+				},
+			}}})
+			lasted := a.runOp(action{label: "detaching me/other", steps: []step{{
+				row:  "me/other",
+				verb: "detaching",
+				work: func(context.Context) opResult { <-lasting; return opResult{} },
+			}}})
+
+			press(a, "up")
+			press(a, keys.Key(keymap.PickerOpen))
+			close(failing)
+			finishAction(t, a, failed)
+			if quits {
+				a.Update(quitHeldMsg{})
+			}
+			close(lasting)
+			finishAction(t, a, lasted)
+
+			want := "my-project: cancelled parking me/feature: dev-1 still holds it"
+			if quits {
+				if res, err := a.closed(nil); err != nil || !strings.Contains(res.Note, "cancelled parking me/feature: dev-1 still holds it") {
+					t.Fatalf("quitting instead ended with %+v, %v; want the failure for stderr", res, err)
+				}
+				return
+			}
+			if a.repo.Name() != "docs-site" || a.toast == nil || a.toast.text != want {
+				t.Fatalf("open on %v with message %+v; want docs-site saying %q", a.repo.Name(), a.toast, want)
+			}
+		})
 	}
 }
 

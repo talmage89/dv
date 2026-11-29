@@ -86,6 +86,7 @@ func (a *App) closed(err error) (Result, error) {
 	if a.closedEarly {
 		a.reportStillRunning()
 	}
+	a.unseenFailures = append(a.heldFailures, a.unseenFailures...)
 	// An action's git work must end rather than die with the process. With
 	// the terminal back to normal, ctrl+c ends dv without waiting.
 	a.running.Wait()
@@ -157,6 +158,11 @@ type App struct {
 	// unseenFailures came while the interface waited to quit or after it
 	// closed, so dv prints them when it exits.
 	unseenFailures []error
+	// heldFailures came while opening another context waited for actions,
+	// whose message line the leaving status covers, so the next context's
+	// screen shows them; were the interface to close first, dv prints them
+	// when it exits.
+	heldFailures []error
 
 	spinning  bool
 	animating bool // the gradient animation loop is scheduled
@@ -248,17 +254,23 @@ func (a *App) takeContext(repo *pool.Repo, snap *pool.Snapshot) {
 // switchTo closes the open context, if any, and opens dvContext's home
 // screen in its place, all in this one interface, so the screen changes
 // without clearing. It reads the pool before the home screen shows it, as
-// starting dv does. A context that cannot open leaves everything as it was
-// and says why.
+// starting dv does. No message carries over to the new screen but the
+// failures that came while the switch waited, named with their context. A
+// context that cannot open leaves everything as it was and says why, after
+// those failures.
 func (a *App) switchTo(dvContext config.Context) tea.Cmd {
+	held := a.heldFailureNote()
 	repo, err := pool.Open(a.ctx, dvContext)
-	if err != nil {
-		a.notify(levelError, err.Error())
-		return nil
+	var snap *pool.Snapshot
+	if err == nil {
+		snap, err = repo.Snapshot(a.ctx)
 	}
-	snap, err := repo.Snapshot(a.ctx)
 	if err != nil {
-		a.notify(levelError, err.Error())
+		failure := err.Error()
+		if held != "" {
+			failure = held + "; " + failure
+		}
+		a.notify(levelError, failure)
 		return nil
 	}
 	// Recency only orders the contexts dv lists, so failing to record it is
@@ -266,9 +278,29 @@ func (a *App) switchTo(dvContext config.Context) tea.Cmd {
 	_ = dvContext.MarkOpened()
 	a.closeContext()
 	a.cfg = repo.Config
-	a.stack, a.typedOpen = []screen{newHome()}, nil
+	a.stack, a.typedOpen, a.toast = []screen{newHome()}, nil, nil
 	a.takeContext(repo, snap)
+	if held != "" {
+		a.notify(levelError, held)
+	}
 	return tea.Batch(a.watchPool(), a.startAnimation())
+}
+
+// heldFailureNote takes the failures that came while a switch to another
+// context waited, naming the context they came from; empty when none did.
+func (a *App) heldFailureNote() string {
+	if len(a.heldFailures) == 0 {
+		return ""
+	}
+	var texts []string
+	for _, failure := range a.heldFailures {
+		texts = append(texts, failure.Error())
+	}
+	a.heldFailures = nil
+	if !a.inContext() {
+		return strings.Join(texts, "; ")
+	}
+	return a.repo.Name() + ": " + strings.Join(texts, "; ")
 }
 
 // closeContext closes the open context once no action works in it: it keeps
@@ -1329,8 +1361,11 @@ func (a *App) stepDone(msg stepDoneMsg) tea.Cmd {
 	if res.err != nil {
 		ran.edits, ran.statuses = nil, nil
 		a.notify(levelError, res.err.Error())
-		if a.leaving && a.opensNext == nil {
+		switch {
+		case a.leaving && a.opensNext == nil:
 			a.unseenFailures = append(a.unseenFailures, res.err)
+		case a.leaving:
+			a.heldFailures = append(a.heldFailures, res.err)
 		}
 	} else {
 		ran.snapshotAfter = a.snapshotReads
