@@ -58,9 +58,18 @@ func TestCheckoutGoesIntoTheNearestFreeWorktreeAsPredicted(t *testing.T) {
 	if !free || predicted.Path != f.slot(3) {
 		t.Fatalf("predicted %s, %v; want dev-3, which already holds me/x's files", predicted.Path, free)
 	}
-	actual, err := f.repo.Checkout(ctx, "me/x", nearness)
+	actual, err := f.repo.Checkout(ctx, "me/x", func() Nearness { return nearness })
 	if err != nil || actual.Path != predicted.Path {
 		t.Fatalf("checkout chose %s, %v; the prediction said %s", actual.Path, err, predicted.Path)
+	}
+
+	// Checked out already, the branch is found without measuring.
+	again, err := f.repo.Checkout(ctx, "me/x", func() Nearness {
+		t.Error("checking out a branch already checked out measured how near the free worktrees are")
+		return nil
+	})
+	if err != nil || again.Path != actual.Path || again.Moved {
+		t.Fatalf("checking me/x out again = %+v, %v; want %s, not moved", again, err, actual.Path)
 	}
 }
 

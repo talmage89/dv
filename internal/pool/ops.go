@@ -65,10 +65,11 @@ type CheckoutResult struct {
 }
 
 // Checkout returns the worktree holding branch, checking it out into the
-// free slot nearest it by nearness first if needed. A branch that only
-// exists on origin is fetched and created as a tracking branch. Checking out
-// a parked branch unparks it.
-func (r *Repo) Checkout(ctx context.Context, branch string, nearness Nearness) (CheckoutResult, error) {
+// free slot nearest it first if needed. It asks measure how near each free
+// slot is only then, never for a branch already checked out; a nil measure
+// prefers none. A branch that only exists on origin is fetched and created
+// as a tracking branch. Checking out a parked branch unparks it.
+func (r *Repo) Checkout(ctx context.Context, branch string, measure func() Nearness) (CheckoutResult, error) {
 	branch = strings.TrimSpace(branch)
 	if branch == "" {
 		return CheckoutResult{}, errors.New("empty branch name")
@@ -87,6 +88,10 @@ func (r *Repo) Checkout(ctx context.Context, branch string, nearness Nearness) (
 		return CheckoutResult{Path: slot.Path}, nil
 	}
 	sessions := slotSessions(ctx, before)
+	var nearness Nearness
+	if measure != nil {
+		nearness = measure()
+	}
 
 	poolChange.Lock()
 	defer poolChange.Unlock()

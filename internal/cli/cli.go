@@ -442,7 +442,7 @@ func isSubcommand(name string) bool {
 // --- subcommands -------------------------------------------------------------------
 
 func (s *session) checkout(r *pool.Repo, branch string) int {
-	res, err := r.Checkout(s.ctx, branch, r.NearnessTo(s.ctx, "refs/heads/"+branch))
+	res, err := r.Checkout(s.ctx, branch, func() pool.Nearness { return r.NearnessTo(s.ctx, "refs/heads/"+branch) })
 	if err != nil {
 		return fail(err)
 	}
