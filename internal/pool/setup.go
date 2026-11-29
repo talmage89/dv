@@ -219,9 +219,11 @@ func PlanSetup(ctx context.Context, request SetupRequest) SetupPlan {
 	}
 
 	templateName, poolName := request.Template, request.PoolName
-	if clone, existing := plan.Source.(ExistingClone); existing && config.Beside(clone.Path).LaidOut(ctx) {
-		plan.Recognized = true
-		templateName, poolName = config.TemplateBeside, filepath.Base(config.Beside(clone.Path).Root)
+	if clone, existing := plan.Source.(ExistingClone); existing {
+		if beside := config.Beside(clone.Path); beside.LaidOut(ctx) {
+			plan.Recognized = true
+			templateName, poolName = config.TemplateBeside, filepath.Base(beside.Root)
+		}
 	}
 	template, err := config.LookupTemplate(templateName)
 	if err != nil {
