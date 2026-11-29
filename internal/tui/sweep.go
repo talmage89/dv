@@ -376,9 +376,9 @@ func (s *sweepScreen) sweepStep(a *App, item *sweepItem) step {
 	case candidate.Status.Dirty:
 		changes = pool.DiscardChanges
 	}
-	kind, verb, edit := pool.ActionDetach, "freeing", pool.Detached
+	verb, edit := "freeing", pool.Detached
 	if candidate.Gone {
-		kind, verb, edit = pool.ActionRemove, "removing", pool.Removed
+		verb, edit = "removing", pool.Removed
 	}
 	// note is what sweeping did, which the work leaves for the row; the
 	// step's report reaches the screen only after the work has written it.
@@ -394,8 +394,7 @@ func (s *sweepScreen) sweepStep(a *App, item *sweepItem) step {
 				res.touched = []string{candidate.Worktree}
 			}
 			freed, err := repo.Sweep(ctx, candidate, changes)
-			entry := freed.Entry(kind, candidate.Branch)
-			entry.By = pool.ActionSweep
+			entry := freed.SweepEntry(candidate)
 			if err != nil {
 				res.err = failedFreeing(repo, err, freed, entry)
 				return res

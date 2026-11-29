@@ -78,10 +78,40 @@ const (
 	ActionScale ActionKind = "scale"
 )
 
-// RecordAction appends action to the context's action log as one JSON line.
-// The line goes out in a single append, so two dv processes recording at
-// once never interleave their lines. dv writes the log only locally.
+// Entry is the action log entry for checking branch out as res says. Only a
+// checkout that moved a worktree is worth recording.
+func (res CheckoutResult) Entry(branch string) Action {
+	return Action{Kind: ActionCheckout, Branch: branch, Commit: res.Commit, Worktree: res.Path}
+}
+
+// NewBranchEntry is the action log entry for creating branch in worktree.
+func NewBranchEntry(branch, worktree string) Action {
+	return Action{Kind: ActionNew, Branch: branch, Worktree: worktree}
+}
+
+// UnparkEntry is the action log entry for unparking branch at commit.
+func UnparkEntry(branch, commit string) Action {
+	return Action{Kind: ActionUnpark, Branch: branch, Commit: commit}
+}
+
+// AddedByScale and RemovedByScale are the action log entries for scaling
+// the pool by adding or removing worktree.
+func AddedByScale(worktree string) Action {
+	return Action{Kind: ActionAddWorktree, By: ActionScale, Worktree: worktree}
+}
+
+func RemovedByScale(worktree string) Action {
+	return Action{Kind: ActionRemoveWorktree, By: ActionScale, Worktree: worktree}
+}
+
+// RecordAction appends action to the context's action log as one JSON line,
+// stamped now unless it carries its own Time. The line goes out in a single
+// append, so two dv processes recording at once never interleave their
+// lines. dv writes the log only locally.
 func (r *Repo) RecordAction(action Action) error {
+	if action.Time.IsZero() {
+		action.Time = time.Now()
+	}
 	line, err := json.Marshal(action)
 	if err != nil {
 		return err

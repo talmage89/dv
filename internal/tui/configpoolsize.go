@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -83,8 +82,7 @@ func resizePool(a *App, plan pool.ScalePlan) action {
 	// The steps' work runs in turn on one goroutine, so done reads every
 	// entry the work failed to record.
 	var unrecorded []error
-	record := func(kind pool.ActionKind, worktree string) {
-		entry := pool.Action{Time: time.Now(), Kind: kind, By: pool.ActionScale, Worktree: worktree}
+	record := func(entry pool.Action) {
 		if err := repo.RecordAction(entry); err != nil {
 			unrecorded = append(unrecorded, err)
 		}
@@ -106,7 +104,7 @@ func resizePool(a *App, plan pool.ScalePlan) action {
 				if err := repo.AddSlot(ctx, slot.Path); err != nil {
 					return opResult{err: err}
 				}
-				record(pool.ActionAddWorktree, slot.Path)
+				record(pool.AddedByScale(slot.Path))
 				added = append(added, slot.Path)
 				return opResult{touched: []string{slot.Path}}
 			},
@@ -121,7 +119,7 @@ func resizePool(a *App, plan pool.ScalePlan) action {
 			work: func(ctx context.Context) opResult {
 				removed, err := repo.RemoveSlot(ctx, slot)
 				if removed {
-					record(pool.ActionRemoveWorktree, slot.Path)
+					record(pool.RemovedByScale(slot.Path))
 				}
 				return opResult{err: err}
 			},

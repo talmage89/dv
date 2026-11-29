@@ -458,8 +458,18 @@ func (s *session) checkout(r *pool.Repo, branch string) int {
 	}
 	if res.Moved {
 		fmt.Fprintf(os.Stderr, "Checked out %s\n", branch)
+		record(r, res.Entry(branch))
 	}
 	return s.cd(res.Path)
+}
+
+// record appends entry to the action log, as the interface does for each
+// action, so dv log and the log screen's undo see what the command line did
+// too. A log dv cannot write warns and fails nothing: the action is done.
+func record(r *pool.Repo, entry pool.Action) {
+	if err := r.RecordAction(entry); err != nil {
+		fmt.Fprintln(os.Stderr, "dv: could not record it in the action log:", err)
+	}
 }
 
 func (s *session) newBranch(r *pool.Repo, args []string) int {
@@ -474,6 +484,7 @@ func (s *session) newBranch(r *pool.Repo, args []string) int {
 		return fail(err)
 	}
 	fmt.Fprintf(os.Stderr, "Created %s\n", fs.Arg(0))
+	record(r, pool.NewBranchEntry(fs.Arg(0), path))
 	return s.cd(path)
 }
 
@@ -780,11 +791,13 @@ func (s *session) sweep(r *pool.Repo, args []string) int {
 		if force && c.Status.Dirty {
 			changes = pool.DiscardChanges
 		}
-		if _, err := r.Sweep(s.ctx, c, changes); err != nil {
+		freed, err := r.Sweep(s.ctx, c, changes)
+		if err != nil {
 			fmt.Fprintf(os.Stderr, "failed   %s: %v\n", c.Branch, err)
 			code = 1
 			continue
 		}
+		record(r, freed.SweepEntry(c))
 		if c.Gone {
 			fmt.Printf("deleted  %s\n", c.Branch)
 		} else {
@@ -799,16 +812,28 @@ func (s *session) park(r *pool.Repo, sub string, args []string) int {
 		fmt.Fprintf(os.Stderr, "usage: dv %s <branch>\n", sub)
 		return 2
 	}
-	var err error
+	branch := args[0]
 	if sub == "park" {
-		_, err = r.Park(s.ctx, args[0], pool.RefuseChanges)
+		freed, err := r.Park(s.ctx, branch, pool.RefuseChanges)
+		if err != nil {
+			return fail(err)
+		}
+		record(r, freed.Entry(pool.ActionPark, branch))
 	} else {
-		err = r.Unpark(s.ctx, args[0])
+		snap, err := r.Snapshot(s.ctx)
+		if err != nil {
+			return fail(err)
+		}
+		if err := r.Unpark(s.ctx, branch); err != nil {
+			return fail(err)
+		}
+		commit := ""
+		if known := snap.Branches[branch]; known != nil {
+			commit = known.Commit
+		}
+		record(r, pool.UnparkEntry(branch, commit))
 	}
-	if err != nil {
-		return fail(err)
-	}
-	fmt.Printf("%sed %s\n", sub, args[0])
+	fmt.Printf("%sed %s\n", sub, branch)
 	return 0
 }
 
@@ -852,17 +877,18 @@ func (s *session) scale(r *pool.Repo, args []string) int {
 			continue
 		}
 		added = append(added, slot.Path)
+		record(r, pool.AddedByScale(slot.Path))
 		fmt.Println("created", slot.Path)
 	}
 	for _, sl := range plan.Remove {
 		removed, err := r.RemoveSlot(s.ctx, sl)
+		if removed {
+			record(r, pool.RemovedByScale(sl.Path))
+			fmt.Println("removed", sl.Path)
+		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "dv:", err)
 			code = 1
-			continue
-		}
-		if removed {
-			fmt.Println("removed", sl.Path)
 		}
 	}
 	if plan.Shortfall > 0 {

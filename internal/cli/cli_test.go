@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -452,6 +453,67 @@ func TestLogListsActionsNewestFirst(t *testing.T) {
 		"2026-11-28 09:30  park             me/one  0123456  dev-1\n"
 	if code != 0 || stdout != want {
 		t.Fatalf("exit %d, stdout:\n%s\nwant:\n%s", code, stdout, want)
+	}
+}
+
+// Every action the command line takes lands in the action log as the
+// interface's would, sweep's and scale's marked as theirs, so dv log and
+// the log screen's undo see it.
+func TestCommandLineActionsAreLogged(t *testing.T) {
+	r := testrepo.New(t, 1)
+	cdFile(t)
+	for _, args := range [][]string{
+		{"new", "me/fresh"},
+		{"park", "me/fresh"},
+		{"unpark", "me/fresh"},
+		{"me/fresh"},
+		{"scale", "2"},
+		{"scale", "1"},
+	} {
+		if code, _, stderr := run(t, args...); code != 0 {
+			t.Fatalf("dv %s: exit %d, %s", strings.Join(args, " "), code, stderr)
+		}
+	}
+	r.Git(r.Slot(1), "push", "-q", "-u", "origin", "me/fresh")
+	r.Git(r.Main, "push", "-q", "origin", "--delete", "me/fresh")
+	r.Git(r.Main, "fetch", "-q", "--prune")
+	if code, _, stderr := run(t, "sweep", "--no-fetch"); code != 0 {
+		t.Fatalf("dv sweep: exit %d, %s", code, stderr)
+	}
+
+	repo, err := pool.Open(context.Background(), r.Context)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actions, err := repo.Actions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, action := range slices.Backward(actions) {
+		what := string(action.Kind) + " " + action.Branch + " " + filepath.Base(action.Worktree)
+		if action.By != "" {
+			what += " by " + string(action.By)
+		}
+		if action.Time.IsZero() {
+			t.Errorf("%s is not stamped", what)
+		}
+		got = append(got, what)
+	}
+	want := []string{
+		"new me/fresh dev-1",
+		"park me/fresh dev-1",
+		"unpark me/fresh .",
+		"checkout me/fresh dev-1",
+		"add-worktree  dev-2 by scale",
+		"remove-worktree  dev-2 by scale",
+		"remove me/fresh dev-1 by sweep",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("logged:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if commit := actions[4].Commit; commit == "" {
+		t.Error("unpark recorded no commit, so its entry cannot name what it unparked")
 	}
 }
 

@@ -56,10 +56,22 @@ type Freed struct {
 	Warning string
 }
 
-// Entry is the action log entry for kind having freed branch as f says,
-// unstamped: the caller sets its Time, and By for one change of a sweep.
+// Entry is the action log entry for kind having freed branch as f says.
 func (f Freed) Entry(kind ActionKind, branch string) Action {
 	return Action{Kind: kind, Branch: branch, Commit: f.Commit, Worktree: f.Worktree, Stash: f.Stash, Discarded: f.Discarded, Upstream: f.Upstream, Parked: f.Parked}
+}
+
+// SweepEntry is the action log entry for sweeping candidate as f says: a
+// remove when its branch is gone on origin, else a detach, marked as the
+// sweep's.
+func (f Freed) SweepEntry(candidate SweepCandidate) Action {
+	kind := ActionDetach
+	if candidate.Gone {
+		kind = ActionRemove
+	}
+	entry := f.Entry(kind, candidate.Branch)
+	entry.By = ActionSweep
+	return entry
 }
 
 func (f *Freed) warn(text string) {

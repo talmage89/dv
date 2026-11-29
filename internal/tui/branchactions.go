@@ -344,7 +344,6 @@ func joinWarnings(warnings ...string) string {
 // record appends entry to the action log, stamped now, and returns what to
 // warn when it could not.
 func record(repo *pool.Repo, entry pool.Action) string {
-	entry.Time = time.Now()
 	if err := repo.RecordAction(entry); err != nil {
 		return "dv could not record it in the action log: " + err.Error()
 	}
@@ -380,7 +379,7 @@ func unpark(a *App, branch *pool.Branch) tea.Cmd {
 			}
 			return opResult{
 				toast:   "Unparked " + name + " (search to find it)",
-				warning: record(repo, pool.Action{Kind: pool.ActionUnpark, Branch: name, Commit: commit}),
+				warning: record(repo, pool.UnparkEntry(name, commit)),
 			}
 		},
 	}
@@ -398,7 +397,7 @@ func checkoutWork(repo *pool.Repo, branch, toast string) func(ctx context.Contex
 		}
 		done := opResult{cd: res.Path, touched: []string{res.Path}, toast: toast}
 		if res.Moved {
-			done.warning = record(repo, pool.Action{Kind: pool.ActionCheckout, Branch: branch, Commit: res.Commit, Worktree: res.Path})
+			done.warning = record(repo, res.Entry(branch))
 		}
 		return done
 	}

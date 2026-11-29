@@ -102,7 +102,7 @@ func (s *newBranchScreen) submit(a *App) tea.Cmd {
 				cd:      path,
 				touched: []string{path},
 				toast:   "Created " + name,
-				warning: record(repo, pool.Action{Kind: pool.ActionNew, Branch: name, Worktree: path}),
+				warning: record(repo, pool.NewBranchEntry(name, path)),
 			}
 		},
 		after: s.showFailure,
