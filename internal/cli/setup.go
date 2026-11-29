@@ -111,9 +111,10 @@ func (s *session) cloneRepository(args []string) int {
 	return s.setUp(flags, pool.NewClone{URL: positional[0], Into: working})
 }
 
-// setUp plans setting source up, shows the plan, asks before moving a clone
-// unless --yes, carries it out, and changes the shell into the clone's new
-// place when it moved out from under it or was just cloned.
+// setUp plans setting source up, shows the plan and its warnings, asks
+// before moving a clone or going ahead despite a warning unless --yes,
+// carries it out, and changes the shell into the clone's new place when it
+// moved out from under it or was just cloned.
 func (s *session) setUp(flags setupFlags, source pool.SetupSource) int {
 	request := pool.SetupRequest{Source: source, Template: flags.template, PoolName: flags.pool, Worktrees: flags.worktrees}
 	if request.Template == "" {
@@ -142,7 +143,18 @@ func (s *session) setUp(flags setupFlags, source pool.SetupSource) int {
 	if plan.Recognized && askedForAnother {
 		fmt.Fprintf(os.Stderr, "note: dv keeps the layout the clone has rather than the %s template, so nothing moves\n", flags.template)
 	}
-	if plan.Moved() && !flags.yes && !confirmMove(plan) {
+	for _, warning := range plan.Warnings {
+		fmt.Fprintln(os.Stderr, "warning:", tildifyWithin(warning))
+	}
+	confirmed := true
+	switch {
+	case flags.yes:
+	case plan.Moved():
+		confirmed = confirmMove(plan)
+	case len(plan.Warnings) > 0:
+		confirmed = confirmDespiteWarnings()
+	}
+	if !confirmed {
 		fmt.Fprintln(os.Stderr, "dv: nothing changed")
 		return 1
 	}
@@ -182,12 +194,25 @@ func (s *session) setUp(flags setupFlags, source pool.SetupSource) int {
 func confirmMove(plan pool.SetupPlan) bool {
 	clone := plan.Moves[0]
 	fmt.Printf("Move %s to %s? Close editors and programs working in it first. [y/N] ", tildify(clone.From), tildify(clone.To))
+	return answeredYes()
+}
+
+// answeredYes reads a line from stdin and reports whether it says yes.
+func answeredYes() bool {
 	answer, err := bufio.NewReader(os.Stdin).ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		return false
 	}
 	answer = strings.ToLower(strings.TrimSpace(answer))
 	return answer == "y" || answer == "yes"
+}
+
+// confirmDespiteWarnings asks whether to go ahead with a plan whose
+// warnings were just printed, and reports whether the answer was yes. No
+// answer is no.
+func confirmDespiteWarnings() bool {
+	fmt.Print("Go ahead anyway? [y/N] ")
+	return answeredYes()
 }
 
 // describePlan is the plan as the command line shows it before anything

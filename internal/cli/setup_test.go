@@ -189,6 +189,47 @@ func TestCloneSetsUpTheNewCloneAndChangesIntoIt(t *testing.T) {
 	}
 }
 
+// Under a home directory kept in git, dv clone warns that the clone will
+// sit inside that repository, asks before it goes ahead, and with --yes
+// goes ahead, saying so on stderr.
+func TestCloneUnderAHomeKeptInGitWarnsAndGoesAhead(t *testing.T) {
+	home := testrepo.Isolate(t)
+	source := testrepo.BuildClone(t, filepath.Join(home, "sources"), "api", 0)
+	origin := filepath.Join(source.Dir, "api-origin.git")
+	source.Git(home, "init", "-q")
+	work := filepath.Join(home, "work")
+	if err := os.Mkdir(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(work)
+	cdFile(t)
+	warning := "warning: ~/work is inside the git working tree ~, so the clone will sit inside that repository.\n"
+
+	noAnswer, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer noAnswer.Close()
+	stdin := os.Stdin
+	os.Stdin = noAnswer
+	code, stdout, stderr := run(t, "clone", origin, "--worktrees", "1")
+	os.Stdin = stdin
+	if code != 1 || !strings.Contains(stderr, warning) || !strings.Contains(stdout, "Go ahead anyway? [y/N]") || !strings.Contains(stderr, "dv: nothing changed") {
+		t.Fatalf("without --yes and no answer: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if _, found, _ := config.Lookup("api-origin"); found {
+		t.Fatal("dv cloned without an answer")
+	}
+
+	code, stdout, stderr = run(t, "clone", origin, "--worktrees", "1", "--yes")
+	if code != 0 || !strings.Contains(stderr, warning) {
+		t.Fatalf("with --yes: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if _, found, _ := config.Lookup("api-origin"); !found {
+		t.Fatal("with --yes, dv did not set the clone up")
+	}
+}
+
 func TestCtxPicksTheContext(t *testing.T) {
 	r := testrepo.New(t, 1)
 	t.Chdir(r.Dir)

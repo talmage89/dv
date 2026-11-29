@@ -173,8 +173,8 @@ func problemLine(problem pool.SetupProblem, home string) styledLine {
 }
 
 // outcome is what the lines under the tree say: what stops the plan from
-// running, or, once it can run, where dv will open the context from and
-// where the shell ends up.
+// running, or, once it can run, what to know before it does, where dv will
+// open the context from and where the shell ends up.
 func (s *setupScreen) outcome(a *App) []styledLine {
 	plan := *s.plan
 	if len(plan.Problems) > 0 {
@@ -184,7 +184,11 @@ func (s *setupScreen) outcome(a *App) []styledLine {
 		}
 		return lines
 	}
-	lines := []styledLine{{"dv will open " + plan.Name + " " + opensFrom(plan.OpensFrom, a.home) + ".", stMuted}}
+	var lines []styledLine
+	for _, warning := range plan.Warnings {
+		lines = append(lines, styledLine{tildifyWithin(warning, a.home), stWarn})
+	}
+	lines = append(lines, styledLine{"dv will open " + plan.Name + " " + opensFrom(plan.OpensFrom, a.home) + ".", stMuted})
 
 	_, cloning := plan.Source.(pool.NewClone)
 	var shell string

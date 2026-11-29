@@ -395,8 +395,6 @@ func TestPlanProblems(t *testing.T) {
 		{"no path", func(q *SetupRequest) { q.Source = ExistingClone{} }, FieldSource, ProblemIncomplete, "Enter the path of the clone."},
 		{"no url", func(q *SetupRequest) { q.Source = NewClone{Into: r.Dir} }, FieldSource, ProblemIncomplete, "Enter the URL to clone."},
 		{"not a clone", func(q *SetupRequest) { q.Source = ExistingClone{Path: plain} }, FieldSource, ProblemRefused, plain + " is not inside a git clone."},
-		{"cloning inside a working tree", func(q *SetupRequest) { q.Source = NewClone{URL: "https://example.com/team/web.git", Into: r.Main} }, FieldSource, ProblemRefused,
-			r.Main + " is inside the git working tree " + r.Main + ", so the clone would sit inside that repository. Clone from a directory outside it, such as " + r.Dir + "."},
 		{"no pool name", func(q *SetupRequest) { q.PoolName = " " }, FieldPoolName, ProblemIncomplete, "Name the pool directory"},
 		{"two names", func(q *SetupRequest) { q.PoolName = "a/b" }, FieldPoolName, ProblemRefused, "one directory name"},
 		{"pool is the clone", func(q *SetupRequest) { q.Template, q.PoolName = config.TemplateBeside, "api" }, FieldPoolName, ProblemRefused, "would be the clone"},
@@ -449,6 +447,57 @@ func TestRepositoryName(t *testing.T) {
 		if got := repositoryName(url); got != want {
 			t.Errorf("repositoryName(%q) = %q, want %q", url, got, want)
 		}
+	}
+}
+
+// Cloning refuses a directory in a context's repository or pool directory,
+// naming the directory that holds the pool directory to clone from instead.
+// Inside any other working tree, such as a home directory kept in git, it
+// warns that the clone will sit inside that repository, and goes ahead.
+func TestCloningRefusesOnlyAContextsTerritory(t *testing.T) {
+	r := testrepo.New(t, 1)
+	inPool := filepath.Join(r.Root, "notes")
+	if err := os.Mkdir(inPool, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cloning := func(into string) SetupPlan {
+		return PlanSetup(context.Background(), SetupRequest{Source: NewClone{URL: "https://example.com/team/web.git", Into: into},
+			Template: config.TemplateNested, PoolName: "web", Worktrees: 1})
+	}
+	for name, into := range map[string]string{"a worktree": r.Slot(1), "the clone": r.Main, "the pool directory": r.Root, "a directory in the pool": inPool, "the git directory": filepath.Join(r.Main, ".git")} {
+		plan := cloning(into)
+		want := "Clone from a directory outside it, such as " + filepath.Dir(r.Root) + "."
+		if len(plan.Problems) != 1 || plan.Problems[0].Kind != ProblemRefused || !strings.Contains(plan.Problems[0].Message, "of the context app, so dv will not clone there") ||
+			!strings.HasSuffix(plan.Problems[0].Message, want) {
+			t.Errorf("cloning into %s: problems %+v; want one refusal naming app and %s", name, plan.Problems, filepath.Dir(r.Root))
+		}
+	}
+
+	// Beside its pool, the clone and its git directory are the context's
+	// repository outside the pool directory.
+	beside := testrepo.Build(t, filepath.Join(r.Dir, "elsewhere"), testrepo.Beside, 1)
+	beside.Register("docs")
+	for name, into := range map[string]string{"a clone beside its pool": beside.Main, "its git directory": filepath.Join(beside.Main, ".git")} {
+		plan := cloning(into)
+		if len(plan.Problems) != 1 || !strings.Contains(plan.Problems[0].Message, "inside the repository of the context docs") ||
+			!strings.HasSuffix(plan.Problems[0].Message, "such as "+filepath.Dir(beside.Root)+".") {
+			t.Errorf("cloning into %s: problems %+v; want one refusal naming docs's repository and %s", name, plan.Problems, filepath.Dir(beside.Root))
+		}
+	}
+
+	home := filepath.Join(r.Dir, "home-in-git")
+	code := filepath.Join(home, "code")
+	if err := os.MkdirAll(code, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.Git(home, "init", "-q")
+	plan := cloning(code)
+	want := code + " is inside the git working tree " + home + ", so the clone will sit inside that repository."
+	if !plan.Ready() || len(plan.Warnings) != 1 || plan.Warnings[0] != want {
+		t.Fatalf("cloning under a home kept in git: problems %+v, warnings %q; want it ready, warning %q", plan.Problems, plan.Warnings, want)
+	}
+	if outside := cloning(r.Dir); !outside.Ready() || len(outside.Warnings) != 0 {
+		t.Fatalf("cloning outside every repository: problems %+v, warnings %q", outside.Problems, outside.Warnings)
 	}
 }
 

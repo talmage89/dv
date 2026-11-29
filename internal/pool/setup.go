@@ -98,6 +98,10 @@ type SetupPlan struct {
 	ChangeInto string
 
 	Problems []SetupProblem
+	// Warnings are what the person should know before the plan runs,
+	// which do not stop it, such as a clone landing inside another
+	// repository's working tree.
+	Warnings []string
 }
 
 // PathRole says what a directory in a plan is.
@@ -343,8 +347,9 @@ func (p *SetupPlan) findClone(ctx context.Context, path string) ([]gitx.Worktree
 }
 
 // findRepository works out the name of the repository a request clones, and
-// where it goes. It refuses a directory inside a git working tree, where the
-// clone would sit inside another repository.
+// where it goes. It refuses a directory inside a context's repository or
+// pool directory, and warns of one inside any other git working tree, where
+// the clone sits inside that repository, as git clone would put it.
 func (p *SetupPlan) findRepository(ctx context.Context, source NewClone) bool {
 	url := strings.TrimSpace(source.URL)
 	if url == "" {
@@ -364,16 +369,78 @@ func (p *SetupPlan) findRepository(ctx context.Context, source NewClone) bool {
 		p.refuse(FieldSource, "%s is not a directory to clone into. Clone from a directory that exists.", source.Into)
 		return false
 	}
-	if enclosing, err := gitx.Run(ctx, into, "rev-parse", "--show-toplevel"); err == nil && enclosing != "" {
-		p.refuse(FieldSource, "%s is inside the git working tree %s, so the clone would sit inside that repository. Clone from a directory outside it, such as %s.",
-			into, enclosing, filepath.Dir(enclosing))
+	if inside, ok := contextHolding(ctx, into); ok {
+		p.refuse(FieldSource, "%s is inside the %s of the context %s, so dv will not clone there. Clone from a directory outside it, such as %s.",
+			into, inside.part, inside.registration.Name, filepath.Dir(inside.registration.Root))
 		return false
+	}
+	if enclosing, err := gitx.Run(ctx, into, "rev-parse", "--show-toplevel"); err == nil && enclosing != "" {
+		p.Warnings = append(p.Warnings, fmt.Sprintf("%s is inside the git working tree %s, so the clone will sit inside that repository.", into, enclosing))
 	}
 	p.Source = NewClone{URL: url, Into: into}
 	p.Repo = repo
 	p.Name = config.ContextName(repo)
 	p.Base = into
 	return true
+}
+
+// heldPlace is the part of a context's territory a directory is in.
+type heldPlace struct {
+	registration config.Registration
+	part         string // "repository" or "pool directory"
+}
+
+// contextHolding finds the context whose repository (its clone, any of its
+// worktrees, or its git directory) or pool directory holds dir: where dv
+// resolves dir to a context, and also inside a context's git directory,
+// which no working tree holds, and under a pool directory where an
+// unregistered clone inside it holds dir.
+func contextHolding(ctx context.Context, dir string) (heldPlace, bool) {
+	location, _, err := config.Locate(ctx, dir)
+	if in, ok := location.(config.InContext); err == nil && ok {
+		if registration, err := in.Context.Registration(ctx); err == nil {
+			part := "repository"
+			if underPool(dir, registration) {
+				part = "pool directory"
+			}
+			return heldPlace{registration: registration, part: part}, true
+		}
+	}
+	registered, _, err := config.Contexts(ctx)
+	if err != nil {
+		return heldPlace{}, false
+	}
+	gitDir, gitDirErr := commonGitDir(ctx, dir)
+	for _, known := range registered {
+		registration, err := known.Registration(ctx)
+		if err != nil {
+			continue
+		}
+		if contextGitDir, err := commonGitDir(ctx, registration.Main); gitDirErr == nil && err == nil && gitDir == contextGitDir {
+			return heldPlace{registration: registration, part: "repository"}, true
+		}
+		if underPool(dir, registration) {
+			return heldPlace{registration: registration, part: "pool directory"}, true
+		}
+	}
+	return heldPlace{}, false
+}
+
+// commonGitDir is the git directory shared by the repository dir is in, from
+// its working tree or from inside a git directory itself.
+func commonGitDir(ctx context.Context, dir string) (string, error) {
+	common, err := gitx.Run(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return "", err
+	}
+	return realPath(common), nil
+}
+
+// underPool reports whether dir is the pool directory registration places, or
+// lies under it.
+func underPool(dir string, registration config.Registration) bool {
+	_, under := inside(realPath(registration.Root), realPath(dir))
+	return under
 }
 
 // repositoryName is the directory git clone would make for url: its last

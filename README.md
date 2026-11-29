@@ -200,7 +200,9 @@ actions to end, as quitting does, and says what it waits for.
 Each context shows its pool directory, its counts and when it was last opened.
 Inside a clone that is not a context yet, the first row offers to set it up.
 Opened from a context's home, the picker clones beside that context's pool
-directory; elsewhere, into the directory dv runs in.
+directory; elsewhere, into the directory dv runs in, never inside a context's
+repository or pool, and with a warning on the set-up screen when that
+directory is inside another git working tree.
 Opening another context shows its home in the same interface. `R` forgets a
 context after asking, and its hint shows only on a context's row, so a picker
 with no contexts offers none: dv deletes the context's settings, env suffix,
@@ -497,9 +499,11 @@ Any command that needs a context takes `--ctx <name|path>` before or after it.
   `DV_WORKTREE`, `DV_BRANCH` (empty in a free worktree), `DV_MAIN` (the main
   worktree) and `DV_ROOT` (the pool directory).
 - **`dv init`** sets up the clone at `<dir>`, default the one you stand in, and
-  **`dv clone`** clones `<url>` into the current directory and sets it up; it
-  refuses a directory inside a git working tree, where the clone would sit
-  inside that repository.
+  **`dv clone`** clones `<url>` into the current directory and sets it up. It
+  refuses a directory inside a context's clone, worktrees or pool directory,
+  naming one outside to clone from; inside any other git working tree it warns
+  that the clone will sit inside that repository and asks before going ahead
+  (`--yes` goes ahead).
   `--template` picks a template (default: the `template` setting), `--pool`
   names the pool directory (default: the clone's name plus `-worktrees`),
   `--worktrees` sets how many to start with (default 3), and `--yes` skips the

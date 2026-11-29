@@ -58,6 +58,39 @@ func TestSetUpStartsWithThePoolNameDvInitUses(t *testing.T) {
 	}
 }
 
+// Cloning under a home directory kept in git, the set-up screen warns, with
+// the directories it will make, that the clone will sit inside that
+// repository, and the plan can still run.
+func TestCloneSetUpWarnsUnderAnEnclosingWorkingTree(t *testing.T) {
+	home := testrepo.Isolate(t)
+	work := filepath.Join(home, "work")
+	if err := os.Mkdir(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "-C", home, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v, %s", err, out)
+	}
+	t.Chdir(work)
+	a := newTestPicker(t, config.Elsewhere{})
+	p := a.top().(*pickerScreen)
+	for range p.rows() {
+		if p.selected().kind == rowCloneURL {
+			break
+		}
+		press(a, "down")
+	}
+	planNow(t, a, press(a, keys.Key(keymap.PickerOpen)))
+	setup := a.top().(*setupScreen)
+	typeText(a, "https://example.com/team/web.git")
+	planNow(t, a, nil)
+	planNow(t, a, nil)
+	screen := strings.Join(strings.Fields(assertFrame(t, a)), " ")
+	if !setup.plan.Ready() || !strings.Contains(screen, "~/work is inside the git working tree "+home+", so the clone will sit inside that repository.") ||
+		!strings.Contains(screen, "dv will open web") {
+		t.Fatalf("ready %v, problems %+v; the screen:\n%s", setup.plan.Ready(), setup.plan.Problems, assertFrame(t, a))
+	}
+}
+
 // Cloning from a URL, the pool name follows the repository the URL names
 // until the person changes it.
 func TestCloneSetUpNamesThePoolAfterTheURL(t *testing.T) {
