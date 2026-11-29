@@ -95,6 +95,31 @@ func TestDetachAsksAboutChangesAndStashingKeepsThem(t *testing.T) {
 	}
 }
 
+// The prompt's copy agrees in number with the changes it names.
+func TestThePromptSaysItForOneChange(t *testing.T) {
+	r := testrepo.New(t, 1)
+	r.Checkout(1, "me/work")
+	r.Write(r.Slot(1), "untracked.txt", "untracked\n")
+	a := newTestApp(t)
+
+	press(a, keys.Key(keymap.HomeDetach))
+	if prompt := promptText(t, a); !strings.Contains(prompt, "1 uncommitted change is discarded. Press s to stash it first.") {
+		t.Fatalf("prompt = %q", prompt)
+	}
+	press(a, "n")
+	r.Write(r.Slot(1), "late.txt", "late\n")
+	_, err := a.repo.Detach(a.ctx, "me/work", pool.RefuseChanges)
+	if err == nil || !strings.HasSuffix(err.Error(), "worktree has uncommitted changes (2 files)") {
+		t.Fatalf("err = %v", err)
+	}
+	if err := os.Remove(filepath.Join(r.Slot(1), "late.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.repo.Detach(a.ctx, "me/work", pool.RefuseChanges); err == nil || !strings.HasSuffix(err.Error(), "(1 file)") {
+		t.Fatalf("err = %v, want one file", err)
+	}
+}
+
 func TestDetachDiscardsOnlyWhenTheAnswerIsYes(t *testing.T) {
 	r := testrepo.New(t, 1)
 	dirtyBranch(r)

@@ -274,7 +274,11 @@ func (r *Repo) free(ctx context.Context, snap *Snapshot, branch, verb string, ch
 	case changes == StashChanges:
 		return detachStashing(ctx, freed, verb, branch, target, verb+" from "+slot.Name)
 	}
-	return Freed{}, fmt.Errorf("%s: %w (%d files)", branch, ErrDirty, status.Files)
+	files := "files"
+	if status.Files == 1 {
+		files = "file"
+	}
+	return Freed{}, fmt.Errorf("%s: %w (%d %s)", branch, ErrDirty, status.Files, files)
 }
 
 // detachKeeping detaches a worktree without forcing, so git refuses rather

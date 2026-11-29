@@ -200,14 +200,18 @@ func (p *stakePrompt) changesLine() string {
 		return ""
 	}
 	status, worktree := p.stake.Status, filepath.Base(p.stake.Worktree)
-	stash := " Press " + keys.Key(keymap.ModalStash) + " to stash them first."
+	stash := func(them string) string {
+		return " Press " + keys.Key(keymap.ModalStash) + " to stash " + them + " first."
+	}
 	switch {
 	case !status.Known():
-		return "dv has not read " + worktree + "'s status yet, so any uncommitted changes there are discarded." + stash
+		return "dv has not read " + worktree + "'s status yet, so any uncommitted changes there are discarded." + stash("them")
 	case status.Err != "":
-		return stWarn.Render("dv could not read "+worktree+"'s status ("+firstLine(status.Err)+").") + " Any uncommitted changes there are discarded." + stash
+		return stWarn.Render("dv could not read "+worktree+"'s status ("+firstLine(status.Err)+").") + " Any uncommitted changes there are discarded." + stash("them")
+	case status.Dirty && status.Files == 1:
+		return "1 uncommitted change is discarded." + stash("it")
 	case status.Dirty:
-		return plural(status.Files, "uncommitted change is", "uncommitted changes are") + " discarded." + stash
+		return fmt.Sprintf("%d uncommitted changes are discarded.", status.Files) + stash("them")
 	}
 	return ""
 }
