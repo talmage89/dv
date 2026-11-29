@@ -219,6 +219,38 @@ func TestUndoNeverAppliesAStashIntoAWorktreeWithChanges(t *testing.T) {
 	f.assertChanges(f.slot(1))
 }
 
+// A step that made its change but left part of it undone counts as done:
+// here the checkout of a parked branch goes back, but git cannot take the
+// park mark off. The undo says what it left, and its log entry names the
+// park it undid, since running it again would find the branch checked out
+// and change nothing.
+func TestAStepThatFailedPartwayCountsAsDone(t *testing.T) {
+	f := newFixture(t, 1)
+	ctx := context.Background()
+	f.branch("me/work")
+	if _, err := f.repo.Checkout(ctx, "me/work"); err != nil {
+		t.Fatal(err)
+	}
+	freed, err := f.repo.Park(ctx, "me/work", RefuseChanges)
+	if err != nil {
+		t.Fatal(err)
+	}
+	common := f.git(f.main, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	f.write(common, "config.lock", "")
+
+	entry := workEntry(ActionPark, freed)
+	undone, err := f.repo.Undo(ctx, entry)
+	if left := LeftBehind(err); len(left) != 1 || !strings.Contains(left[0], "still marked parked") {
+		t.Fatalf("err = %v, want it to say the park mark stayed", err)
+	}
+	if !slices.Equal(undone.Done, []UndoStep{CheckOutAgain}) || !slices.Equal(undone.Changed, []UndoStep{CheckOutAgain}) {
+		t.Fatalf("undone = %+v, want the checkout done and changed", undone)
+	}
+	if recorded, ok := entry.UndoEntry(undone); !ok || recorded.Kind != ActionCheckout || !recorded.Undoes.Equal(entry.Time) {
+		t.Fatalf("recorded %+v, %v; want the checkout, undoing the park", recorded, ok)
+	}
+}
+
 // Undoing a remove restores the branch at its commit, checks it out again
 // where it was, and applies its stash.
 func TestUndoingARemoveRestoresTheBranchAtItsCommit(t *testing.T) {
