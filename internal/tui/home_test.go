@@ -687,3 +687,13 @@ func TestHomeSaysItIsEmptyWholeAtEveryWidth(t *testing.T) {
 		}
 	}
 }
+
+// A help sheet of one section fills the first of its two columns rather
+// than leaving it empty.
+func TestOneHelpSectionFillsTheFirstColumn(t *testing.T) {
+	section := helpSection{"contexts", []hint{{"j", "move down"}, {"k", "move up"}}}
+	first, second := splitSections([]helpSection{section}, 40)
+	if len(first) != 1 || len(second) != 0 {
+		t.Fatalf("one section split into %d and %d", len(first), len(second))
+	}
+}

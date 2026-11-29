@@ -171,12 +171,8 @@ func (s *newBranchScreen) hints(a *App) []hint {
 	return []hint{{keys.Key(keymap.TextSubmit), "create & open"}, {keys.Key(keymap.NewBranchSwitch), "switch field"}, {keys.Key(keymap.TextCancel), "back"}}
 }
 
-func (s *newBranchScreen) help() []helpSection {
-	return []helpSection{{"new branch", []hint{
-		{keys.Keys(keymap.TextSubmit), "create the branch and open it (opens it if it already exists)"},
-		{keys.Keys(keymap.NewBranchSwitch), "switch between name and base"},
-		{keys.Keys(keymap.TextCancel), "back"},
-	}}}
-}
+// help is empty: ? types into the fields, so no key opens a help sheet, and
+// the hint row carries every key.
+func (s *newBranchScreen) help() []helpSection { return nil }
 
 func (s *newBranchScreen) title() string { return "new branch" }

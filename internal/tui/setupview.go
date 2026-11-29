@@ -372,14 +372,8 @@ func (s *setupScreen) hints(a *App) []hint {
 	}
 }
 
-func (s *setupScreen) help() []helpSection {
-	return []helpSection{{"Set up", []hint{
-		{keys.Keys(keymap.SetupNextField), "next field"},
-		{keys.Keys(keymap.SetupPrevField), "previous field"},
-		{keys.Keys(keymap.SetupNextChoice) + " / " + keys.Keys(keymap.SetupPrevChoice), "change the template or the number of worktrees"},
-		{keys.Keys(keymap.SetupSubmit), "set up, once the plan shows; nothing changes on disk before"},
-		{keys.Keys(keymap.SetupCancel), "back to the contexts"},
-	}}}
-}
+// help is empty: ? types into the fields, so no key opens a help sheet, and
+// the hint row carries every key.
+func (s *setupScreen) help() []helpSection { return nil }
 
 func (s *setupScreen) title() string { return "set up" }

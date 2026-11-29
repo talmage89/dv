@@ -229,12 +229,11 @@ func (p *pickerScreen) hints(a *App) []hint {
 	if _, ok := p.origin(); ok {
 		back = "back"
 	}
-	return []hint{
-		{keys.Pair(keymap.ListUp, keymap.ListDown), "move"},
-		{keys.Key(keymap.PickerOpen), "open"},
-		{keys.Key(keymap.PickerForget), "forget"},
-		{keys.Key(keymap.PickerBack), back},
+	hints := []hint{{keys.Pair(keymap.ListUp, keymap.ListDown), "move"}, {keys.Key(keymap.PickerOpen), "open"}}
+	if p.selected().kind == rowContext {
+		hints = append(hints, hint{keys.Key(keymap.PickerForget), "forget"})
 	}
+	return append(hints, hint{keys.Key(keymap.PickerBack), back})
 }
 
 func (p *pickerScreen) help() []helpSection {

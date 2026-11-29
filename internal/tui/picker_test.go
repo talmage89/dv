@@ -413,6 +413,22 @@ func TestAForgottenContextClosesOnceItsActionsEnd(t *testing.T) {
 	}
 }
 
+// The picker offers forgetting only on a row that is a context.
+func TestThePickerOffersForgetOnlyOnAContext(t *testing.T) {
+	_, unregistered := twoContexts(t)
+	a := newTestPicker(t, config.InRepository{Main: unregistered.Main})
+	p := a.top().(*pickerScreen)
+	forget := keys.Key(keymap.PickerForget) + " forget"
+	for range p.rows() {
+		row := p.selected()
+		hints := stripANSI(renderHints(a.hints(), 120))
+		if offered := strings.Contains(hints, forget); offered != (row.kind == rowContext) {
+			t.Errorf("on %s the hints are %q", row.key(), hints)
+		}
+		press(a, keys.Key(keymap.ListDown))
+	}
+}
+
 func TestPickerFitsEveryWidth(t *testing.T) {
 	_, unregistered := twoContexts(t)
 	a := newTestPicker(t, config.InRepository{Main: unregistered.Main})
