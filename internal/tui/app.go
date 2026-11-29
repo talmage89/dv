@@ -970,7 +970,12 @@ type step struct {
 	// shows. Two actions never work on one row at once.
 	row string
 	// verb marks the row until the step's work finishes, such as "parking".
+	// It is a bare verb, whose object is the row.
 	verb string
+	// object is the verb's object when it is not the row, as a set-up step
+	// on a context's row is "moving" "the clone to services/api"; it marks
+	// the row after the verb.
+	object string
 	// edits show the pool as the step will leave it.
 	edits []pool.Edit
 	// statuses show worktrees as the step will leave them.
@@ -1135,7 +1140,10 @@ func (a *App) runOp(requested action) tea.Cmd {
 // followed by whatever the pool says the work left behind.
 func cancelled(label string, cut step, failure error) error {
 	work := label
-	if cut.row != "" && cut.verb != "" {
+	switch {
+	case cut.verb != "" && cut.object != "":
+		work = cut.verb + " " + cut.object
+	case cut.verb != "" && cut.row != "":
 		work = cut.verb + " " + cut.row
 	}
 	left := pool.LeftBehind(failure)
@@ -1338,9 +1346,12 @@ func (a *App) workingLabel() string {
 }
 
 // rowVerb is the verb marking row while a step's work on it has yet to
-// finish.
+// finish, with its object when that is not the row.
 func (a *App) rowVerb(row string) (string, bool) {
 	if _, pending, busy := a.workOn(row); busy {
+		if pending.object != "" {
+			return pending.verb + " " + pending.object, true
+		}
 		return pending.verb, true
 	}
 	return "", false

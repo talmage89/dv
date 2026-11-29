@@ -443,7 +443,8 @@ func (p *pickerScreen) runSetUp(a *App, plan pool.SetupPlan, setup *pool.Setup) 
 	for _, setupStep := range setup.Steps() {
 		steps = append(steps, step{
 			row:             plan.Name,
-			verb:            setupStep.Label,
+			verb:            setupStep.Verb,
+			object:          setupStep.Object,
 			runsAfterCancel: true,
 			work: func(ctx context.Context) opResult {
 				res := opResult{err: setupStep.Do(ctx)}

@@ -156,7 +156,7 @@ func (s *session) setUp(flags setupFlags, source pool.SetupSource) int {
 	ctx, stop := signal.NotifyContext(s.ctx, os.Interrupt)
 	defer stop()
 	err = setup.Run(ctx, func(step pool.SetupStep) {
-		fmt.Println("  " + step.Label + "…")
+		fmt.Println("  " + step.Label() + "…")
 	})
 	for _, warning := range setup.Warnings() {
 		fmt.Fprintln(os.Stderr, "warning:", warning)

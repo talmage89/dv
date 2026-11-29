@@ -620,11 +620,15 @@ type Setup struct {
 
 // SetupStep is one step of a set-up, for a front end to show as it runs.
 type SetupStep struct {
-	// Label is what the step does, as progress shows it, with paths relative
-	// to the plan's base: "moving the clone to services/api".
-	Label string
-	Do    func(ctx context.Context) error
+	// Verb and Object say what the step does, with paths relative to the
+	// plan's base: "moving" and "the clone to services/api".
+	Verb, Object string
+	Do           func(ctx context.Context) error
 }
+
+// Label is what the step does, as progress shows it: "moving the clone to
+// services/api".
+func (s SetupStep) Label() string { return s.Verb + " " + s.Object }
 
 // Start readies the plan to be carried out. It refuses a plan with
 // problems.
@@ -659,24 +663,24 @@ func (s *Setup) Steps() []SetupStep {
 	var steps []SetupStep
 	switch source := s.plan.Source.(type) {
 	case NewClone:
-		steps = append(steps, SetupStep{Label: "cloning " + source.URL + " into " + s.relative(s.plan.Main), Do: s.cloneRepository})
+		steps = append(steps, SetupStep{Verb: "cloning", Object: source.URL + " into " + s.relative(s.plan.Main), Do: s.cloneRepository})
 	case ExistingClone:
 		if s.plan.Moved() {
 			steps = append(steps,
-				SetupStep{Label: "moving the clone to " + s.relative(s.plan.Main), Do: s.moveClone},
-				SetupStep{Label: "repairing the clone's worktrees", Do: s.repairWorktrees})
+				SetupStep{Verb: "moving", Object: "the clone to " + s.relative(s.plan.Main), Do: s.moveClone},
+				SetupStep{Verb: "repairing", Object: "the clone's worktrees", Do: s.repairWorktrees})
 		}
 	}
-	steps = append(steps, SetupStep{Label: "registering the context " + s.plan.Name, Do: s.register})
+	steps = append(steps, SetupStep{Verb: "registering", Object: "the context " + s.plan.Name, Do: s.register})
 	if !isDirectory(s.plan.Root) {
-		steps = append(steps, SetupStep{Label: "creating " + s.relative(s.plan.Root), Do: s.createPool})
+		steps = append(steps, SetupStep{Verb: "creating", Object: s.relative(s.plan.Root), Do: s.createPool})
 	}
 	added := s.plan.NewWorktrees()
 	for _, path := range added {
-		steps = append(steps, SetupStep{Label: "adding " + filepath.Base(path), Do: func(ctx context.Context) error { return s.addWorktree(ctx, path) }})
+		steps = append(steps, SetupStep{Verb: "adding", Object: filepath.Base(path), Do: func(ctx context.Context) error { return s.addWorktree(ctx, path) }})
 	}
 	if len(added) > 0 {
-		steps = append(steps, SetupStep{Label: "syncing .env and .claude", Do: s.syncWorktrees})
+		steps = append(steps, SetupStep{Verb: "syncing", Object: ".env and .claude", Do: s.syncWorktrees})
 	}
 
 	first := steps[0].Do
@@ -687,7 +691,7 @@ func (s *Setup) Steps() []SetupStep {
 		return first(ctx)
 	}
 	for i := range steps {
-		do, label := steps[i].Do, steps[i].Label
+		do, label := steps[i].Do, steps[i].Label()
 		steps[i].Do = func(ctx context.Context) error {
 			err := do(ctx)
 			var saidSo setupCancelled

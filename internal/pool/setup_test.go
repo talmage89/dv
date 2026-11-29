@@ -253,7 +253,7 @@ func TestAFailedRegistrationMovesTheCloneBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	var ran []string
-	err = setup.Run(context.Background(), func(step SetupStep) { ran = append(ran, step.Label) })
+	err = setup.Run(context.Background(), func(step SetupStep) { ran = append(ran, step.Label()) })
 	if err == nil || !strings.Contains(err.Error(), "dv moved the clone back to "+r.Main+", and nothing else changed") {
 		t.Fatalf("run: %v", err)
 	}
@@ -282,7 +282,7 @@ func TestAWorktreeThatCannotBeAddedLeavesTheContext(t *testing.T) {
 	}
 	ctx := context.Background()
 	for _, step := range setup.Steps() {
-		if strings.HasPrefix(step.Label, "adding dev-2") {
+		if strings.HasPrefix(step.Label(), "adding dev-2") {
 			if err := os.Chmod(plan.Root, 0o555); err != nil {
 				t.Fatal(err)
 			}
@@ -619,15 +619,15 @@ func TestACancelBeforeRegisteringMovesTheCloneBack(t *testing.T) {
 	steps := setup.Steps()
 	for _, step := range steps[:2] {
 		if err := step.Do(context.Background()); err != nil {
-			t.Fatalf("%s: %v", step.Label, err)
+			t.Fatalf("%s: %v", step.Label(), err)
 		}
 	}
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
 	err = steps[2].Do(cancelled)
-	if !strings.HasPrefix(steps[2].Label, "registering") || err == nil || !errors.Is(err, context.Canceled) ||
+	if !strings.HasPrefix(steps[2].Label(), "registering") || err == nil || !errors.Is(err, context.Canceled) ||
 		!strings.Contains(err.Error(), "set-up was cancelled. dv moved the clone back to "+r.Main+", and nothing else changed") {
-		t.Fatalf("%s: %v", steps[2].Label, err)
+		t.Fatalf("%s: %v", steps[2].Label(), err)
 	}
 	if _, registered := setup.Context(); registered {
 		t.Fatal("registered after the cancel")

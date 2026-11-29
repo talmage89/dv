@@ -648,6 +648,10 @@ func TestACancelledStepNamesItsWorkAndWhatItLeft(t *testing.T) {
 	}
 	parking := a.runOp(action{label: "parking me/x", steps: []step{{row: "me/x", verb: "parking", work: stopped("")}}})
 	sweeping := a.runOp(action{label: "sweeping", steps: []step{{row: "me/y", verb: "sweeping", work: stopped("dev-2 still holds it")}}})
+	moving := a.runOp(action{label: "setting up api", steps: []step{{row: "api", verb: "moving", object: "the clone to services/api", work: stopped("")}}})
+	if verb, _ := a.rowVerb("api"); verb != "moving the clone to services/api" {
+		t.Errorf("the set-up's row reads %q", verb)
+	}
 
 	a.cancelActions()
 	if got := mustFind[stepDoneMsg](t, parking).res.err.Error(); got != "cancelled parking me/x" {
@@ -655,6 +659,9 @@ func TestACancelledStepNamesItsWorkAndWhatItLeft(t *testing.T) {
 	}
 	if got := mustFind[stepDoneMsg](t, sweeping).res.err.Error(); got != "cancelled sweeping me/y: dev-2 still holds it" {
 		t.Errorf("the cancelled sweep failed with %q", got)
+	}
+	if got := mustFind[stepDoneMsg](t, moving).res.err.Error(); got != "cancelled moving the clone to services/api" {
+		t.Errorf("the cancelled set-up step failed with %q", got)
 	}
 }
 
