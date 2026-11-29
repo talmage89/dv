@@ -2,9 +2,11 @@ package tui
 
 import (
 	"context"
+	"image/color"
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -138,6 +140,43 @@ func TestThePickerHeaderIsDrawnAsHomesIs(t *testing.T) {
 		if got := stripANSI(a.renderHeader(test.width)); got != test.want {
 			t.Errorf("at %d columns the header is %q, want %q", test.width, got, test.want)
 		}
+	}
+}
+
+// The picker starts from home's constructor: dark until the terminal says
+// otherwise, following its answer, and showing the upgrade notice over the
+// list until a key closes it.
+func TestThePickerStartsAsHomeDoes(t *testing.T) {
+	twoContexts(t)
+	a, err := newPickerApp(context.Background(), config.Elsewhere{}, Options{Version: "test", CanCD: true, Notice: []string{"dv moved its settings"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.cancel)
+	a.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	if !a.darkBackground {
+		t.Error("the picker does not take the background for dark before the terminal answers")
+	}
+	asks := false
+	for _, cmd := range a.Init()().(tea.BatchMsg) {
+		asks = asks || reflect.ValueOf(cmd).Pointer() == reflect.ValueOf(tea.RequestBackgroundColor).Pointer()
+	}
+	if !asks {
+		t.Error("the picker does not ask the terminal for its background color")
+	}
+	if _, ok := a.top().(*noticeScreen); !ok {
+		t.Fatalf("the picker opens on %T, want the upgrade notice", a.top())
+	}
+	if screen := assertFrame(t, a); !strings.Contains(screen, "dv moved its settings") || !strings.Contains(lineWith(t, screen, "dv  ›"), "upgrade") {
+		t.Fatalf("the notice does not show over the picker:\n%s", screen)
+	}
+	a.Update(tea.BackgroundColorMsg{Color: color.White})
+	if a.darkBackground {
+		t.Error("the picker kept a dark background after the terminal said it is light")
+	}
+	press(a, "x")
+	if _, ok := a.top().(*pickerScreen); !ok {
+		t.Fatalf("a key on the notice left %T on top, want the picker", a.top())
 	}
 }
 
