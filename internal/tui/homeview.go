@@ -156,10 +156,15 @@ func (h *homeScreen) visibleList(a *App, rows []row, w, height int) []string {
 // the selected row.
 func (h *homeScreen) listLines(a *App, rows []row, w int) ([]string, int) {
 	if len(rows) == 0 {
+		empty := "No matches."
 		if h.query() == "" {
-			return []string{stMuted.Render(nameIndent(a) + "No branches checked out. Type or paste a branch name, or press " + keys.Key(keymap.HomeNew) + ".")}, -1
+			empty = "No branches checked out. Type or paste a branch name, or press " + keys.Key(keymap.HomeNew) + "."
 		}
-		return []string{stMuted.Render(nameIndent(a) + "No matches.")}, -1
+		var lines []string
+		for _, line := range wrap(empty, w-nameCol(a)) {
+			lines = append(lines, stMuted.Render(nameIndent(a)+line))
+		}
+		return lines, -1
 	}
 	var lines []string
 	selectedLine := -1

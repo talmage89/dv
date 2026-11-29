@@ -39,13 +39,7 @@ type Options struct {
 type Result struct {
 	Exit Exit   // how the interface ended
 	CD   string // with ExitCD, the directory the shell should change into
-	// Context is, with ExitOpen, the context whose home screen opens next.
-	Context config.Context
-	// ChangeInto is, with ExitOpen, where the shell changes into once dv
-	// ends, unless a later screen opens a worktree: set-up moved the clone
-	// out from under the shell, or cloned a new one. Empty when it stays.
-	ChangeInto string
-	Note       string // what happened, and failures no screen showed, for stderr after the screen clears
+	Note string // what happened, and failures no screen showed, for stderr after the screen clears
 }
 
 // Exit is how the interface ended, which tells the command line what to do
@@ -57,12 +51,6 @@ const (
 	ExitQuit Exit = iota
 	// ExitCD ends dv in Result.CD.
 	ExitCD
-	// ExitPicker asks the command line to open the context picker, as the
-	// home screen's contexts key does.
-	ExitPicker
-	// ExitOpen asks the command line to open Result.Context's home screen,
-	// as choosing a context in the picker does.
-	ExitOpen
 )
 
 // Run starts the TUI and blocks until it exits. Asked to quit while actions
@@ -105,20 +93,15 @@ func (a *App) closed(err error) (Result, error) {
 	if err != nil {
 		return Result{}, errors.Join(append([]error{err}, a.unseenFailures...)...)
 	}
-	if a.inContext() {
-		a.repo.SaveCache(pool.Cache{Statuses: a.observed.statuses, Sessions: a.sessions})
-	}
+	a.closeContext()
 	return a.result(), nil
 }
 
-// result is how the interface ended. Quitting while a set-up still has the
-// shell change directory ends in that directory.
+// result is how the interface ended. Quitting after a set-up moved the clone
+// out from under the shell ends in the clone's new place.
 func (a *App) result() Result {
 	res := Result{Exit: a.exit, CD: a.cdTarget, Note: a.exitNoteLines()}
-	switch {
-	case a.exit == ExitOpen:
-		res.Context, res.ChangeInto = a.opened, a.changeInto
-	case a.exit == ExitQuit && a.changeInto != "":
+	if a.exit == ExitQuit && a.changeInto != "" {
 		res.Exit, res.CD = ExitCD, a.changeInto
 	}
 	return res
@@ -130,12 +113,68 @@ type App struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	opts   Options
-	cfg    *config.Config
-	repo   *pool.Repo
-	home   string // $HOME, for abbreviating paths
+	// cfg is the open context's settings, or outside every context the
+	// settings for all contexts.
+	cfg  *config.Config
+	home string // $HOME, for abbreviating paths
 	// now is the time a key arrives, by which a prompt or screen opened by
 	// a key decides whether it listens yet.
 	now func() time.Time
+
+	// contextState is the open context's, all zero outside every context.
+	contextState
+	// contextsOpened numbers the contexts the interface has opened, so the
+	// report of background work for a context since closed is dropped (see
+	// bound).
+	contextsOpened int
+	agents         bool // an agent runtime is installed, so the home list shows the sessions column
+
+	w, h  int
+	stack []screen
+	modal *modal
+	// typedOpen guards the screen on top while typing may have opened it.
+	typedOpen *typedOpen
+	toast     *toast
+	spinner   spinner.Model
+
+	actions        []*runningAction
+	actionsStarted int
+	running        sync.WaitGroup // action work in flight, which Run waits for
+
+	exit     Exit
+	cdTarget string
+	exitNote string
+	// changeInto is where a set-up the picker ran has the shell change into
+	// once dv ends, from its steps' results.
+	changeInto string
+	// leaving is set once a request to quit, or to open another context, is
+	// held for actions still working; opensNext is that context, nil for a
+	// quit. cancelling is set once ctrl+c has cancelled the actions, and
+	// closedEarly once a further ctrl+c has closed the interface without
+	// waiting for them to end.
+	leaving, cancelling, closedEarly bool
+	opensNext                        *config.Context
+	// unseenFailures came while the interface waited to quit or after it
+	// closed, so dv prints them when it exits.
+	unseenFailures []error
+
+	spinning  bool
+	animating bool // the gradient animation loop is scheduled
+	blurred   bool // the terminal reported losing focus
+	// darkBackground is whether the terminal's background is dark, as it
+	// reports when asked; dark until it answers.
+	darkBackground bool
+}
+
+// contextState is everything the open context owns: its repository, what
+// dv has read of its pool, and the background work that keeps that up to
+// date. Closing the context zeroes it.
+type contextState struct {
+	repo *pool.Repo
+	// background is what every background read of the open context's pool
+	// runs under; closing the context ends it with stopBackground.
+	background     context.Context
+	stopBackground context.CancelFunc
 
 	// observed is the pool as git last reported it. snap and statuses are
 	// what screens show: observed with every running action's prediction
@@ -152,54 +191,28 @@ type App struct {
 	statusPasses  int             // status passes requested so far, which numbers them
 	fresh         map[string]bool // statuses computed during this session
 	sessions      map[string][]pool.Session
-	agents        bool // an agent runtime is installed, so the home list shows the sessions column
 	issues        []pool.SyncIssue
 
-	w, h  int
-	stack []screen
-	modal *modal
-	// typedOpen guards the screen on top while typing may have opened it.
-	typedOpen *typedOpen
-	toast     *toast
-	spinner   spinner.Model
+	// filesApart counts, for a free worktree's HEAD and a commit a checkout
+	// might put there, the files that differ, as the background measures of
+	// nearness found them; refCommits are the commits the base and the jump
+	// places' refs pointed at when last resolved, which is still to do again
+	// unless refsResolved. measuring is set while a measure runs.
+	filesApart   map[pool.CommitPair]int
+	refCommits   map[string]string
+	refsResolved bool
+	measuring    bool
 
 	// sweep is the sweep under way, kept from its start until it ends, on
 	// screen or not.
 	sweep *sweepScreen
 
-	actions        []*runningAction
-	actionsStarted int
-	running        sync.WaitGroup // action work in flight, which Run waits for
 	fetching       bool
 	lastFetch      time.Time
 	fetchErr       string
 	statusPending  int
 	lastStatusPass time.Time
 	syncing        bool
-
-	exit     Exit
-	cdTarget string
-	exitNote string
-	// opened is the context the picker chose, with ExitOpen.
-	opened config.Context
-	// changeInto is where a set-up the picker ran has the shell change into
-	// once dv ends, from its steps' results.
-	changeInto string
-	// quitting is set once a request to quit is held for actions still
-	// working, cancelling once ctrl+c has cancelled them, and closedEarly
-	// once a further ctrl+c has closed the interface without waiting for
-	// them to end.
-	quitting, cancelling, closedEarly bool
-	// unseenFailures came while the interface waited to quit or after it
-	// closed, so dv prints them when it exits.
-	unseenFailures []error
-
-	spinning  bool
-	animating bool // the gradient animation loop is scheduled
-	blurred   bool // the terminal reported losing focus
-	// darkBackground is whether the terminal's background is dark, as it
-	// reports when asked; dark until it answers.
-	darkBackground bool
 }
 
 // newApp is the interface open on repo's context, on its home screen.
@@ -208,16 +221,90 @@ func newApp(ctx context.Context, cfg *config.Config, repo *pool.Repo, opts Optio
 	if err != nil {
 		return nil, err
 	}
-	cache := repo.LoadCache()
 	a := newAppShowing(ctx, cfg, opts, newHome())
+	a.takeContext(repo, snap)
+	return a, nil
+}
+
+// takeContext makes repo the open context, snap being what git last
+// reported of its pool, starting from the statuses and sessions its cache
+// kept from the last time it was open.
+func (a *App) takeContext(repo *pool.Repo, snap *pool.Snapshot) {
+	cache := repo.LoadCache()
+	a.contextsOpened++
 	a.repo = repo
+	a.background, a.stopBackground = context.WithCancel(a.ctx)
 	a.fresh = map[string]bool{}
+	a.filesApart = map[pool.CommitPair]int{}
 	a.sessions = cache.Sessions
-	a.agents = agentRuntimeInstalled()
 	a.observed.snap, a.observed.statuses, a.observed.passes = snap, cache.Statuses, map[string]int{}
 	a.reshow()
 	a.pruneCache()
-	return a, nil
+}
+
+// switchTo closes the open context, if any, and opens dvContext's home
+// screen in its place, all in this one interface, so the screen changes
+// without clearing. It reads the pool before the home screen shows it, as
+// starting dv does. A context that cannot open leaves everything as it was
+// and says why.
+func (a *App) switchTo(dvContext config.Context) tea.Cmd {
+	repo, err := pool.Open(a.ctx, dvContext)
+	if err != nil {
+		a.notify(levelError, err.Error())
+		return nil
+	}
+	snap, err := repo.Snapshot(a.ctx)
+	if err != nil {
+		a.notify(levelError, err.Error())
+		return nil
+	}
+	// Recency only orders the contexts dv lists, so failing to record it is
+	// not worth failing the open.
+	_ = dvContext.MarkOpened()
+	a.closeContext()
+	a.cfg = repo.Config
+	a.stack, a.typedOpen = []screen{newHome()}, nil
+	a.takeContext(repo, snap)
+	return tea.Batch(a.watchPool(), a.startAnimation())
+}
+
+// closeContext closes the open context once no action works in it: it keeps
+// the statuses and sessions read for the next time the context opens, ends
+// the background reads of its pool, and forgets the rest. What those reads
+// report from then on is dropped.
+func (a *App) closeContext() {
+	if !a.inContext() {
+		return
+	}
+	a.repo.SaveCache(pool.Cache{Statuses: a.observed.statuses, Sessions: a.sessions})
+	a.stopBackground()
+	if a.sweep != nil {
+		a.sweep.cancel()
+	}
+	// Every action has ended; the ones still listed only wait for reads of
+	// this pool to replace their predictions.
+	a.actions = nil
+	a.contextState = contextState{}
+}
+
+// contextMsg is the report of background work for the opened-th context the
+// interface opened.
+type contextMsg struct {
+	opened int
+	msg    tea.Msg
+}
+
+// bound ties cmd to the open context: its report reaches the screens only
+// while that context is still open.
+func (a *App) bound(cmd tea.Cmd) tea.Cmd { return boundTo(a.contextsOpened, cmd) }
+
+// boundTo ties cmd to the opened-th context, for work that reports more
+// than once.
+func boundTo(opened int, cmd tea.Cmd) tea.Cmd {
+	if cmd == nil {
+		return nil
+	}
+	return func() tea.Msg { return contextMsg{opened: opened, msg: cmd()} }
 }
 
 // newAppShowing is the interface with root as its only screen, open on no
@@ -235,6 +322,7 @@ func newAppShowing(ctx context.Context, cfg *config.Config, opts Options, root s
 		stack:   []screen{root},
 		spinner: spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(plain)),
 
+		agents:         agentRuntimeInstalled(),
 		darkBackground: true,
 	}
 	if len(opts.Notice) > 0 {
@@ -292,7 +380,7 @@ func (a *App) watchPool() tea.Cmd {
 	if !a.inContext() {
 		return nil
 	}
-	return tea.Batch(a.loadSessions(), a.refreshStatuses(nil), a.maybeFetch(false), a.syncCmd(pool.SyncAuto))
+	return tea.Batch(a.loadSessions(), a.refreshStatuses(nil), a.maybeFetch(false), a.syncCmd(pool.SyncAuto), a.measureNearness())
 }
 
 // rereadPool reads an open context's worktrees and sessions again. Outside
@@ -352,7 +440,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // active reports whether anything shown with a spinner is in progress.
 func (a *App) active() bool {
-	if a.working() > 0 || a.fetching || a.statusPending > 0 || a.syncing {
+	if a.working() > 0 || a.fetching || a.checkingWorktrees() || a.syncing {
 		return true
 	}
 	if an, ok := a.top().(interface{ animating() bool }); ok {
@@ -410,9 +498,12 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case snapshotMsg:
 		if msg.err != nil {
 			a.notify(levelError, "dv could not read the pool again: "+msg.err.Error())
-		} else {
-			a.observeSnapshot(msg.snap, msg.read)
+			return a, nil
 		}
+		a.observeSnapshot(msg.snap, msg.read)
+		return a, a.measureNearness()
+	case nearnessMeasuredMsg:
+		a.tookNearness(msg)
 	case statusMsg:
 		a.observeStatus(msg.path, msg.st, msg.pass)
 		a.fresh[msg.path] = true
@@ -430,7 +521,7 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.fetchErr = msg.err.Error()
 			return a, a.routeSweep(msg)
 		}
-		a.fetchErr = ""
+		a.fetchErr, a.refsResolved = "", false
 		return a, tea.Batch(a.reloadSnapshot(), a.routeSweep(msg))
 	case sweepFetchMsg, sweepListMsg, sweepCloseMsg:
 		return a, a.routeSweep(msg)
@@ -452,17 +543,25 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 	case configSavedMsg:
 		return a, a.takeSettings(msg)
-	case contextsLoadedMsg, contextsCountedMsg:
-		// They belong to the picker, the root screen outside every context,
-		// which takes them even under the set-up screen.
-		return a, a.stack[0].update(a, msg)
+	case contextsLoadedMsg:
+		// Each belongs to the picker that asked, which takes it even under
+		// the set-up screen or once closed.
+		return a, msg.picker.update(a, msg)
+	case contextsCountedMsg:
+		return a, msg.picker.update(a, msg)
+	case contextMsg:
+		if msg.opened != a.contextsOpened {
+			return a, nil // from a context since closed
+		}
+		return a.update(msg.msg)
 	case quitHeldMsg:
-		a.quitting, a.modal = true, nil
+		// A quit wins over opening another context.
+		a.leaving, a.modal, a.opensNext = true, nil, nil
 		return a, nil
 	case tea.KeyPressMsg:
-		if a.quitting {
+		if a.leaving {
 			if msg.String() == "ctrl+c" {
-				return a, a.interruptQuitting()
+				return a, a.interruptLeaving()
 			}
 			return a, nil
 		}
@@ -484,12 +583,12 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return a, a.forward(msg)
 }
 
-// interruptQuitting answers ctrl+c while dv waits to quit for actions'
-// work. The first cancels the work. Work outside git, such as asking an
-// agent runtime for its sessions, may not end when cancelled, so a further
-// one closes the interface at once, and Run waits for the work with the
-// terminal back to normal.
-func (a *App) interruptQuitting() tea.Cmd {
+// interruptLeaving answers ctrl+c while dv waits for actions' work to quit
+// or to open another context. The first cancels the work. Work outside git,
+// such as asking an agent runtime for its sessions, may not end when
+// cancelled, so a further one closes the interface at once, and Run waits
+// for the work with the terminal back to normal.
+func (a *App) interruptLeaving() tea.Cmd {
 	if !a.cancelling {
 		a.cancelling = true
 		a.cancelActions()
@@ -553,7 +652,7 @@ func (a *App) hints() []hint {
 	switch {
 	case a.cancelling:
 		return []hint{{"ctrl+c", "quit now"}}
-	case a.quitting:
+	case a.leaving:
 		return []hint{{"ctrl+c", "cancel"}}
 	case a.modal != nil:
 		return a.modal.hints(a.now(), a.w-4)
@@ -566,7 +665,7 @@ func (a *App) hints() []hint {
 // renderHeader is a breadcrumb (dv, the context, the current screen) with
 // the pool's counts on the right, shortened to fit.
 func (a *App) renderHeader(w int) string {
-	if !a.inContext() {
+	if !a.inContext() || a.pickerOpen() {
 		return a.renderPickerHeader(w)
 	}
 	title := stBold.Render("dv") + "  " + a.repo.Name()
@@ -634,8 +733,8 @@ func (a *App) renderStatus(w int) string {
 	left := ""
 	provider, hasStatus := a.top().(statusProvider)
 	switch {
-	case a.quitting:
-		left = a.quittingStatus()
+	case a.leaving:
+		left = a.leavingStatus()
 	case a.toast != nil:
 		left = a.toast.render()
 	case hasStatus:
@@ -643,7 +742,7 @@ func (a *App) renderStatus(w int) string {
 	}
 	var right []string
 	switch {
-	case a.quitting && a.working() > 0:
+	case a.leaving && a.working() > 0:
 		right = append(right, a.spinner.View()) // the left side names the work
 	case a.working() == 1:
 		right = append(right, a.spinner.View()+" "+a.workingLabel())
@@ -651,13 +750,13 @@ func (a *App) renderStatus(w int) string {
 		right = append(right, a.spinner.View()+fmt.Sprintf(" %d actions running", a.working()))
 	case a.fetching:
 		right = append(right, a.spinner.View()+" fetching")
-	case a.statusPending > 0:
+	case a.checkingWorktrees():
 		right = append(right, a.spinner.View()+" checking worktrees")
 	case a.syncing:
 		right = append(right, a.spinner.View()+" syncing")
 	}
 	shows := ""
-	if a.inContext() { // the log screen, which lists them, opens from home
+	if a.inContext() && !a.pickerOpen() { // the log screen, which lists them, opens from home
 		shows = stMuted.Render(", " + keys.Key(keymap.HomeLog) + " shows")
 	}
 	switch {
@@ -672,22 +771,27 @@ func (a *App) renderStatus(w int) string {
 	// activity, which the row's spinner still marks; the screen's resting
 	// status stays up, so it yields to the activity instead.
 	place := spread
-	if a.quitting || a.toast != nil {
+	if a.leaving || a.toast != nil {
 		place = spreadOrLeft
 	}
 	return "  " + place(left, strings.Join(right, "  "), w-4) + "  "
 }
 
-// quittingStatus says what quitting waits for, and how to stop waiting.
-func (a *App) quittingStatus() string {
+// leavingStatus says what quitting, or opening another context, waits for,
+// and how to stop waiting.
+func (a *App) leavingStatus() string {
 	work, them, stops := a.workingLabel(), "it", "it stops"
 	if count := a.working(); count > 1 {
 		work, them, stops = plural(count, "action", "actions"), "them", "they stop"
 	}
-	if a.cancelling {
-		return "Cancelled " + work + "; quitting once " + stops + "…" + stMuted.Render(" · ctrl+c quits now")
+	leaving, after := "quitting", "Quitting after "
+	if a.opensNext != nil {
+		leaving, after = "opening "+a.opensNext.Name(), "Opening "+a.opensNext.Name()+" after "
 	}
-	return "Quitting after " + work + stMuted.Render(" · ctrl+c cancels "+them)
+	if a.cancelling {
+		return "Cancelled " + work + "; " + leaving + " once " + stops + "…" + stMuted.Render(" · ctrl+c quits now")
+	}
+	return after + work + stMuted.Render(" · ctrl+c cancels "+them)
 }
 
 // notify shows a transient message in the status line.
@@ -715,11 +819,11 @@ func (a *App) refuseWithoutShellIntegration() bool {
 	return true
 }
 
-// openPicker quits the TUI, asking the command line to open the context
-// picker.
+// openPicker opens the context picker over home. The open context stays
+// open under it, actions and background reads included, until the picker
+// opens another.
 func (a *App) openPicker() tea.Cmd {
-	a.exit = ExitPicker
-	return tea.Quit
+	return a.push(newPicker(a.ctx, config.InContext{Context: a.repo.Context}))
 }
 
 // quitHeldMsg is a request to quit that holdQuit held back.
@@ -786,11 +890,11 @@ type snapshotMsg struct {
 // requested, so one that arrives after a later one is ignored.
 func (a *App) reloadSnapshot() tea.Cmd {
 	a.snapshotReads++
-	repo, ctx, read := a.repo, a.ctx, a.snapshotReads
-	return func() tea.Msg {
+	repo, ctx, read := a.repo, a.background, a.snapshotReads
+	return a.bound(func() tea.Msg {
 		snap, err := repo.Snapshot(ctx)
 		return snapshotMsg{snap: snap, read: read, err: err}
-	}
+	})
 }
 
 // observeSnapshot takes snap, from snapshot read number read, as what git
@@ -842,8 +946,8 @@ func (a *App) loadSessions() tea.Cmd {
 	for _, s := range a.snap.All() {
 		paths = append(paths, s.Path)
 	}
-	ctx := a.ctx
-	return func() tea.Msg { return sessionsMsg{sessions: pool.Sessions(ctx, paths)} }
+	ctx := a.background
+	return a.bound(func() tea.Msg { return sessionsMsg{sessions: pool.Sessions(ctx, paths)} })
 }
 
 type statusMsg struct {
@@ -869,20 +973,20 @@ func (a *App) refreshStatuses(paths []string) tea.Cmd {
 	a.statusPending++
 	a.statusPasses++
 	ch := make(chan statusMsg, len(paths))
-	ctx, pass := a.ctx, a.statusPasses
+	ctx, pass, opened := a.background, a.statusPasses, a.contextsOpened
 	go func() {
 		pool.StatusAll(ctx, paths, func(path string, status pool.Status) { ch <- statusMsg{path: path, st: status, pass: pass} })
 		close(ch)
 	}()
 	var wait tea.Cmd
-	wait = func() tea.Msg {
+	wait = boundTo(opened, func() tea.Msg {
 		m, ok := <-ch
 		if !ok {
 			return statusDoneMsg{}
 		}
 		m.next = wait
 		return m
-	}
+	})
 	return wait
 }
 
@@ -923,11 +1027,11 @@ func (a *App) maybeFetch(force bool) tea.Cmd {
 	}
 	a.fetching = true
 	repo := a.repo
-	ctx, cancel := context.WithTimeout(a.ctx, 60*time.Second)
-	return func() tea.Msg {
+	ctx, cancel := context.WithTimeout(a.background, 60*time.Second)
+	return a.bound(func() tea.Msg {
 		defer cancel()
 		return fetchDoneMsg{err: repo.Fetch(ctx)}
-	}
+	})
 }
 
 type syncDoneMsg struct {
@@ -958,10 +1062,10 @@ func (a *App) syncPaths(paths []string, mode pool.SyncMode) tea.Cmd {
 		return nil
 	}
 	a.syncing = true
-	repo, ctx := a.repo, a.ctx
-	return func() tea.Msg {
+	repo, ctx := a.repo, a.background
+	return a.bound(func() tea.Msg {
 		return syncDoneMsg{report: repo.Sync(ctx, paths, mode), force: mode == pool.SyncForce}
-	}
+	})
 }
 
 // --- actions -------------------------------------------------------------------
@@ -1098,7 +1202,7 @@ type stepDoneMsg struct {
 
 // runOp starts the requested action. Its predictions show at once, and its
 // work starts in the background straight away, under a context of its own
-// that ctrl+c cancels while dv waits to quit; quitting otherwise waits for
+// that ctrl+c cancels while dv waits to quit; leaving otherwise waits for
 // every step. An action with a step on a row that another action has yet to
 // finish with is refused, and so is one without steps; runOp returns nil for
 // either. The pool takes turns where actions share state.
@@ -1201,7 +1305,7 @@ func (a *App) stepDone(msg stepDoneMsg) tea.Cmd {
 	if res.err != nil {
 		ran.edits, ran.statuses = nil, nil
 		a.notify(levelError, res.err.Error())
-		if a.quitting {
+		if a.leaving && a.opensNext == nil {
 			a.unseenFailures = append(a.unseenFailures, res.err)
 		}
 	} else {
@@ -1225,15 +1329,50 @@ func (a *App) stepDone(msg stepDoneMsg) tea.Cmd {
 	if msg.last && running.done != nil {
 		cmds = append(cmds, running.done(a, running.results))
 	}
-	// Once dv is quitting, how it quits is already decided.
-	if res.err == nil && res.cd != "" && !a.quitting {
+	// Once dv is leaving, where it goes is already decided; with the picker
+	// open, the person has moved on from the worktree the step opens.
+	if res.err == nil && res.cd != "" && !a.leaving && !a.pickerOpen() {
 		a.exitNote = res.toast
 		cmds = append(cmds, a.open(res.cd))
 	}
-	if a.quitting && a.working() == 0 {
-		cmds = append(cmds, tea.Quit)
+	if a.leaving && a.working() == 0 {
+		cmds = append(cmds, a.leave())
 	}
 	return tea.Batch(append(cmds, msg.next)...)
+}
+
+// leave does what dv waited for its actions' work to end to do: open
+// another context, or quit.
+func (a *App) leave() tea.Cmd {
+	next := a.opensNext
+	if next == nil {
+		return tea.Quit
+	}
+	a.leaving, a.cancelling, a.opensNext = false, false, nil
+	return a.switchTo(*next)
+}
+
+// checkingWorktrees reports whether a status pass of the open context, or a
+// count of the contexts the picker asked for, is still out.
+func (a *App) checkingWorktrees() bool {
+	if a.statusPending > 0 {
+		return true
+	}
+	at := a.pickerAt()
+	return at >= 0 && a.stack[at].(*pickerScreen).checkingWorktrees()
+}
+
+// pickerOpen reports whether the context picker is open, on top or under a
+// screen it opened.
+func (a *App) pickerOpen() bool { return a.pickerAt() >= 0 }
+
+// pickerAt is where the context picker is on the screen stack, or -1 while
+// it is not open.
+func (a *App) pickerAt() int {
+	return slices.IndexFunc(a.stack, func(open screen) bool {
+		_, picker := open.(*pickerScreen)
+		return picker
+	})
 }
 
 // cancelActions cancels the work of every action still working.

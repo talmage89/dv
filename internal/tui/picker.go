@@ -17,12 +17,11 @@ import (
 	"github.com/talmage89/dv/keymap"
 )
 
-// RunPicker opens the context picker and blocks until it exits. start is
-// where dv stands: in a context when the picker opened from that context's
-// home screen, so going back returns there; in a clone that is not a
-// context yet, which the picker offers to set up first; or elsewhere. It
-// ends with ExitOpen on the chosen context, or ExitQuit, or ExitCD when a
-// set-up it ran moved the shell's directory.
+// RunPicker opens the interface outside every context, on the context
+// picker, and blocks until it exits, as Run does. start is where dv stands:
+// in a clone that is not a context yet, which the picker offers to set up
+// first, or elsewhere. Opening a context shows its home screen in the same
+// interface.
 func RunPicker(ctx context.Context, start config.Location, opts Options, progOpts ...tea.ProgramOption) (Result, error) {
 	app, err := newPickerApp(ctx, start, opts)
 	if err != nil {
@@ -39,14 +38,23 @@ func newPickerApp(ctx context.Context, start config.Location, opts Options) (*Ap
 	if err != nil {
 		return nil, err
 	}
+	return newAppShowing(ctx, shared, opts, newPicker(ctx, start)), nil
+}
+
+// newPicker is the picker for where dv stands, start, with the contexts
+// read; their counts come in the background once it opens.
+func newPicker(ctx context.Context, start config.Location) *pickerScreen {
 	picker := &pickerScreen{start: start}
 	picker.take(loadContexts(ctx, start))
-	return newAppShowing(ctx, shared, opts, picker), nil
+	return picker
 }
 
 // pickerScreen lists the contexts dv knows, most recently opened first, to
 // open one, forget one, or set a repository up as a new one.
 type pickerScreen struct {
+	// start is where dv stood when the picker opened: in the open context,
+	// when it opened over that context's home screen, so going back returns
+	// there; in a clone that is not a context yet; or elsewhere.
 	start      config.Location
 	contexts   []listedContext
 	details    map[string]contextDetails // by context name, read in the background
@@ -58,8 +66,8 @@ type pickerScreen struct {
 	settingUp []pool.SetupPlan
 	loadErr   error // why the list could not be read
 	// countsAsked numbers each count of the contexts, so an older one never
-	// replaces a newer.
-	countsAsked int
+	// replaces a newer; counting is how many are still out.
+	countsAsked, counting int
 	// setUpFailure is why the last set-up failed, which the message line
 	// may be too narrow to say, until another starts.
 	setUpFailure string
@@ -94,9 +102,13 @@ type contextList struct {
 	err          error
 }
 
-type contextsLoadedMsg struct{ list contextList }
+type contextsLoadedMsg struct {
+	picker *pickerScreen // the picker that asked
+	list   contextList
+}
 
 type contextsCountedMsg struct {
+	picker  *pickerScreen // the picker that asked
 	details map[string]contextDetails
 	asked   int // which count of the contexts it is
 }
@@ -188,16 +200,22 @@ func (p *pickerScreen) take(list contextList) {
 func (p *pickerScreen) init(a *App) tea.Cmd { return p.count(a) }
 
 func (p *pickerScreen) count(a *App) tea.Cmd {
-	a.statusPending++
+	p.counting++
 	p.countsAsked++
 	ctx, contexts, asked := a.ctx, slices.Clone(p.contexts), p.countsAsked
-	return func() tea.Msg { return contextsCountedMsg{details: countContexts(ctx, contexts), asked: asked} }
+	return func() tea.Msg {
+		return contextsCountedMsg{picker: p, details: countContexts(ctx, contexts), asked: asked}
+	}
 }
+
+// checkingWorktrees reports whether counts the picker asked for are still
+// out, which the activity line shows as checking worktrees.
+func (p *pickerScreen) checkingWorktrees() bool { return p.counting > 0 }
 
 // reload reads the list again in the background, then counts it.
 func (p *pickerScreen) reload(a *App) tea.Cmd {
 	ctx, start := a.ctx, p.start
-	return func() tea.Msg { return contextsLoadedMsg{list: loadContexts(ctx, start)} }
+	return func() tea.Msg { return contextsLoadedMsg{picker: p, list: loadContexts(ctx, start)} }
 }
 
 // pickerRowKind is what a picker row offers.
@@ -308,7 +326,7 @@ func (p *pickerScreen) update(a *App, msg tea.Msg) tea.Cmd {
 		p.take(msg.list)
 		return p.count(a)
 	case contextsCountedMsg:
-		a.statusPending--
+		p.counting--
 		if msg.asked == p.countsAsked {
 			p.details = msg.details
 		}
@@ -391,11 +409,21 @@ func cloneMissing(name, main, home string) string {
 		name, tildify(main, home), keys.Key(keymap.PickerForget), name)
 }
 
-// openContext quits the picker, asking the command line to open dvContext's
-// home screen. A set-up running holds the quit until it ends.
+// openContext opens dvContext's home screen. The open context's own home is
+// under the picker, so it only closes the picker. Any other context takes
+// the open one's place once every action still working has ended, as a
+// quit waits for them (see holdQuit).
 func openContext(a *App, dvContext config.Context) tea.Cmd {
-	a.exit, a.opened = ExitOpen, dvContext
-	return tea.Quit
+	alreadyOpen := a.inContext() && a.repo.Name() == dvContext.Name()
+	if alreadyOpen {
+		a.stack = a.stack[:1]
+		return nil
+	}
+	if a.working() > 0 {
+		a.leaving, a.modal, a.opensNext = true, nil, &dvContext
+		return nil
+	}
+	return a.switchTo(dvContext)
 }
 
 // confirmForget asks before forgetting a context, saying that its

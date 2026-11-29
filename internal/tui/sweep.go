@@ -100,12 +100,12 @@ func (a *App) openSweep() tea.Cmd {
 func (s *sweepScreen) animating() bool { return s.phase != sweepListed }
 
 func (s *sweepScreen) init(a *App) tea.Cmd {
-	s.ctx, s.cancel = context.WithCancel(a.ctx)
+	s.ctx, s.cancel = context.WithCancel(a.background)
 	if a.fetching {
 		return nil // the background fetch's result comes to fetched
 	}
 	repo, ctx := a.repo, s.ctx
-	return func() tea.Msg { return sweepFetchMsg{err: repo.Fetch(ctx)} }
+	return a.bound(func() tea.Msg { return sweepFetchMsg{err: repo.Fetch(ctx)} })
 }
 
 // fetched goes on to find the candidates once origin has been fetched. A
@@ -119,10 +119,10 @@ func (s *sweepScreen) fetched(a *App, err error) tea.Cmd {
 	}
 	s.phase = sweepListing
 	repo, ctx := a.repo, s.ctx
-	return tea.Batch(a.reloadSnapshot(), func() tea.Msg {
+	return tea.Batch(a.reloadSnapshot(), a.bound(func() tea.Msg {
 		candidates, err := repo.SweepCandidates(ctx)
 		return sweepListMsg{candidates: candidates, err: err}
-	})
+	}))
 }
 
 // listed takes the candidates, choosing the clean ones and sweeping them at

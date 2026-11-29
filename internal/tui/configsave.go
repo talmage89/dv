@@ -127,13 +127,14 @@ func (s *configScreen) storedIn(a *App, source config.Source) (config.File, bool
 	}
 }
 
-// configSavedMsg is a settings change written, with the context opened
-// again so it takes effect.
+// configSavedMsg is a settings change written for a context, with the
+// context opened again so it takes effect.
 type configSavedMsg struct {
-	repo  *pool.Repo
-	snap  *pool.Snapshot
-	toast string
-	err   error
+	context config.Context
+	repo    *pool.Repo
+	snap    *pool.Snapshot
+	toast   string
+	err     error
 }
 
 // write changes a settings file in the background, then opens the context
@@ -142,26 +143,31 @@ func (s *configScreen) write(a *App, toast string, change func(ctx context.Conte
 	ctx, dvContext := a.ctx, a.repo.Context
 	return func() tea.Msg {
 		if err := change(ctx); err != nil {
-			return configSavedMsg{err: err}
+			return configSavedMsg{context: dvContext, err: err}
 		}
 		repo, err := pool.Open(ctx, dvContext)
 		if err != nil {
-			return configSavedMsg{err: fmt.Errorf("saved, but the context no longer opens: %w", err)}
+			return configSavedMsg{context: dvContext, err: fmt.Errorf("saved, but the context no longer opens: %w", err)}
 		}
 		snap, err := repo.Snapshot(ctx)
-		return configSavedMsg{repo: repo, snap: snap, toast: toast, err: err}
+		return configSavedMsg{context: dvContext, repo: repo, snap: snap, toast: toast, err: err}
 	}
 }
 
 // takeSettings applies a settings change written in the background,
-// whichever screen is open by then.
+// whichever screen is open by then. Once its context has closed, the change
+// is written all the same, and only said.
 func (a *App) takeSettings(msg configSavedMsg) tea.Cmd {
 	if msg.err != nil {
 		a.notify(levelError, msg.err.Error())
 		return nil
 	}
-	a.cfg, a.repo = msg.repo.Config, msg.repo
+	if !a.inContext() || a.repo.Name() != msg.context.Name() {
+		a.notify(levelInfo, msg.toast)
+		return nil
+	}
+	a.cfg, a.repo, a.refsResolved = msg.repo.Config, msg.repo, false
 	a.replaceSnapshot(msg.snap)
 	a.notify(levelInfo, msg.toast)
-	return tea.Batch(a.loadSessions(), a.refreshStatuses(nil), a.startAnimation())
+	return tea.Batch(a.loadSessions(), a.refreshStatuses(nil), a.startAnimation(), a.measureNearness())
 }

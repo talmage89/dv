@@ -31,7 +31,7 @@ func TestActionLandsAtOnceAndOutlastsStaleSnapshots(t *testing.T) {
 	r := testrepo.New(t, 2)
 	r.Checkout(1, "me/a")
 	a := newTestApp(t)
-	stale := a.reloadSnapshot()().(snapshotMsg) // requested and read before the action
+	stale := mustFind[snapshotMsg](t, a.reloadSnapshot()) // requested and read before the action
 
 	cmd := press(a, keys.Key(keymap.HomePark))
 	if !parked(a.snap, "me/a") {
@@ -160,9 +160,9 @@ func TestActionsOnDifferentRowsRunTogether(t *testing.T) {
 func TestAnEarlierSnapshotReadNeverReplacesALaterOne(t *testing.T) {
 	r := testrepo.New(t, 2)
 	a := newTestApp(t)
-	earlier := a.reloadSnapshot()().(snapshotMsg)
+	earlier := mustFind[snapshotMsg](t, a.reloadSnapshot())
 	r.Checkout(1, "me/new")
-	later := a.reloadSnapshot()().(snapshotMsg)
+	later := mustFind[snapshotMsg](t, a.reloadSnapshot())
 
 	a.Update(later)
 	a.Update(earlier)
@@ -612,6 +612,13 @@ func (screen *screenOutput) shows(text string) bool {
 	screen.mutex.Lock()
 	defer screen.mutex.Unlock()
 	return strings.Contains(stripANSI(screen.drawn.String()), text)
+}
+
+// drawnSince is what has been drawn after the first from bytes.
+func (screen *screenOutput) drawnSince(from int) string {
+	screen.mutex.Lock()
+	defer screen.mutex.Unlock()
+	return screen.drawn.String()[from:]
 }
 
 // waitFor waits until happened reports true, failing the test if it has not

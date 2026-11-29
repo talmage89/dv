@@ -190,7 +190,7 @@ func (h *homeScreen) followSelection(a *App) tea.Cmd {
 	}
 	h.preview.due++
 	due := h.preview.due
-	return tea.Tick(previewDelay, func(time.Time) tea.Msg { return previewDueMsg{due: due} })
+	return a.bound(tea.Tick(previewDelay, func(time.Time) tea.Msg { return previewDueMsg{due: due} }))
 }
 
 // previewDue reads the wanted preview once the cursor has rested on it.
@@ -200,7 +200,7 @@ func (h *homeScreen) previewDue(a *App, msg previewDueMsg) tea.Cmd {
 		return nil
 	}
 	h.preview.loading[key] = true
-	return loadPreview(a.ctx, a.repo, key)
+	return a.bound(loadPreview(a.background, a.repo, key))
 }
 
 // loaded keeps a preview the pool read. A full cache is cleared, all but the

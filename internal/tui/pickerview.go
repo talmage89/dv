@@ -200,11 +200,13 @@ func opensFrom(places []string, home string) string {
 	return "from " + tildify(places[0], home) + ", or " + underPool
 }
 
-// renderPickerHeader is the header outside every context: a breadcrumb of
-// the screens open, with how many contexts the picker lists on the right.
+// renderPickerHeader is the header outside every context and over a
+// context's home screen while the picker is open: a breadcrumb of the
+// picker and the screens over it, with how many contexts the picker lists
+// on the right.
 func (a *App) renderPickerHeader(w int) string {
 	title := stBold.Render("dv")
-	for _, open := range a.stack {
+	for _, open := range a.stack[max(a.pickerAt(), 0):] {
 		if named, ok := open.(titled); ok && named.title() != "" {
 			title += breadcrumbSeparator + named.title()
 		}

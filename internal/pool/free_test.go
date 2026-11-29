@@ -924,7 +924,7 @@ func TestPoolChangesRunningAtOnceTakeTurns(t *testing.T) {
 		running.Add(1)
 		go func() {
 			defer running.Done()
-			res, err := f.repo.Checkout(ctx, branch)
+			res, err := f.repo.Checkout(ctx, branch, nil)
 			paths[i], checkoutErrs[i] = res.Path, err
 		}()
 	}
@@ -983,7 +983,7 @@ func TestASlowRuntimeHoldsUpNoOtherAction(t *testing.T) {
 
 	checkout := make(chan error, 1)
 	go func() {
-		_, err := f.repo.Checkout(ctx, "me/b")
+		_, err := f.repo.Checkout(ctx, "me/b", nil)
 		checkout <- err
 	}()
 	<-stalled.asked

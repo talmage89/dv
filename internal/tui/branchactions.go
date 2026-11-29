@@ -386,12 +386,12 @@ func unpark(a *App, branch *pool.Branch) tea.Cmd {
 	return a.runOp(action{label: "unparking " + name, steps: []step{unparkStep}})
 }
 
-// checkoutWork checks branch out into a free worktree, or finds the one
-// holding it, recording a checkout that moved a worktree; toast says what
-// happened.
-func checkoutWork(repo *pool.Repo, branch, toast string) func(ctx context.Context) opResult {
+// checkoutWork checks branch out into the free worktree nearest it by
+// nearness, or finds the one holding it, recording a checkout that moved a
+// worktree; toast says what happened.
+func checkoutWork(repo *pool.Repo, branch, toast string, nearness pool.Nearness) func(ctx context.Context) opResult {
 	return func(ctx context.Context) opResult {
-		res, err := repo.Checkout(ctx, branch)
+		res, err := repo.Checkout(ctx, branch, nearness)
 		if err != nil {
 			return opResult{err: friendly(err)}
 		}

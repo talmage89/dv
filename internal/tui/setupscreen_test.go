@@ -309,7 +309,7 @@ func TestACancelledSetUpLeavesTheCloneAndClaimsNothing(t *testing.T) {
 
 	cmd := press(a, keys.Key(keymap.SetupSubmit))
 	waitForFile(t, stalled)
-	a.interruptQuitting()
+	a.interruptLeaving()
 	reloadPicker(t, a, finishAction(t, a, cmd))
 
 	if _, err := os.Stat(filepath.Join(clone.Main, ".git")); err != nil {
@@ -339,8 +339,8 @@ func TestClosingAtOnceAfterSetUpRegisteredStillChangesIntoTheClone(t *testing.T)
 
 	press(a, keys.Key(keymap.SetupSubmit))
 	waitForFile(t, stalled)
-	a.interruptQuitting()
-	a.interruptQuitting()
+	a.interruptLeaving()
+	a.interruptLeaving()
 	res, err := a.closed(nil)
 	if err != nil {
 		t.Fatal(err)

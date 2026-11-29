@@ -68,9 +68,13 @@ func firstLines(s string, n int) string {
 // Claude sessions) work in them; an opportunistic index.lock taken by a
 // background `git status` can make those processes fail.
 func baseEnv() []string {
+	return append(lockingEnv(), "GIT_OPTIONAL_LOCKS=0")
+}
+
+// lockingEnv is baseEnv without the ban on optional locks.
+func lockingEnv() []string {
 	return append(os.Environ(),
 		"GIT_TERMINAL_PROMPT=0",
-		"GIT_OPTIONAL_LOCKS=0",
 		"LC_ALL=C",
 	)
 }
@@ -92,9 +96,23 @@ func RunRaw(ctx context.Context, dir string, args ...string) ([]byte, error) {
 // rather than SIGINT, because a git that inherited SIGINT as ignored removes
 // its locks on SIGINT and then goes on running.
 func RunInput(ctx context.Context, dir string, stdin []byte, args ...string) ([]byte, error) {
+	return run(ctx, dir, baseEnv(), stdin, args)
+}
+
+// RunWritingIndex executes git in dir as RunRaw does, except that git may
+// take optional locks, so a command such as git status writes back to the
+// index what it refreshed there. dv runs it only in a worktree whose index
+// its own operation has just written, so it contends for the index lock no
+// more than that operation did.
+func RunWritingIndex(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	return run(ctx, dir, lockingEnv(), nil, args)
+}
+
+// run executes git in dir with env, as RunInput describes.
+func run(ctx context.Context, dir string, env []string, stdin []byte, args []string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
-	cmd.Env = baseEnv()
+	cmd.Env = env
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = cancelGrace
 	if stdin != nil {

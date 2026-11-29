@@ -290,6 +290,30 @@ func TestTypingPastTheConfigKeyChangesNoSetting(t *testing.T) {
 	}
 }
 
+// In list focus c opens the context picker, whose keys move its cursor and
+// go back, so a word such as "check" typed there would move it with its k.
+// Typed before the picker listens, it closes the picker and the word goes to
+// the search, with the context still open.
+func TestTypingPastTheContextsKeyGoesToTheSearch(t *testing.T) {
+	testrepo.New(t, 1)
+	a := newTestApp(t)
+	repo := a.repo
+
+	press(a, "esc")
+	typeWord(a, typingPause, "check")
+	if home := homeOf(a); a.top() != home || home.query() != "check" || a.repo != repo {
+		t.Fatalf("top is %T and the search holds %q, want check in the search of the same context", a.top(), home.query())
+	}
+
+	// Once the picker has listened, it takes its keys.
+	press(a, "esc", "c")
+	stopClock(a, a.now().Add(listenDelay))
+	typeWord(a, typingPause, "k")
+	if _, picking := a.top().(*pickerScreen); !picking {
+		t.Fatalf("top is %T, want the picker", a.top())
+	}
+}
+
 // A guard listens once its delay has passed with no key pressed: a key
 // pressed sooner restarts the wait, and until that is over the screen says
 // it is not listening.

@@ -94,7 +94,8 @@ func limitLines(lines []string, h int) []string {
 func (h *homeScreen) sections(a *App, selected row, w int, caps previewCaps) previewSections {
 	if selected.kind == rowRemote {
 		target := "a free worktree"
-		if slot, free := a.snap.NextFreeSlot(a.statuses, a.sessions); free {
+		// A branch only on origin has no commit to measure yet.
+		if slot, free := a.snap.NextFreeSlot(a.statuses, a.sessions, nil); free {
 			target = slot.Name
 		}
 		return previewSections{

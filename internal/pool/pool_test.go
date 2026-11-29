@@ -147,23 +147,46 @@ func TestCheckoutUsesLowestCleanSlot(t *testing.T) {
 	ctx := context.Background()
 	f.write(f.slot(1), "scratch.txt", "dirty\n")
 	f.branch("me/a")
-	res, err := f.repo.Checkout(ctx, "me/a")
+	res, err := f.repo.Checkout(ctx, "me/a", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.Path != f.slot(2) || !res.Moved {
 		t.Fatalf("checkout = %+v, want dev-2 (dev-1 is dirty)", res)
 	}
-	again, err := f.repo.Checkout(ctx, "me/a")
+	again, err := f.repo.Checkout(ctx, "me/a", nil)
 	if err != nil || again.Path != f.slot(2) || again.Moved {
 		t.Fatalf("second checkout = %+v, %v", again, err)
+	}
+}
+
+// A worktree dv checks a branch out into holds git's untracked cache in its
+// index afterwards, for the statuses dv reads there, which never write the
+// index, to use; the repository's config stays as it was.
+func TestCheckoutLeavesAnUntrackedCacheInTheWorktree(t *testing.T) {
+	f := newFixture(t, 1)
+	f.branch("me/a")
+	res, err := f.repo.Checkout(context.Background(), "me/a", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := f.git(res.Path, "rev-parse", "--path-format=absolute", "--git-path", "index")
+	written, err := os.ReadFile(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(written), "UNTR") {
+		t.Fatal("the worktree's index holds no untracked cache after the checkout")
+	}
+	if err := exec.Command("git", "-C", res.Path, "config", "--get", "core.untrackedCache").Run(); err == nil {
+		t.Fatal("the checkout set core.untrackedCache in the repository's config")
 	}
 }
 
 func TestFreeSlotIgnoresWorktreeLocks(t *testing.T) {
 	f := newFixture(t, 2)
 	f.git(f.main, "worktree", "lock", "--reason", "prune protection", f.slot(1))
-	slot, err := freeSlot(context.Background(), f.snap(), nil)
+	slot, err := freeSlot(context.Background(), f.snap(), nil, nil)
 	if err != nil || slot.Path != f.slot(1) {
 		t.Fatalf("free slot = %v, %v; want dev-1, locked but detached and clean", slot.Path, err)
 	}
@@ -172,7 +195,7 @@ func TestFreeSlotIgnoresWorktreeLocks(t *testing.T) {
 func TestCheckoutRemoteOnlyBranchTracksOrigin(t *testing.T) {
 	f := newFixture(t, 1)
 	f.git(f.main, "push", "-q", "origin", "origin/main:refs/heads/teammate/x")
-	res, err := f.repo.Checkout(context.Background(), "teammate/x")
+	res, err := f.repo.Checkout(context.Background(), "teammate/x", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +221,7 @@ func TestFreshDetachesAFreeWorktreeAtARef(t *testing.T) {
 	f.git(f.main, "update-ref", "-d", "refs/remotes/origin/release")
 	pushed := f.git(filepath.Join(f.dir, "origin.git"), "rev-parse", "release")
 
-	path, err := f.repo.Fresh(ctx, "origin/release")
+	path, err := f.repo.Fresh(ctx, "origin/release", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +234,7 @@ func TestFreshDetachesAFreeWorktreeAtARef(t *testing.T) {
 	if _, err := exec.Command("git", "-C", path, "symbolic-ref", "-q", "HEAD").CombinedOutput(); err == nil {
 		t.Fatal("dev-2 holds a branch; it should stay free")
 	}
-	if _, err := f.repo.Fresh(ctx, "origin/nope"); err == nil || !strings.Contains(err.Error(), "origin/nope") {
+	if _, err := f.repo.Fresh(ctx, "origin/nope", nil); err == nil || !strings.Contains(err.Error(), "origin/nope") {
 		t.Fatalf("err = %v, want one naming origin/nope", err)
 	}
 }
@@ -219,15 +242,15 @@ func TestFreshDetachesAFreeWorktreeAtARef(t *testing.T) {
 func TestCheckoutErrors(t *testing.T) {
 	f := newFixture(t, 1)
 	ctx := context.Background()
-	if _, err := f.repo.Checkout(ctx, "nope"); !errors.Is(err, ErrBranchNotFound) {
+	if _, err := f.repo.Checkout(ctx, "nope", nil); !errors.Is(err, ErrBranchNotFound) {
 		t.Fatalf("err = %v, want ErrBranchNotFound", err)
 	}
 	f.branch("me/a")
 	f.branch("me/b")
-	if _, err := f.repo.Checkout(ctx, "me/a"); err != nil {
+	if _, err := f.repo.Checkout(ctx, "me/a", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.repo.Checkout(ctx, "me/b"); !errors.Is(err, ErrNoFreeSlot) {
+	if _, err := f.repo.Checkout(ctx, "me/b", nil); !errors.Is(err, ErrNoFreeSlot) {
 		t.Fatalf("err = %v, want ErrNoFreeSlot", err)
 	}
 }
@@ -235,7 +258,7 @@ func TestCheckoutErrors(t *testing.T) {
 func TestNewBranchStartsFromBaseWithoutUpstream(t *testing.T) {
 	f := newFixture(t, 2)
 	ctx := context.Background()
-	path, err := f.repo.NewBranch(ctx, "me/new", "")
+	path, err := f.repo.NewBranch(ctx, "me/new", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,10 +271,10 @@ func TestNewBranchStartsFromBaseWithoutUpstream(t *testing.T) {
 	if out, err := exec.Command("git", "-C", path, "rev-parse", "--abbrev-ref", "@{upstream}").CombinedOutput(); err == nil {
 		t.Fatalf("unexpected upstream %s", out)
 	}
-	if _, err := f.repo.NewBranch(ctx, "me/new", ""); !errors.Is(err, ErrBranchExists) {
+	if _, err := f.repo.NewBranch(ctx, "me/new", "", nil); !errors.Is(err, ErrBranchExists) {
 		t.Fatalf("err = %v, want ErrBranchExists", err)
 	}
-	if _, err := f.repo.NewBranch(ctx, "bad..name", ""); err == nil {
+	if _, err := f.repo.NewBranch(ctx, "bad..name", "", nil); err == nil {
 		t.Fatal("expected invalid name error")
 	}
 }
@@ -260,7 +283,7 @@ func TestParkRefusesDirtyAndFreesSlot(t *testing.T) {
 	f := newFixture(t, 1)
 	ctx := context.Background()
 	f.branch("me/spike")
-	res, err := f.repo.Checkout(ctx, "me/spike")
+	res, err := f.repo.Checkout(ctx, "me/spike", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +303,7 @@ func TestParkRefusesDirtyAndFreesSlot(t *testing.T) {
 		t.Fatalf("parked = %v", names(got))
 	}
 	// Checking a parked branch out again unparks it.
-	if _, err := f.repo.Checkout(ctx, "me/spike"); err != nil {
+	if _, err := f.repo.Checkout(ctx, "me/spike", nil); err != nil {
 		t.Fatal(err)
 	}
 	if b := f.snap().Branches["me/spike"]; b.Parked {
@@ -307,7 +330,7 @@ func TestRemoveFreesSlot(t *testing.T) {
 	f := newFixture(t, 1)
 	ctx := context.Background()
 	f.branch("me/done")
-	if _, err := f.repo.Checkout(ctx, "me/done"); err != nil {
+	if _, err := f.repo.Checkout(ctx, "me/done", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.repo.Remove(ctx, "me/done", RefuseChanges); err != nil {
@@ -327,7 +350,7 @@ func TestRemoveLosingAtMostCountsAtTheBranchsTip(t *testing.T) {
 	f := newFixture(t, 1)
 	ctx := context.Background()
 	f.branch("me/done")
-	if _, err := f.repo.Checkout(ctx, "me/done"); err != nil {
+	if _, err := f.repo.Checkout(ctx, "me/done", nil); err != nil {
 		t.Fatal(err)
 	}
 	f.write(f.slot(1), "late.txt", "x")
@@ -352,7 +375,7 @@ func TestRemoveLosingAtMostCountsAtTheBranchsTip(t *testing.T) {
 	}
 
 	f.branch("me/said")
-	if _, err := f.repo.Checkout(ctx, "me/said"); err != nil {
+	if _, err := f.repo.Checkout(ctx, "me/said", nil); err != nil {
 		t.Fatal(err)
 	}
 	f.write(f.slot(1), "said.txt", "x")
@@ -377,7 +400,7 @@ func TestSweepGoneBranches(t *testing.T) {
 	f := newFixture(t, 2)
 	ctx := context.Background()
 	for _, b := range []string{"me/merged", "me/dirty"} {
-		if _, err := f.repo.NewBranch(ctx, b, ""); err != nil {
+		if _, err := f.repo.NewBranch(ctx, b, "", nil); err != nil {
 			t.Fatal(err)
 		}
 		slot, _ := f.snap().SlotFor(b)
@@ -427,7 +450,7 @@ func TestPlanScale(t *testing.T) {
 	// Leave a gap at dev-2 and make dev-3 hold a branch.
 	f.git(f.main, "worktree", "remove", f.slot(2))
 	f.branch("me/a")
-	if _, err := f.repo.Checkout(ctx, "me/a"); err != nil { // lands in dev-1
+	if _, err := f.repo.Checkout(ctx, "me/a", nil); err != nil { // lands in dev-1
 		t.Fatal(err)
 	}
 	s := f.snap()
@@ -464,7 +487,7 @@ func TestPlanScale(t *testing.T) {
 		t.Fatalf("slots = %s; the prediction said %s", got, want)
 	}
 	grown := s.With(SlotAdded(up.Add[0]), SlotAdded(up.Add[1]))
-	if next, ok := grown.NextFreeSlot(statuses, nil); !ok || next.Path != f.slot(2) {
+	if next, ok := grown.NextFreeSlot(statuses, nil, nil); !ok || next.Path != f.slot(2) {
 		t.Fatalf("next free = %v, %v; want dev-2, added free and lower than dev-3", next.Path, ok)
 	}
 }
@@ -485,7 +508,7 @@ func TestRemoveSlotJudgesTheSlotAgainWhenItsTurnComes(t *testing.T) {
 		t.Fatalf("plan = %+v", plan)
 	}
 
-	landed, err := f.repo.Checkout(ctx, "me/x")
+	landed, err := f.repo.Checkout(ctx, "me/x", nil)
 	if err != nil || landed.Path != f.slot(1) {
 		t.Fatalf("checkout = %v, %v; want dev-1", landed.Path, err)
 	}
@@ -708,8 +731,8 @@ func TestActivityPrefersClaudeTranscripts(t *testing.T) {
 	ctx := context.Background()
 	f.branch("me/a")
 	f.branch("me/b")
-	a, _ := f.repo.Checkout(ctx, "me/a")
-	b, err := f.repo.Checkout(ctx, "me/b")
+	a, _ := f.repo.Checkout(ctx, "me/a", nil)
+	b, err := f.repo.Checkout(ctx, "me/b", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -756,7 +779,7 @@ func TestSessionsComeFromClaudeAgents(t *testing.T) {
 		}
 	}
 	f.branch("me/new")
-	res, err := f.repo.Checkout(ctx, "me/new")
+	res, err := f.repo.Checkout(ctx, "me/new", nil)
 	if err != nil || res.Path != f.slot(3) {
 		t.Fatalf("checkout = %v, %v; want dev-3, the only worktree without a session", res.Path, err)
 	}

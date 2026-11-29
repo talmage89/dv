@@ -44,11 +44,12 @@ func slotSessions(ctx context.Context, snap *Snapshot) map[string][]Session {
 	return Sessions(ctx, paths)
 }
 
-// freeSlot returns the lowest-numbered slot that is detached, clean, present
-// on disk, and has no agent session running. Cleanliness is checked fresh:
-// the caller is about to check something out into it.
-func freeSlot(ctx context.Context, snap *Snapshot, sessions map[string][]Session) (Slot, error) {
-	slot, ok := snap.firstFreeSlot(sessions, func(path string) Status { return StatusOf(ctx, path) })
+// freeSlot returns the slot nearest by nearness that is detached, clean,
+// present on disk, and has no agent session running, as NextFreeSlot
+// predicts it. Cleanliness is checked fresh: the caller is about to check
+// something out into it.
+func freeSlot(ctx context.Context, snap *Snapshot, sessions map[string][]Session, nearness Nearness) (Slot, error) {
+	slot, ok := snap.nearestFreeSlot(nearness, sessions, func(path string) Status { return StatusOf(ctx, path) })
 	if !ok {
 		return Slot{}, ErrNoFreeSlot
 	}
@@ -63,10 +64,11 @@ type CheckoutResult struct {
 	Commit  string // the branch's commit once moved; empty when not moved
 }
 
-// Checkout returns the worktree holding branch, checking it out into a free
-// slot first if needed. A branch that only exists on origin is fetched and
-// created as a tracking branch. Checking out a parked branch unparks it.
-func (r *Repo) Checkout(ctx context.Context, branch string) (CheckoutResult, error) {
+// Checkout returns the worktree holding branch, checking it out into the
+// free slot nearest it by nearness first if needed. A branch that only
+// exists on origin is fetched and created as a tracking branch. Checking out
+// a parked branch unparks it.
+func (r *Repo) Checkout(ctx context.Context, branch string, nearness Nearness) (CheckoutResult, error) {
 	branch = strings.TrimSpace(branch)
 	if branch == "" {
 		return CheckoutResult{}, errors.New("empty branch name")
@@ -99,7 +101,7 @@ func (r *Repo) Checkout(ctx context.Context, branch string) (CheckoutResult, err
 	if !local && !r.refExists(ctx, remoteRef) {
 		return CheckoutResult{}, fmt.Errorf("%s: %w", branch, ErrBranchNotFound)
 	}
-	slot, err := freeSlot(ctx, snap, sessions)
+	slot, err := freeSlot(ctx, snap, sessions, nearness)
 	if err != nil {
 		return CheckoutResult{}, err
 	}
@@ -113,6 +115,7 @@ func (r *Repo) Checkout(ctx context.Context, branch string) (CheckoutResult, err
 	if err != nil {
 		return CheckoutResult{}, fmt.Errorf("check out %s: %s", branch, gitx.Message(err))
 	}
+	recordUntrackedCache(ctx, slot.Path)
 	if b := snap.Branches[branch]; b != nil && b.Parked {
 		_ = r.unpark(ctx, branch)
 	}
@@ -120,9 +123,10 @@ func (r *Repo) Checkout(ctx context.Context, branch string) (CheckoutResult, err
 	return res, nil
 }
 
-// NewBranch fetches the base ref and creates branch from it in a free slot.
-// The branch does not track the base; its upstream is set on first push.
-func (r *Repo) NewBranch(ctx context.Context, branch, base string) (string, error) {
+// NewBranch fetches the base ref and creates branch from it in the free slot
+// nearest the base by nearness. The branch does not track the base; its
+// upstream is set on first push.
+func (r *Repo) NewBranch(ctx context.Context, branch, base string, nearness Nearness) (string, error) {
 	branch = strings.TrimSpace(branch)
 	if base == "" {
 		base = r.Base
@@ -148,20 +152,21 @@ func (r *Repo) NewBranch(ctx context.Context, branch, base string) (string, erro
 	if snap.Branches[branch] != nil {
 		return "", fmt.Errorf("%s: %w", branch, ErrBranchExists)
 	}
-	slot, err := freeSlot(ctx, snap, sessions)
+	slot, err := freeSlot(ctx, snap, sessions, nearness)
 	if err != nil {
 		return "", err
 	}
 	if _, err := gitx.Run(ctx, slot.Path, "checkout", "--no-track", "-b", branch, base); err != nil {
 		return "", fmt.Errorf("create %s: %s", branch, gitx.Message(err))
 	}
+	recordUntrackedCache(ctx, slot.Path)
 	return slot.Path, nil
 }
 
-// Fresh detaches a free slot at ref, for work that has no branch yet,
-// fetching ref first when it names a remote's branch. The slot stays free
-// until it has changes or an agent session.
-func (r *Repo) Fresh(ctx context.Context, ref string) (string, error) {
+// Fresh detaches the free slot nearest ref by nearness at ref, for work that
+// has no branch yet, fetching ref first when it names a remote's branch. The
+// slot stays free until it has changes or an agent session.
+func (r *Repo) Fresh(ctx context.Context, ref string, nearness Nearness) (string, error) {
 	if err := r.fetchRef(ctx, ref); err != nil {
 		return "", err
 	}
@@ -177,13 +182,14 @@ func (r *Repo) Fresh(ctx context.Context, ref string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	slot, err := freeSlot(ctx, snap, sessions)
+	slot, err := freeSlot(ctx, snap, sessions, nearness)
 	if err != nil {
 		return "", err
 	}
 	if _, err := gitx.Run(ctx, slot.Path, "checkout", "--detach", ref); err != nil {
 		return "", fmt.Errorf("detach at %s: %s", ref, gitx.Message(err))
 	}
+	recordUntrackedCache(ctx, slot.Path)
 	return slot.Path, nil
 }
 

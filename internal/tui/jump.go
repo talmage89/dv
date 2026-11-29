@@ -48,15 +48,16 @@ func jumpTo(a *App, place config.JumpPlace) tea.Cmd {
 	if a.refuseWithoutShellIntegration() {
 		return nil
 	}
-	if _, free := a.snap.NextFreeSlot(a.statuses, a.sessions); !free {
+	ref, repo := placeRef(a, place), a.repo
+	nearness := a.nearnessToRef(ref)
+	if _, free := a.snap.NextFreeSlot(a.statuses, a.sessions, nearness); !free {
 		a.notify(levelError, friendly(pool.ErrNoFreeSlot).Error())
 		return nil
 	}
-	ref, repo := placeRef(a, place), a.repo
 	open := step{
 		verb: "opening",
 		work: func(ctx context.Context) opResult {
-			path, err := repo.Fresh(ctx, ref)
+			path, err := repo.Fresh(ctx, ref, nearness)
 			if err != nil {
 				return opResult{err: friendly(err)}
 			}
@@ -81,7 +82,7 @@ func placeLanding(a *App, place config.JumpPlace) string {
 		return "the main worktree, " + tildify(a.snap.Main.Path, a.home)
 	}
 	ref := placeRef(a, place)
-	if slot, free := a.snap.NextFreeSlot(a.statuses, a.sessions); free {
+	if slot, free := a.snap.NextFreeSlot(a.statuses, a.sessions, a.nearnessToRef(ref)); free {
 		return slot.Name + ", a free worktree, detached at " + ref
 	}
 	return "no free worktree for " + ref

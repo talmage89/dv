@@ -164,8 +164,9 @@ func UndoneEntries(actions []Action) []bool {
 // that fails stops the undo; what the steps before it put back stays, the
 // error says what that is, and Undone lists those steps. Running the undo
 // again picks up where it stopped: the steps already done find nothing left
-// to do, and change nothing.
-func (r *Repo) Undo(ctx context.Context, action Action) (Undone, error) {
+// to do, and change nothing. A branch checked out again goes into the
+// worktree the action freed, or else the free one nearest by nearness.
+func (r *Repo) Undo(ctx context.Context, action Action, nearness Nearness) (Undone, error) {
 	steps := action.UndoSteps()
 	if len(steps) == 0 {
 		return Undone{}, ErrNothingToUndo
@@ -182,7 +183,7 @@ func (r *Repo) Undo(ctx context.Context, action Action) (Undone, error) {
 				putBack = append(putBack, "restored "+action.Branch+" at "+ShortCommit(action.Commit))
 			}
 		case CheckOutAgain:
-			undone.Worktree, changed, err = r.checkOutAgain(ctx, action.Branch, action.Worktree)
+			undone.Worktree, changed, err = r.checkOutAgain(ctx, action.Branch, action.Worktree, nearness)
 			if changed && err == nil {
 				putBack = append(putBack, "checked "+action.Branch+" out in "+baseName(undone.Worktree))
 			}
@@ -268,10 +269,10 @@ func (r *Repo) trackAgain(ctx context.Context, branch, commit string, upstream U
 }
 
 // checkOutAgain checks branch out into worktree when that is a free pool
-// worktree, else into the worktree Checkout would choose, and returns where
-// it is checked out, and whether this checked it out. A branch already
-// checked out stays where it is.
-func (r *Repo) checkOutAgain(ctx context.Context, branch, worktree string) (path string, checkedOut bool, err error) {
+// worktree, else into the worktree Checkout would choose by nearness, and
+// returns where it is checked out, and whether this checked it out. A branch
+// already checked out stays where it is.
+func (r *Repo) checkOutAgain(ctx context.Context, branch, worktree string, nearness Nearness) (path string, checkedOut bool, err error) {
 	before, err := r.Snapshot(ctx)
 	if err != nil {
 		return "", false, err
@@ -294,13 +295,14 @@ func (r *Repo) checkOutAgain(ctx context.Context, branch, worktree string) (path
 	if local.Worktree != "" {
 		return local.Worktree, false, nil // checked out while dv waited its turn
 	}
-	slot, free := snap.slotToCheckOutAgain(worktree, sessions, func(path string) Status { return StatusOf(ctx, path) })
+	slot, free := snap.slotToCheckOutAgain(worktree, nearness, sessions, func(path string) Status { return StatusOf(ctx, path) })
 	if !free {
 		return "", false, fmt.Errorf("check %s out again: %w", branch, ErrNoFreeSlot)
 	}
 	if _, err := gitx.Run(ctx, slot.Path, "checkout", branch); err != nil {
 		return "", false, fmt.Errorf("check %s out again: %s", branch, gitx.Message(err))
 	}
+	recordUntrackedCache(ctx, slot.Path)
 	if local.Parked {
 		if err := r.unpark(ctx, branch); err != nil {
 			return slot.Path, true, &Remains{
@@ -315,20 +317,21 @@ func (r *Repo) checkOutAgain(ctx context.Context, branch, worktree string) (path
 // SlotToCheckOutAgain is the worktree undoing a freeing of worktree checks
 // the branch out into, judged from the caller's latest reads of statuses and
 // sessions: the worktree the action freed, while it is still a free pool
-// worktree, else the first free one. An interface predicts an undo with it;
-// the undo itself reads every status fresh.
-func (s *Snapshot) SlotToCheckOutAgain(worktree string, statuses map[string]Status, sessions map[string][]Session) (Slot, bool) {
-	return s.slotToCheckOutAgain(worktree, sessions, func(path string) Status { return statuses[path] })
+// worktree, else the free one nearest by nearness. An interface predicts an
+// undo with it, handing the undo the same nearness; the undo itself reads
+// every status fresh.
+func (s *Snapshot) SlotToCheckOutAgain(worktree string, statuses map[string]Status, sessions map[string][]Session, nearness Nearness) (Slot, bool) {
+	return s.slotToCheckOutAgain(worktree, nearness, sessions, func(path string) Status { return statuses[path] })
 }
 
-func (s *Snapshot) slotToCheckOutAgain(worktree string, sessions map[string][]Session, statusOf func(path string) Status) (Slot, bool) {
+func (s *Snapshot) slotToCheckOutAgain(worktree string, nearness Nearness, sessions map[string][]Session, statusOf func(path string) Status) (Slot, bool) {
 	if freed, ok := s.SlotAt(worktree); ok && !freed.Main && !freed.External {
 		own := &Snapshot{Slots: []Slot{freed}}
-		if slot, free := own.firstFreeSlot(sessions, statusOf); free {
+		if slot, free := own.nearestFreeSlot(nil, sessions, statusOf); free {
 			return slot, true
 		}
 	}
-	return s.firstFreeSlot(sessions, statusOf)
+	return s.nearestFreeSlot(nearness, sessions, statusOf)
 }
 
 // applyStash applies the stash entry at commit in worktree, staged changes
