@@ -162,7 +162,13 @@ func (s *session) setUp(flags setupFlags, source pool.SetupSource) int {
 		fmt.Fprintln(os.Stderr, "warning:", warning)
 	}
 	if err != nil {
-		return fail(err)
+		code := fail(err)
+		// Once the context is registered the clone is where the plan put it,
+		// so the shell follows it even though a later step failed.
+		if _, registered := setup.Context(); registered && plan.ChangeInto != "" {
+			s.cd(plan.ChangeInto)
+		}
+		return code
 	}
 	fmt.Println(setUpSummary(plan))
 	if plan.ChangeInto != "" {

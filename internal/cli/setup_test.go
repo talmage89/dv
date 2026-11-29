@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -239,5 +240,32 @@ func TestContextsListsAndForgets(t *testing.T) {
 	}
 	if code, _, stderr := run(t, "contexts", "forget", "docs"); code != 1 || !strings.Contains(stderr, "no context is named docs") {
 		t.Fatalf("forgetting again: exit %d, %q", code, stderr)
+	}
+}
+
+// When a step after registering fails, dv still says so and exits 1, and
+// the shell follows the clone that moved out from under it.
+func TestInitThatFailsAfterRegisteringStillChangesIntoTheClone(t *testing.T) {
+	home := testrepo.Isolate(t)
+	r := testrepo.BuildClone(t, filepath.Join(home, "code"), "api", 0)
+	t.Chdir(r.Main)
+	cdPath := cdFile(t)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	failingAdd := "#!/bin/sh\ncase \"$*\" in *\"worktree add --detach\"*dev-2*) echo 'fatal: refused' >&2; exit 128;; esac\nexec '" + realGit + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(failingAdd), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	code, _, stderr := run(t, "init", "--pool", "services", "--worktrees", "2", "--yes")
+	if code != 1 || !strings.Contains(stderr, "api is a context now, with 1 of its 2 new worktrees") {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	if moved := filepath.Join(r.Dir, "services", "api"); readCD(t, cdPath) != moved {
+		t.Fatalf("cd %q, want %q", readCD(t, cdPath), moved)
 	}
 }
