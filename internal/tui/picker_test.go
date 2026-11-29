@@ -2,10 +2,12 @@ package tui
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -259,5 +261,40 @@ func TestAQuitAfterSetUpChangesIntoTheMovedClone(t *testing.T) {
 	openContext(a, project.Context)
 	if res := a.result(); res.Exit != ExitOpen || res.ChangeInto != "/moved/clone" {
 		t.Fatalf("opening a context ended with %+v", res)
+	}
+}
+
+// The picker runs as a program of its own: a key opens the context chosen,
+// and esc outside every context quits.
+func TestRunPickerEndsWithTheChoice(t *testing.T) {
+	project, _ := twoContexts(t)
+	run := func(keys string) Result {
+		t.Helper()
+		input, keyboard := io.Pipe()
+		t.Cleanup(func() { _ = keyboard.Close() })
+		ended := make(chan Result, 1)
+		go func() {
+			res, err := RunPicker(context.Background(), config.Elsewhere{}, Options{Version: "test", CanCD: true},
+				tea.WithInput(input), tea.WithOutput(io.Discard), tea.WithWindowSize(100, 30))
+			if err != nil {
+				t.Error(err)
+			}
+			ended <- res
+		}()
+		time.Sleep(300 * time.Millisecond)
+		_, _ = keyboard.Write([]byte(keys))
+		select {
+		case res := <-ended:
+			return res
+		case <-time.After(10 * time.Second):
+			t.Fatal("the picker did not end")
+			return Result{}
+		}
+	}
+	if res := run("j\r"); res.Exit != ExitOpen || res.Context.Name() != project.Context.Name() {
+		t.Fatalf("j and enter ended with %+v, want my-project opened", res)
+	}
+	if res := run("q"); res.Exit != ExitQuit {
+		t.Fatalf("q ended with %+v, want a quit", res)
 	}
 }
