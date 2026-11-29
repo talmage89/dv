@@ -450,3 +450,13 @@ func TestWrapBreaksAWordLongerThanTheLine(t *testing.T) {
 		t.Fatalf("wrapped text = %q, want every character of %q", joined, want)
 	}
 }
+
+// A command in a message wraps between its words, never at a hyphen inside a
+// flag, so it can still be read and copied.
+func TestWrapNeverBreaksAtAHyphen(t *testing.T) {
+	lines := wrap("remove it with git config --global --remove-section dev", 40)
+	want := []string{"remove it with git config --global", "--remove-section dev"}
+	if !slices.Equal(lines, want) {
+		t.Fatalf("wrap = %q, want %q", lines, want)
+	}
+}

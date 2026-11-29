@@ -390,13 +390,19 @@ func tildify(p, home string) string {
 }
 
 // wrap breaks s into lines of at most w cells, between words where it can
-// and inside a word longer than a line, such as a long path.
+// and inside a word longer than a line, such as a long path. It never breaks
+// at a hyphen, which ansi always would, since a flag such as
+// --remove-section split across lines reads as two words.
 func wrap(s string, w int) []string {
 	if w <= 0 {
 		return nil
 	}
-	return strings.Split(ansi.Wrap(s, w, ""), "\n")
+	held := strings.ReplaceAll(s, "-", nonBreakingHyphen)
+	return strings.Split(strings.ReplaceAll(ansi.Wrap(held, w, ""), nonBreakingHyphen, "-"), "\n")
 }
+
+// nonBreakingHyphen holds a hyphen together with its word while wrapping.
+const nonBreakingHyphen = "\u2011"
 
 // center places block (multi-line) in the middle of a w×h area.
 func center(block string, w, h int) string {
