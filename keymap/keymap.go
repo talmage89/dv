@@ -284,6 +284,16 @@ func (k *Keymap) Is(key string, action Action) bool {
 	return slices.Contains(k.bindings[action], key)
 }
 
+// IsHinted reports whether key, as bubbletea names a key press, is the key
+// hints name for action: the first bound to it.
+func (k *Keymap) IsHinted(key string, action Action) bool {
+	if key == " " {
+		key = "space"
+	}
+	bound := k.bindings[action]
+	return len(bound) > 0 && bound[0] == key
+}
+
 // Bound returns the actions of scope that key triggers, in the order the
 // conflict warnings settle a shared key: the first one wins where several
 // apply. A screen dispatches a key to the first of them it acts on.

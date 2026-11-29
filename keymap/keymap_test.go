@@ -136,6 +136,16 @@ func TestBoundListsAKeysActionsWithTheWinnerFirst(t *testing.T) {
 	}
 }
 
+func TestIsHintedNamesOnlyTheFirstKey(t *testing.T) {
+	keymap := loadDefaults(t, "list.toggle space x\n")
+	if !keymap.IsHinted("y", ModalYes) || keymap.IsHinted("Y", ModalYes) || keymap.IsHinted("enter", ModalYes) {
+		t.Fatal("IsHinted(modal.yes) holds for a key besides the first, y")
+	}
+	if !keymap.IsHinted(" ", ListToggle) || keymap.IsHinted("x", ListToggle) {
+		t.Fatal("IsHinted(list.toggle) does not hold for space alone")
+	}
+}
+
 // The run screen became the exec screen, so its actions carry exec's name;
 // an override written for the old names still applies.
 func TestRunScreenOverridesApplyToTheExecScreen(t *testing.T) {

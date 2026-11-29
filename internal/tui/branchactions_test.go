@@ -122,6 +122,43 @@ func TestDetachDiscardsOnlyWhenTheAnswerIsYes(t *testing.T) {
 	}
 }
 
+// Enter is bound to yes, and is the key most often pressed out of habit, as
+// after typing a search without first pressing /. A prompt whose yes
+// discards changes goes ahead only on the y its hint names; one whose yes
+// loses nothing that cannot be undone still takes enter.
+func TestEnterNeverConfirmsADiscard(t *testing.T) {
+	r := testrepo.New(t, 1)
+	dirtyBranch(r)
+	a := newTestApp(t)
+
+	press(a, "esc", "d") // in the list, d runs D
+	press(a, "enter")
+	if a.modal == nil || len(a.actions) != 0 {
+		t.Fatalf("enter answered a prompt that discards changes; toast %+v", a.toast)
+	}
+	if _, err := os.Stat(filepath.Join(r.Slot(1), "untracked.txt")); err != nil {
+		t.Fatal("enter discarded a change")
+	}
+	press(a, "Y")
+	if a.modal == nil || len(a.actions) != 0 {
+		t.Fatal("a key the hint does not name answered a prompt that discards changes")
+	}
+	press(a, "n")
+
+	r.Git(r.Slot(1), "stash", "-u")
+	a.statuses[r.Slot(1)] = pool.StatusOf(a.ctx, r.Slot(1))
+	r.ClaudeAgents(`[{"cwd": "` + r.Slot(1) + `", "kind": "interactive", "name": "chat", "status": "waiting"}]`)
+	a.Update(a.loadSessions()())
+	press(a, "d")
+	if prompt := promptText(t, a); strings.Contains(prompt, "discarded") {
+		t.Fatalf("the prompt for a session alone names changes: %q", prompt)
+	}
+	finishAction(t, a, press(a, "enter"))
+	if entry := lastAction(t, a); entry.Kind != pool.ActionDetach || entry.Discarded != 0 {
+		t.Fatalf("entry = %+v, want the detach that enter confirmed", entry)
+	}
+}
+
 // A prompt asked only for a session said nothing about changes, so its yes
 // must not discard any: changes that appear after the screen read the
 // worktree as clean make the detach fail, and they stay.

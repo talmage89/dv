@@ -39,7 +39,9 @@ type helpSection struct {
 
 // modal is a prompt drawn over the dimmed screen: y goes ahead and n
 // cancels. A prompt about what an action puts at stake can offer s, stashing
-// uncommitted changes before going ahead.
+// uncommitted changes before going ahead. Where going ahead loses something
+// no undo brings back, only the key its hint names goes ahead, never another
+// key bound to yes such as enter, which is easy to press out of habit.
 type modal struct {
 	title   string
 	body    promptBody
@@ -75,7 +77,7 @@ func (a *App) confirm(title string, lines []string, danger bool, yesText string,
 
 func (m *modal) update(a *App, msg tea.KeyPressMsg) tea.Cmd {
 	switch k := msg.String(); {
-	case keys.Is(k, keymap.ModalYes):
+	case m.goesAhead(k):
 		a.modal = nil
 		if m.onYes != nil {
 			return m.onYes()
@@ -87,6 +89,15 @@ func (m *modal) update(a *App, msg tea.KeyPressMsg) tea.Cmd {
 		a.modal = nil
 	}
 	return nil
+}
+
+// goesAhead reports whether pressed answers yes: any key bound to yes, or
+// only the one the hint names when going ahead cannot be undone.
+func (m *modal) goesAhead(pressed string) bool {
+	if m.body.danger() {
+		return keys.IsHinted(pressed, keymap.ModalYes)
+	}
+	return keys.Is(pressed, keymap.ModalYes)
 }
 
 const (
