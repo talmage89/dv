@@ -694,3 +694,31 @@ func TestARefusedRegistrationSaysWhatToDo(t *testing.T) {
 		t.Fatalf("a pool directory in use: %+v", plan.Problems)
 	}
 }
+
+// A worktree whose directory is away, as on a drive not connected, keeps the
+// clone from moving, locked or not: set-up names it and says how to
+// reconnect or forget it, rather than leave it behind or fail mid-move.
+func TestAWorktreeThatIsNotThereStopsTheMove(t *testing.T) {
+	for _, locked := range []bool{true, false} {
+		r := cloneToSetUp(t, 0)
+		away := filepath.Join(r.Dir, "usb")
+		r.Git(r.Main, "worktree", "add", "-q", "--detach", away, "origin/main")
+		recovery := "or forget it with git -C " + r.Main + " worktree prune."
+		if locked {
+			r.Git(r.Main, "worktree", "lock", "--reason", "on a removable drive", away)
+			recovery = "or forget it with git -C " + r.Main + " worktree unlock " + away + ", then git -C " + r.Main + " worktree prune."
+		}
+		if err := os.Rename(away, filepath.Join(t.TempDir(), "usb")); err != nil {
+			t.Fatal(err)
+		}
+
+		plan := PlanSetup(context.Background(), nestedRequest(r.Main))
+		if plan.Ready() || len(plan.Problems) != 1 || !strings.Contains(plan.Problems[0].Message, away+", a worktree of this clone, is not there") ||
+			!strings.Contains(plan.Problems[0].Message, recovery) || plan.Moved() {
+			t.Fatalf("locked %v: problems %+v", locked, plan.Problems)
+		}
+		beside := nestedRequest(r.Main)
+		beside.Template = config.TemplateBeside
+		readyPlan(t, beside)
+	}
+}

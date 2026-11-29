@@ -424,8 +424,9 @@ func (p *SetupPlan) placingField() SetupField {
 
 // checkMove plans the clone's move, when the template moves it, and
 // refuses a move that could misplace work: onto anything already there,
-// into the clone itself, out of a superproject, or away from a session
-// running in it, whose files would land in the old place.
+// into the clone itself, out of a superproject, away from a session
+// running in it, whose files would land in the old place, or away from a
+// worktree git could not reconnect to it.
 func (p *SetupPlan) checkMove(ctx context.Context, clone string, worktrees []gitx.Worktree) {
 	if p.Main == clone {
 		return
@@ -441,6 +442,10 @@ func (p *SetupPlan) checkMove(ctx context.Context, clone string, worktrees []git
 	if superproject, _ := gitx.Run(ctx, clone, "rev-parse", "--show-superproject-working-tree"); superproject != "" {
 		p.refuse(FieldTemplate, "%s is a submodule of %s, and moving it would break %s. Pick the beside template, which leaves it where it is.",
 			clone, superproject, superproject)
+		return
+	}
+
+	if p.refuseAbsentWorktrees(clone, worktrees[1:]) {
 		return
 	}
 
@@ -473,6 +478,27 @@ func (p *SetupPlan) checkMove(ctx context.Context, clone string, worktrees []git
 			}
 		}
 	}
+}
+
+// refuseAbsentWorktrees refuses the move when any of the clone's linked
+// worktrees has no directory, as on a drive that is not connected: git
+// cannot reconnect a worktree it cannot reach, and one it holds as
+// prunable would be left behind silently. It reports whether it refused.
+func (p *SetupPlan) refuseAbsentWorktrees(clone string, linked []gitx.Worktree) bool {
+	refused := false
+	for _, worktree := range linked {
+		if exists(worktree.Path) {
+			continue
+		}
+		forget := "forget it with git -C " + clone + " worktree prune"
+		if worktree.Locked {
+			forget = "forget it with git -C " + clone + " worktree unlock " + worktree.Path + ", then git -C " + clone + " worktree prune"
+		}
+		p.refuse(FieldNone, "%s, a worktree of this clone, is not there, so git could not reconnect it once the clone moves. Reconnect it first, such as by connecting the drive it is on, or %s. Or pick the beside template, which leaves the clone where it is.",
+			worktree.Path, forget)
+		refused = true
+	}
+	return refused
 }
 
 // inside reports whether path is dir or lies under it, and returns path
