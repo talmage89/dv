@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -72,14 +73,13 @@ func contextRow(ctx context.Context, listed config.Context, lastOpened string) [
 	if err != nil {
 		return []string{listed.Name(), err.Error()}
 	}
-	counts := "main clone missing at " + tildify(registration.Main)
-	if _, err := os.Stat(registration.Main); err == nil {
-		counted, err := pool.CountWorktrees(ctx, registration)
-		if err != nil {
-			counts = err.Error()
-		} else {
-			counts = fmt.Sprintf("%d checked out · %d free", counted.CheckedOut, counted.Free)
-		}
+	counted, err := pool.CountWorktrees(ctx, registration)
+	counts := fmt.Sprintf("%d checked out · %d free", counted.CheckedOut, counted.Free)
+	switch {
+	case errors.Is(err, pool.ErrCloneMissing):
+		counts = "main clone missing at " + tildify(registration.Main)
+	case err != nil:
+		counts = err.Error()
 	}
 	return []string{listed.Name(), tildify(registration.Root), counts, lastOpened}
 }

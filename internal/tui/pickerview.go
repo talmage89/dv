@@ -1,10 +1,11 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"os"
-	"strings"
 
+	"github.com/talmage89/dv/internal/pool"
 	"github.com/talmage89/dv/keymap"
 )
 
@@ -110,7 +111,7 @@ func (p *pickerScreen) countsOf(row pickerRow) string {
 	switch {
 	case !counted:
 		return ""
-	case details.mainMissing:
+	case errors.Is(details.countErr, pool.ErrCloneMissing):
 		return stWarn.Render("main clone missing")
 	case details.countErr != nil:
 		return stErr.Render(details.countErr.Error())
@@ -149,19 +150,20 @@ func (p *pickerScreen) detail(a *App, row pickerRow, w int) []string {
 			about += stMuted.Render("  ·  base ") + details.base
 		}
 		lines = append(lines, truncate(about, w))
-		add(stMuted.Render("dv opens " + row.name() + " from " + opensFrom(registration.Main, registration.Root, a.home) + "."))
+		add(stMuted.Render("dv opens " + row.name() + " " + opensFrom(registration.OpensFrom(), a.home) + "."))
 	}
 	return lines
 }
 
-// opensFrom says where dv opens a context from: anywhere under its pool
-// directory, and from its clone too when the pool directory does not hold
-// it.
-func opensFrom(main, root, home string) string {
-	if strings.HasPrefix(main, root+string(os.PathSeparator)) {
-		return "anywhere under " + tildify(root, home)
+// opensFrom says where dv opens a context from, given the places
+// config.Registration.OpensFrom lists: "from anywhere under ~/code/services",
+// or "from ~/code/api, or from anywhere under ~/code/api-worktrees".
+func opensFrom(places []string, home string) string {
+	underPool := "from anywhere under " + tildify(places[len(places)-1], home)
+	if len(places) == 1 {
+		return underPool
 	}
-	return tildify(main, home) + ", or anywhere under " + tildify(root, home)
+	return "from " + tildify(places[0], home) + ", or " + underPool
 }
 
 // renderPickerHeader is the header outside every context: a breadcrumb of

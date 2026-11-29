@@ -46,15 +46,12 @@ type setupScreen struct {
 	cancelPlanning context.CancelFunc
 }
 
-// setupWorktrees is how many worktrees set-up offers to start with.
-const setupWorktrees = 3
-
 // planDelay is how long set-up waits after a change before it plans, so
 // typing a name does not plan once per letter.
 const planDelay = 120 * time.Millisecond
 
 func newSetupScreen(a *App, start setupStart, place string) *setupScreen {
-	s := &setupScreen{start: start, place: place, worktrees: setupWorktrees, field: pool.FieldPoolName}
+	s := &setupScreen{start: start, place: place, worktrees: pool.DefaultWorktrees, field: pool.FieldPoolName}
 	s.source = newSetupInput()
 	switch start {
 	case setupFromURL:

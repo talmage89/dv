@@ -41,6 +41,10 @@ type NewClone struct {
 func (ExistingClone) setupSource() {}
 func (NewClone) setupSource()      {}
 
+// DefaultWorktrees is how many pooled worktrees set-up starts a context
+// with unless asked for another number.
+const DefaultWorktrees = 3
+
 // SetupRequest is what a set-up is asked to do.
 type SetupRequest struct {
 	Source    SetupSource
@@ -85,8 +89,8 @@ type SetupPlan struct {
 	// Reconnected are the clone's worktrees outside it, which stay where they
 	// are; git worktree repair reconnects them to the moved clone.
 	Reconnected []string
-	// OpensFrom are the places dv will open the context from: the pool
-	// directory, and the clone too when the pool directory does not hold it.
+	// OpensFrom are the places dv will open the context from, as
+	// config.Registration.OpensFrom gives them.
 	OpensFrom []string
 	// ChangeInto is where the shell changes into when set-up finishes: the
 	// new clone, or the clone's new place when it moves out from under the
@@ -178,6 +182,11 @@ func (p SetupPlan) pooledCount() int {
 	return count
 }
 
+// registration is the context the plan registers.
+func (p SetupPlan) registration() config.Registration {
+	return config.Registration{Name: p.Name, Main: p.Main, Root: p.Root, Prefix: p.Prefix}
+}
+
 func (p *SetupPlan) refuse(field SetupField, format string, args ...any) {
 	p.Problems = append(p.Problems, SetupProblem{Field: field, Kind: ProblemRefused, Message: fmt.Sprintf(format, args...)})
 }
@@ -228,8 +237,7 @@ func PlanSetup(ctx context.Context, request SetupRequest) SetupPlan {
 	case ExistingClone:
 		plan.checkMove(ctx, source.Path, worktrees)
 		plan.checkRoot()
-		registration := config.Registration{Name: plan.Name, Main: plan.Main, Root: plan.Root, Prefix: plan.Prefix}
-		if err := registration.Check(ctx, source.Path); err != nil {
+		if err := plan.registration().Check(ctx, source.Path); err != nil {
 			plan.refuse(FieldNone, "%v", err)
 		}
 		plan.BaseRef = detachTarget(ctx, source.Path, config.DefaultBase(ctx, source.Path))
@@ -238,18 +246,13 @@ func PlanSetup(ctx context.Context, request SetupRequest) SetupPlan {
 			plan.refuse(plan.placingField(), "%s already exists. Pick another pool name or template.", plan.Main)
 		}
 		plan.checkRoot()
-		registration := config.Registration{Name: plan.Name, Main: plan.Main, Root: plan.Root, Prefix: plan.Prefix}
-		if err := registration.CheckNew(ctx); err != nil {
+		if err := plan.registration().CheckNew(ctx); err != nil {
 			plan.refuse(FieldNone, "%v", err)
 		}
 		plan.ChangeInto = plan.Main
 	}
 	plan.listDirectories(worktrees)
-	if strings.HasPrefix(plan.Main, plan.Root+string(filepath.Separator)) {
-		plan.OpensFrom = []string{plan.Root}
-	} else {
-		plan.OpensFrom = []string{plan.Main, plan.Root}
-	}
+	plan.OpensFrom = plan.registration().OpensFrom()
 	return plan
 }
 
@@ -384,11 +387,11 @@ func (p *SetupPlan) checkMove(ctx context.Context, clone string, worktrees []git
 	if p.Main == clone {
 		return
 	}
-	switch {
-	case strings.HasPrefix(p.Main, clone+string(filepath.Separator)):
+	if _, intoItself := inside(clone, p.Main); intoItself {
 		p.refuse(FieldTemplate, "The template would move %s into itself.", clone)
 		return
-	case exists(p.Main):
+	}
+	if exists(p.Main) {
 		p.refuse(p.placingField(), "%s already exists. Pick another pool name or template.", p.Main)
 		return
 	}
@@ -404,9 +407,8 @@ func (p *SetupPlan) checkMove(ctx context.Context, clone string, worktrees []git
 		if worktree.Prunable {
 			continue
 		}
-		inside, err := filepath.Rel(clone, worktree.Path)
-		if err == nil && inside != ".." && !strings.HasPrefix(inside, ".."+string(filepath.Separator)) {
-			p.Moves = append(p.Moves, Move{From: worktree.Path, To: filepath.Join(p.Main, inside)})
+		if within, moves := inside(clone, worktree.Path); moves {
+			p.Moves = append(p.Moves, Move{From: worktree.Path, To: filepath.Join(p.Main, within)})
 			moving = append(moving, worktree.Path)
 		} else {
 			p.Reconnected = append(p.Reconnected, worktree.Path)
@@ -423,11 +425,19 @@ func (p *SetupPlan) checkMove(ctx context.Context, clone string, worktrees []git
 
 	if working, err := os.Getwd(); err == nil {
 		if physical, err := filepath.EvalSymlinks(working); err == nil {
-			if inside, err := filepath.Rel(clone, physical); err == nil && inside != ".." && !strings.HasPrefix(inside, ".."+string(filepath.Separator)) {
-				p.ChangeInto = filepath.Join(p.Main, inside)
+			if within, underShell := inside(clone, physical); underShell {
+				p.ChangeInto = filepath.Join(p.Main, within)
 			}
 		}
 	}
+}
+
+// inside reports whether path is dir or lies under it, and returns path
+// relative to dir.
+func inside(dir, path string) (string, bool) {
+	relative, err := filepath.Rel(dir, path)
+	outside := err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator))
+	return relative, !outside
 }
 
 // checkRoot refuses a pool directory that exists already, unless it is the
@@ -599,9 +609,6 @@ func (s *Setup) Context() (config.Context, bool) {
 	return s.context, s.context.Name() != ""
 }
 
-// Added are the worktrees the set-up has added so far.
-func (s *Setup) Added() []string { return s.added }
-
 // Warnings are what syncing the new worktrees could not do. None of them
 // fails the set-up.
 func (s *Setup) Warnings() []string { return s.warnings }
@@ -692,8 +699,7 @@ func (s *Setup) moveBack(ctx context.Context, cause error) error {
 }
 
 func (s *Setup) register(ctx context.Context) error {
-	registration := config.Registration{Name: s.plan.Name, Main: s.plan.Main, Root: s.plan.Root, Prefix: s.plan.Prefix}
-	registered, err := config.Register(ctx, registration)
+	registered, err := config.Register(ctx, s.plan.registration())
 	if err != nil {
 		err = fmt.Errorf("register %s: %w", s.plan.Name, err)
 		if s.moved {

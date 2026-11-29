@@ -199,6 +199,16 @@ func Beside(main string) Registration {
 	return Registration{Name: ContextName(main), Main: main, Root: besideRoot(main), Prefix: defaultPrefix}
 }
 
+// OpensFrom are the places dv opens the context from, as resolution finds
+// it: the clone, unless its pool directory holds it, and then anywhere
+// under the pool directory, always last.
+func (r Registration) OpensFrom() []string {
+	if strings.HasPrefix(r.Main, r.Root+string(filepath.Separator)) {
+		return []string{r.Root}
+	}
+	return []string{r.Main, r.Root}
+}
+
 // ContextName is the name a context for the clone at clone takes: the
 // clone's directory name without its leading dots, so a hidden clone such as
 // ~/.dotfiles becomes the context dotfiles.

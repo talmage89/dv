@@ -1,8 +1,8 @@
 package tui
 
 import (
-	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -98,9 +98,8 @@ type listedContext struct {
 // background: its counts from git worktree list, and its detail line.
 type contextDetails struct {
 	counts       pool.WorktreeCounts
-	countErr     error
-	mainMissing  bool
-	base         string
+	countErr     error  // pool.ErrCloneMissing when the main clone is gone
+	base         string // empty when the main clone is gone
 	templateName string // the template its layout matches; empty for none
 }
 
@@ -120,9 +119,9 @@ type contextsCountedMsg struct {
 	asked   int // which count of the contexts it is
 }
 
-// loadContexts reads the contexts, most recently opened first and never
-// opened ones last by name, and, when dv started in a clone that is not a
-// context, whether it still is not one.
+// loadContexts reads the contexts in the order config.Contexts gives them,
+// those whose settings cannot be read last, and, when dv started in a clone
+// that is not a context, whether it still is not one.
 func loadContexts(ctx context.Context, start config.Location) contextList {
 	var list contextList
 	list.settingsIn, _ = config.Dir()
@@ -141,22 +140,14 @@ func loadContexts(ctx context.Context, start config.Location) contextList {
 		listed.registration, listed.err = known.Registration(ctx)
 		list.contexts = append(list.contexts, listed)
 	}
-	slices.SortStableFunc(list.contexts, func(first, second listedContext) int {
-		if order := second.opened.Compare(first.opened); order != 0 {
-			return order
-		}
-		return cmp.Compare(first.context.Name(), second.context.Name())
-	})
 	for _, broken := range unreadable {
 		list.contexts = append(list.contexts, listedContext{context: broken.Context, err: broken.Err})
 	}
 
-	if _, inClone := start.(config.InRepository); inClone {
-		if working, err := os.Getwd(); err == nil {
-			if location, _, err := config.Locate(ctx, working); err == nil {
-				if clone, still := location.(config.InRepository); still {
-					list.unregistered = clone.Main
-				}
+	if clone, inClone := start.(config.InRepository); inClone {
+		if location, _, err := config.Locate(ctx, clone.Main); err == nil {
+			if _, still := location.(config.InRepository); still {
+				list.unregistered = clone.Main
 			}
 		}
 	}
@@ -184,6 +175,7 @@ func countContexts(ctx context.Context, contexts []listedContext) map[string]con
 	return details
 }
 
+// readDetails reads one context's counts and detail line.
 func readDetails(ctx context.Context, listed listedContext, templates []config.Template) contextDetails {
 	var read contextDetails
 	registration := listed.registration
@@ -193,11 +185,10 @@ func readDetails(ctx context.Context, listed listedContext, templates []config.T
 			break
 		}
 	}
-	if _, err := os.Stat(registration.Main); err != nil {
-		read.mainMissing = true
+	read.counts, read.countErr = pool.CountWorktrees(ctx, registration)
+	if errors.Is(read.countErr, pool.ErrCloneMissing) {
 		return read
 	}
-	read.counts, read.countErr = pool.CountWorktrees(ctx, registration)
 	if settings, err := config.Load(ctx, listed.context); err == nil {
 		read.base = settings.String(config.KeyBase)
 	}

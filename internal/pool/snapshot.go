@@ -2,7 +2,10 @@ package pool
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -314,9 +317,17 @@ type WorktreeCounts struct {
 	Free       int // pooled worktrees at no branch
 }
 
+// ErrCloneMissing is CountWorktrees finding no directory where a context's
+// main clone should be.
+var ErrCloneMissing = errors.New("main clone missing")
+
 // CountWorktrees counts the worktrees of the context a registration places,
-// reading only git worktree list, so listing contexts never opens one.
+// reading only git worktree list, so listing contexts never opens one. A
+// main clone that is gone is ErrCloneMissing.
 func CountWorktrees(ctx context.Context, registration config.Registration) (WorktreeCounts, error) {
+	if _, err := os.Stat(registration.Main); errors.Is(err, fs.ErrNotExist) {
+		return WorktreeCounts{}, fmt.Errorf("%w at %s", ErrCloneMissing, registration.Main)
+	}
 	out, err := gitx.Run(ctx, registration.Main, "worktree", "list", "--porcelain")
 	if err != nil {
 		return WorktreeCounts{}, fmt.Errorf("read the worktrees of %s: %s", registration.Main, gitx.Message(err))
@@ -325,12 +336,14 @@ func CountWorktrees(ctx context.Context, registration config.Registration) (Work
 	rootReal := realPath(root)
 	var counts WorktreeCounts
 	for i, worktree := range gitx.ParseWorktrees(out) {
-		pooled := slotNumber(worktree.Path, root, rootReal, registration.Prefix) >= 0
+		mainOrGone := i == 0 || worktree.Prunable
+		if mainOrGone {
+			continue
+		}
 		switch {
-		case i == 0 || worktree.Prunable:
 		case worktree.Branch != "":
 			counts.CheckedOut++
-		case pooled:
+		case slotNumber(worktree.Path, root, rootReal, registration.Prefix) >= 0:
 			counts.Free++
 		}
 	}

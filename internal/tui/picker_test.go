@@ -115,7 +115,7 @@ func TestPickerListsContextsMostRecentlyOpenedFirst(t *testing.T) {
 	if want := "main clone ~/code/docs-site  ·  template beside  ·  base origin/main"; !strings.Contains(screen, want) {
 		t.Errorf("the selected context's detail does not say %q:\n%s", want, screen)
 	}
-	if want := "dv opens docs-site from ~/code/docs-site, or anywhere under ~/code/docs-site-worktrees."; !strings.Contains(screen, want) {
+	if want := "dv opens docs-site from ~/code/docs-site, or from anywhere under ~/code/docs-site-worktrees."; !strings.Contains(screen, want) {
 		t.Errorf("the selected context's detail does not say %q:\n%s", want, screen)
 	}
 }

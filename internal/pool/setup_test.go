@@ -2,6 +2,7 @@ package pool
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -430,5 +431,11 @@ func TestCountWorktrees(t *testing.T) {
 	counts, err := CountWorktrees(context.Background(), config.Beside(r.Main))
 	if err != nil || counts != (WorktreeCounts{CheckedOut: 2, Free: 2}) {
 		t.Fatalf("counts %+v, %v", counts, err)
+	}
+
+	moved := config.Beside(r.Main)
+	moved.Main = filepath.Join(r.Dir, "moved-away")
+	if _, err := CountWorktrees(context.Background(), moved); !errors.Is(err, ErrCloneMissing) {
+		t.Fatalf("counting a context whose clone is gone: %v, want ErrCloneMissing", err)
 	}
 }

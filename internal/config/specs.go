@@ -159,9 +159,17 @@ func DefaultBase(ctx context.Context, main string) string {
 	return "origin/main"
 }
 
+// besideSuffix follows the clone's name in the name of the pool directory
+// today's beside layout gives it.
+const besideSuffix = "-worktrees"
+
 // besideRoot is the pool directory of today's beside layout: next to the
 // clone, named after it.
-func besideRoot(main string) string { return main + "-worktrees" }
+func besideRoot(main string) string { return main + besideSuffix }
+
+// BesidePoolName is the name of the pool directory today's beside layout
+// gives a clone whose directory is named repo.
+func BesidePoolName(repo string) string { return repo + besideSuffix }
 
 // SpecFor returns the spec for key.
 func SpecFor(key Key) (Spec, bool) {

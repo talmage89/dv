@@ -125,7 +125,7 @@ func wrapLong(text string, w int) []string {
 func (s *setupScreen) suggestPoolName() {
 	example := "services"
 	if s.chosenTemplate().Name == config.TemplateBeside && s.plan != nil && s.plan.Repo != "" {
-		example = s.plan.Repo + "-worktrees"
+		example = config.BesidePoolName(s.plan.Repo)
 	}
 	s.pool.Placeholder = "a name for the new pool directory, such as " + example
 }
@@ -192,11 +192,7 @@ func (s *setupScreen) outcome(a *App, problems []pool.SetupProblem) []styledLine
 		return lines
 	}
 	plan := *s.plan
-	opens := "dv will open " + plan.Name + " from anywhere under " + tildify(plan.Root, a.home) + "."
-	if len(plan.OpensFrom) > 1 {
-		opens = "dv will open " + plan.Name + " from " + tildify(plan.Main, a.home) + ", or from anywhere under " + tildify(plan.Root, a.home) + "."
-	}
-	lines = append(lines, styledLine{opens, stMuted})
+	lines = append(lines, styledLine{"dv will open " + plan.Name + " " + opensFrom(plan.OpensFrom, a.home) + ".", stMuted})
 
 	_, cloning := plan.Source.(pool.NewClone)
 	var shell string

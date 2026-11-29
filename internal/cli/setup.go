@@ -20,10 +20,6 @@ const (
 	cloneUsage = "usage: dv clone <url> [--template <name>] [--pool <name>] [--worktrees <n>] [--yes]"
 )
 
-// defaultWorktrees is how many pooled worktrees a context set up from the
-// command line starts with, unless --worktrees says otherwise.
-const defaultWorktrees = 3
-
 // setupFlags are the flags dv init and dv clone share.
 type setupFlags struct {
 	template  string // empty when --template is not given
@@ -40,7 +36,7 @@ func parseSetupFlags(name string, args []string) (setupFlags, []string, error) {
 	set.SetOutput(io.Discard)
 	set.StringVar(&flags.template, "template", "", "")
 	set.StringVar(&flags.pool, "pool", "", "")
-	set.IntVar(&flags.worktrees, "worktrees", defaultWorktrees, "")
+	set.IntVar(&flags.worktrees, "worktrees", pool.DefaultWorktrees, "")
 	set.BoolVar(&flags.yes, "yes", false, "")
 	if err := set.Parse(reorder(set, args)); err != nil {
 		return setupFlags{}, nil, err
@@ -119,7 +115,7 @@ func (s *session) setUp(flags setupFlags, source pool.SetupSource) int {
 	}
 	plan := pool.PlanSetup(s.ctx, request)
 	if request.PoolName == "" && plan.Repo != "" {
-		request.PoolName = plan.Repo + "-worktrees"
+		request.PoolName = config.BesidePoolName(plan.Repo)
 		plan = pool.PlanSetup(s.ctx, request)
 	}
 	if !plan.Ready() {

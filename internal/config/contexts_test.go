@@ -376,3 +376,16 @@ func TestEnvSuffixClearsAbandonedStagedFiles(t *testing.T) {
 		t.Fatalf("a staged file still on its way was removed: %v", err)
 	}
 }
+
+// dv opens a context from anywhere under its pool directory, and from its
+// clone as well when the pool directory does not hold it.
+func TestARegistrationOpensFromItsClone(t *testing.T) {
+	nested := config.Registration{Main: "/code/services/api", Root: "/code/services"}
+	if got := nested.OpensFrom(); !slices.Equal(got, []string{"/code/services"}) {
+		t.Errorf("nested opens from %q", got)
+	}
+	beside := config.Registration{Main: "/code/api", Root: "/code/api-worktrees"}
+	if got := beside.OpensFrom(); !slices.Equal(got, []string{"/code/api", "/code/api-worktrees"}) {
+		t.Errorf("beside opens from %q", got)
+	}
+}
