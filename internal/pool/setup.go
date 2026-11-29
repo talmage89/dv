@@ -751,15 +751,17 @@ func (s *Setup) Warnings() []string { return s.warnings }
 
 // recheck plans the request again and refuses when the plan no longer holds
 // or would now do something else, such as when a directory appeared where
-// the clone was to go.
+// the clone was to go, or a worktree was added that the move would need to
+// reconnect.
 func (s *Setup) recheck(ctx context.Context) error {
 	fresh := PlanSetup(ctx, s.plan.Request)
 	if !fresh.Ready() {
 		return fmt.Errorf("%s Nothing changed on disk", fresh.Problems[0].Message)
 	}
-	same := fresh.Main == s.plan.Main && fresh.Root == s.plan.Root && fresh.Prefix == s.plan.Prefix && fresh.Name == s.plan.Name &&
-		slices.Equal(fresh.Moves, s.plan.Moves) && slices.Equal(fresh.Directories, s.plan.Directories)
-	if !same {
+	samePlaces := fresh.Main == s.plan.Main && fresh.Root == s.plan.Root && fresh.Prefix == s.plan.Prefix && fresh.Name == s.plan.Name
+	sameChanges := slices.Equal(fresh.Moves, s.plan.Moves) && slices.Equal(fresh.Reconnected, s.plan.Reconnected) &&
+		slices.Equal(fresh.Directories, s.plan.Directories)
+	if !samePlaces || !sameChanges {
 		return errors.New("what set-up would do changed since it was planned, so look at the plan again. Nothing changed on disk")
 	}
 	return nil

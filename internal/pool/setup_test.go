@@ -208,6 +208,30 @@ func TestASessionStartedAfterPlanningStopsTheMove(t *testing.T) {
 	}
 }
 
+// A worktree added outside the clone after the plan was made, which the
+// plan would not reconnect, stops the set-up before it moves anything, even
+// one git links by a relative path, which its own repair would not reach.
+func TestAWorktreeAddedAfterPlanningStopsTheMove(t *testing.T) {
+	r := cloneToSetUp(t, 0)
+	r.Git(r.Main, "config", "worktree.useRelativePaths", "true")
+	plan := readyPlan(t, nestedRequest(r.Main))
+	setup, err := plan.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	late := filepath.Join(r.Dir, "late")
+	r.Git(r.Main, "worktree", "add", "-q", "--detach", late, "origin/main")
+
+	err = setup.Run(context.Background(), func(SetupStep) {})
+	if err == nil || !strings.Contains(err.Error(), "what set-up would do changed since it was planned") || !strings.Contains(err.Error(), "Nothing changed on disk") {
+		t.Fatalf("run: %v", err)
+	}
+	if !isDirectory(filepath.Join(r.Main, ".git")) || exists(plan.Main) {
+		t.Fatal("the clone moved")
+	}
+	assertConnected(t, r, r.Main, late)
+}
+
 // When registering fails after the clone moved, the clone goes back where
 // it was, and its worktrees follow it back.
 func TestAFailedRegistrationMovesTheCloneBack(t *testing.T) {
