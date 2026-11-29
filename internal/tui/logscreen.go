@@ -10,6 +10,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/talmage89/dv/internal/pool"
 	"github.com/talmage89/dv/keymap"
@@ -305,8 +306,9 @@ const (
 	detailLabelWidth = 8
 	// footerLabelWidth fits the footer's labels: sync issues, fetch failed.
 	footerLabelWidth = 13
-	// footerLinesMax caps the footer, so the list keeps its room.
-	footerLinesMax = 8
+	// footerLinesMin is the most the footer takes whatever the height, past
+	// which it takes only what leaves the list logListMin rows.
+	footerLinesMin = 8
 	// logFixedRows are the rows around the list: the heading and a blank
 	// row above it, then a blank row, the three detail rows and a blank row
 	// before the footer.
@@ -317,7 +319,7 @@ const (
 
 func (s *logScreen) view(a *App, w, h int) string {
 	inner := w - 4
-	footer := s.footer(a, inner)
+	footer := s.footer(a, inner, max(footerLinesMin, h-logFixedRows-logListMin))
 	listH := max(h-logFixedRows-len(footer), logListMin)
 	lines := []string{spreadOrLeft(stMuted.Render("actions, newest first"), stMuted.Render(tildify(a.repo.Context.ActionLogPath(), a.home)), inner), ""}
 	lines = append(lines, s.list(a, inner, listH)...)
@@ -467,10 +469,23 @@ func (s *logScreen) detail(w int) []string {
 	return append(lines, truncate(stMuted.Render(pad("stored", detailLabelWidth)+string(stored)), w))
 }
 
-// footer is what needs a look besides the log: sync issues, a failed fetch,
-// and keymap warnings.
-func (s *logScreen) footer(a *App, w int) []string {
+// footer is what needs a look besides the log, in at most maxLines lines w
+// cells wide: sync issues, a failed fetch, and keymap warnings, each wrapped
+// whole so none is cut short, as one that says where an old action went.
+func (s *logScreen) footer(a *App, w, maxLines int) []string {
 	label := func(text string) string { return stMuted.Render(pad(text, footerLabelWidth)) }
+	indent := strings.Repeat(" ", footerLabelWidth)
+	wrapped := func(lead string, style lipgloss.Style, text string) []string {
+		var lines []string
+		for i, line := range wrap(text, max(w-footerLabelWidth, 1)) {
+			if i == 0 {
+				lines = append(lines, lead+style.Render(line))
+				continue
+			}
+			lines = append(lines, indent+style.Render(line))
+		}
+		return lines
+	}
 	issues := a.sortedIssues()
 	var lines []string
 	if len(issues) == 0 {
@@ -482,16 +497,16 @@ func (s *logScreen) footer(a *App, w int) []string {
 			if issue.Severity == pool.SeverityError {
 				style = stErr
 			}
-			lines = append(lines, truncate("  "+style.Render(issue.String()), w))
+			lines = append(lines, wrapped(indent, style, issue.String())...)
 		}
 	}
 	if a.fetchErr != "" {
 		lines = append(lines, truncate(label("fetch failed")+stWarn.Render(firstLine(a.fetchErr)), w))
 	}
 	for _, warning := range keys.Warnings {
-		lines = append(lines, truncate(label("keymap")+stWarn.Render(warning), w))
+		lines = append(lines, wrapped(label("keymap"), stWarn, warning)...)
 	}
-	return lines[:min(len(lines), footerLinesMax)]
+	return limitLines(lines, maxLines)
 }
 
 func (s *logScreen) hints(a *App) []hint {

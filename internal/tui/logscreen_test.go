@@ -367,3 +367,29 @@ func TestARetriedUndoLogsOnlyWhatItChanged(t *testing.T) {
 		t.Fatalf("the log does not show the stash applied:\n%s", out)
 	}
 }
+
+// The log wraps keymap warnings and sync issues rather than cutting them
+// short, so an upgrader reads where every old action went.
+func TestTheLogWrapsWarningsAndIssues(t *testing.T) {
+	testrepo.New(t, 1)
+	a := newTestApp(t)
+	warning := "overrides.conf: home.run is home.exec now, on X; dv read your binding of home.run as home.exec, so change the line to home.exec to keep it"
+	issue := pool.SyncIssue{Worktree: "dev-1", Kind: "env", Severity: pool.SeverityWarn,
+		Message: ".env was edited after the shared source and the env suffix; force sync to overwrite"}
+	before := keys.Warnings
+	keys.Warnings = []string{warning}
+	t.Cleanup(func() { keys.Warnings = before })
+	a.issues = []pool.SyncIssue{issue}
+
+	press(a, keys.Key(keymap.HomeLog))
+	out := resize(t, a, 80, 30)
+	flat := strings.Join(strings.Fields(out), " ")
+	for _, want := range []string{warning, issue.String()} {
+		if !strings.Contains(flat, want) {
+			t.Errorf("the log does not show %q whole:\n%s", want, out)
+		}
+	}
+	if _, footer, _ := strings.Cut(out, "sync issues"); strings.Contains(footer, "…") {
+		t.Errorf("the log cut a warning or an issue short:\n%s", out)
+	}
+}
