@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -422,8 +423,7 @@ func (p *pickerScreen) open(a *App, row pickerRow) tea.Cmd {
 	case rowSetUpHere:
 		return a.push(newSetupScreen(a, p, setUpHere{clone: p.unregistered}))
 	case rowCloneURL:
-		working, _ := os.Getwd()
-		return a.push(newSetupScreen(a, p, cloneFromURL{into: working}))
+		return a.push(newSetupScreen(a, p, cloneFromURL{into: p.cloneInto()}))
 	case rowSetUpOnDisk:
 		return a.push(newSetupScreen(a, p, setUpOnDisk{}))
 	}
@@ -445,6 +445,21 @@ func (p *pickerScreen) open(a *App, row pickerRow) tea.Cmd {
 		return p.count(a)
 	}
 	return openContext(a, row.listed.context)
+}
+
+// cloneInto is where the clone-from-URL row clones: beside the pool
+// directory of the context whose home opened the picker, or else the
+// directory dv runs in.
+func (p *pickerScreen) cloneInto() string {
+	if origin, fromHome := p.start.(config.InContext); fromHome {
+		for _, listed := range p.contexts {
+			if listed.err == nil && listed.context.Name() == origin.Context.Name() {
+				return filepath.Dir(listed.registration.Root)
+			}
+		}
+	}
+	working, _ := os.Getwd()
+	return working
 }
 
 // cloneMissing says that a context cannot open because its main clone is

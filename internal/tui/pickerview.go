@@ -3,7 +3,6 @@ package tui
 import (
 	"errors"
 	"fmt"
-	"os"
 
 	"github.com/talmage89/dv/internal/pool"
 	"github.com/talmage89/dv/keymap"
@@ -162,8 +161,7 @@ func (p *pickerScreen) detail(a *App, row pickerRow, w int) []string {
 		add(stMuted.Render("This directory is a git clone that dv does not manage yet."))
 		add(stMuted.Render("Enter shows the directories as they will be before anything changes."))
 	case rowCloneURL:
-		working, _ := os.Getwd()
-		add(stMuted.Render("Clones into " + tildify(working, a.home) + ", then sets the repository up as a context."))
+		add(stMuted.Render("Clones into " + tildify(p.cloneInto(), a.home) + ", then sets the repository up as a context."))
 	case rowSetUpOnDisk:
 		add(stMuted.Render("Sets up a clone from anywhere on disk. dv shows the directories as they will be first."))
 	case rowSettingUp:

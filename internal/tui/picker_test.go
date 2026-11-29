@@ -444,6 +444,29 @@ func TestThePickerOffersForgetOnlyOnAContext(t *testing.T) {
 	}
 }
 
+// Opened from a context's home, the picker clones beside that context's pool
+// directory, not into the clone dv happens to run in.
+func TestThePickerFromHomeClonesBesideThePoolDirectory(t *testing.T) {
+	project, _ := twoContexts(t)
+	a := newTestPickerFromHome(t, project)
+	p := a.top().(*pickerScreen)
+	for range p.rows() {
+		if p.selected().kind == rowCloneURL {
+			break
+		}
+		press(a, "down")
+	}
+	want := filepath.Dir(project.Root)
+	if screen := assertFrame(t, a); !strings.Contains(screen, "Clones into "+tildify(want, a.home)+", then sets") {
+		t.Fatalf("the clone row should clone into %s:\n%s", want, screen)
+	}
+	press(a, keys.Key(keymap.PickerOpen))
+	setup, ok := a.top().(*setupScreen)
+	if !ok || setup.origin != (cloneFromURL{into: want}) {
+		t.Fatalf("the set-up screen clones from %+v, want into %s", a.top(), want)
+	}
+}
+
 func TestPickerFitsEveryWidth(t *testing.T) {
 	_, unregistered := twoContexts(t)
 	a := newTestPicker(t, config.InRepository{Main: unregistered.Main})

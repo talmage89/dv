@@ -195,6 +195,8 @@ too, dv prints the exact repair command.
 
 Each context shows its pool directory, its counts and when it was last opened.
 Inside a clone that is not a context yet, the first row offers to set it up.
+Opened from a context's home, the picker clones beside that context's pool
+directory; elsewhere, into the directory dv runs in.
 Opening another context reopens dv on it. `R` forgets a context after asking:
 dv deletes its settings, env suffix, action log and exec history, and leaves
 its clone, worktrees and pool directory as they are. dv never registers a
@@ -484,7 +486,9 @@ Any command that needs a context takes `--ctx <name|path>` before or after it.
   `DV_WORKTREE`, `DV_BRANCH` (empty in a free worktree), `DV_MAIN` (the main
   worktree) and `DV_ROOT` (the pool directory).
 - **`dv init`** sets up the clone at `<dir>`, default the one you stand in, and
-  **`dv clone`** clones `<url>` into the current directory and sets it up.
+  **`dv clone`** clones `<url>` into the current directory and sets it up; it
+  refuses a directory inside a git working tree, where the clone would sit
+  inside that repository.
   `--template` picks a template (default: the `template` setting), `--pool`
   names the pool directory (default: the clone's name plus `-worktrees`),
   `--worktrees` sets how many to start with (default 3), and `--yes` skips the

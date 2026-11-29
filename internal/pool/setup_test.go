@@ -395,6 +395,8 @@ func TestPlanProblems(t *testing.T) {
 		{"no path", func(q *SetupRequest) { q.Source = ExistingClone{} }, FieldSource, ProblemIncomplete, "Enter the path of the clone."},
 		{"no url", func(q *SetupRequest) { q.Source = NewClone{Into: r.Dir} }, FieldSource, ProblemIncomplete, "Enter the URL to clone."},
 		{"not a clone", func(q *SetupRequest) { q.Source = ExistingClone{Path: plain} }, FieldSource, ProblemRefused, plain + " is not inside a git clone."},
+		{"cloning inside a working tree", func(q *SetupRequest) { q.Source = NewClone{URL: "https://example.com/team/web.git", Into: r.Main} }, FieldSource, ProblemRefused,
+			r.Main + " is inside the git working tree " + r.Main + ", so the clone would sit inside that repository. Clone from a directory outside it, such as " + r.Dir + "."},
 		{"no pool name", func(q *SetupRequest) { q.PoolName = " " }, FieldPoolName, ProblemIncomplete, "Name the pool directory"},
 		{"two names", func(q *SetupRequest) { q.PoolName = "a/b" }, FieldPoolName, ProblemRefused, "one directory name"},
 		{"pool is the clone", func(q *SetupRequest) { q.Template, q.PoolName = config.TemplateBeside, "api" }, FieldPoolName, ProblemRefused, "would be the clone"},
