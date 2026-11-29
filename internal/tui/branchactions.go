@@ -146,15 +146,11 @@ func (p *stakePrompt) yesChanges() pool.Changes {
 	return pool.RefuseChanges
 }
 
-// danger reports whether going ahead loses commits no other ref holds, or
-// may.
+// danger reports whether going ahead discards uncommitted changes, which no
+// undo brings back. Commits only on a removed branch are not counted: the
+// action log keeps the commit, and undoing the remove restores them.
 func (p *stakePrompt) danger() bool {
-	commits := p.commits
-	if commits == nil {
-		return false
-	}
-	countUnbounded := commits.counting && !commits.bounded
-	return commits.count > 0 || commits.err != nil || countUnbounded
+	return p.yesChanges() == pool.DiscardChanges
 }
 
 // lines are the prompt's body: the branch, then each thing at stake.

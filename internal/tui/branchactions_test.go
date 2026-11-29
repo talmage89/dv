@@ -101,6 +101,9 @@ func TestDetachDiscardsOnlyWhenTheAnswerIsYes(t *testing.T) {
 	a := newTestApp(t)
 
 	press(a, keys.Key(keymap.HomeDetach))
+	if !a.modal.body.danger() || !strings.Contains(renderHints(a.hints(), 100), stErr.Render("detach")) {
+		t.Fatal("discarding uncommitted changes, which no undo brings back, is not marked in red")
+	}
 	press(a, "n")
 	if a.modal != nil || len(a.actions) != 0 {
 		t.Fatal("n did not cancel")
@@ -185,8 +188,8 @@ func TestRemoveAsksBeforeCountingAndFillsTheCountIn(t *testing.T) {
 	if prompt := promptText(t, a); !strings.Contains(prompt, "1 commit exists only in this branch and will be lost.") {
 		t.Fatalf("prompt after the count = %q", prompt)
 	}
-	if !a.modal.body.danger() {
-		t.Fatal("losing a commit is not marked as danger")
+	if a.modal.body.danger() {
+		t.Fatal("a commit the action log restores is marked as something no undo brings back")
 	}
 	finishAction(t, a, press(a, "y"))
 	entry := lastAction(t, a)
