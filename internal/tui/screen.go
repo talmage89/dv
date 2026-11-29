@@ -121,6 +121,8 @@ func (m *modal) update(a *App, msg tea.KeyPressMsg) tea.Cmd {
 		return m.onStash()
 	case keys.Is(pressed, keymap.ModalNo):
 		a.modal = nil
+	default:
+		a.notify(levelNote, "Press "+keys.Key(keymap.ModalYes)+" to "+m.yesLabel()+", or "+keys.Key(keymap.ModalNo)+" to cancel")
 	}
 	return nil
 }

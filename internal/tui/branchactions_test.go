@@ -164,9 +164,17 @@ func TestEnterNeverConfirmsADiscard(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(r.Slot(1), "untracked.txt")); err != nil {
 		t.Fatal("enter discarded a change")
 	}
+	saysWhichKey := "Press y to detach, or n to cancel"
+	if a.toast == nil || a.toast.text != saysWhichKey {
+		t.Fatalf("toast after enter = %+v, want %q", a.toast, saysWhichKey)
+	}
+	a.toast = nil
 	press(a, "Y")
 	if a.modal == nil || len(a.actions) != 0 {
 		t.Fatal("a key the hint does not name answered a prompt that discards changes")
+	}
+	if a.toast == nil || a.toast.text != saysWhichKey {
+		t.Fatalf("toast after Y = %+v, want %q", a.toast, saysWhichKey)
 	}
 	press(a, "n")
 
