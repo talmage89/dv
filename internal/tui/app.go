@@ -918,6 +918,12 @@ type step struct {
 	// independent lets the steps after this one run when it fails, as each
 	// branch of a sweep stands alone. Any other failed step ends the action.
 	independent bool
+	// runsAfterCancel runs the step even once the action was cancelled, as
+	// long as the steps before it succeeded, handing its work the cancelled
+	// context: for work that must end itself, putting back or saying what
+	// the steps before it began, rather than stop between steps. Its failure
+	// is its own account of the cancel, and shows as it is.
+	runsAfterCancel bool
 	// work does the git work in the background. It must not touch the App.
 	work func(ctx context.Context) opResult
 	// after runs once the step's work has finished.
@@ -942,7 +948,8 @@ type runningAction struct {
 	results []opResult // of the steps that ran, in order
 	ended   bool       // every step ran, or one that the rest depend on failed
 	// cancel ends the context every git call of the action's work runs
-	// under, interrupting the step at work; the steps after it do not run.
+	// under, interrupting the step at work; the steps after it do not run,
+	// unless they run after a cancel.
 	cancel context.CancelFunc
 	// reported is every result the work has reported, including those that
 	// came after the interface closed, which results never sees.
@@ -1026,14 +1033,14 @@ func (a *App) runOp(requested action) tea.Cmd {
 		defer cancel()
 		for i, planned := range requested.steps {
 			res := planned.work(ctx)
-			if res.err != nil && errors.Is(ctx.Err(), context.Canceled) {
+			if res.err != nil && errors.Is(ctx.Err(), context.Canceled) && !planned.runsAfterCancel {
 				res.err = cancelled(requested.label, planned, res.err)
 			}
 			reported.add(res)
 			finalStep := i == len(requested.steps)-1
 			endsAction := res.err != nil && !planned.independent
-			cancelled := ctx.Err() != nil
-			last := finalStep || endsAction || cancelled
+			stopsForCancel := ctx.Err() != nil && (finalStep || !requested.steps[i+1].runsAfterCancel)
+			last := finalStep || endsAction || stopsForCancel
 			finished <- stepDoneMsg{actionID: id, stepIndex: i, res: res, last: last}
 			if last {
 				return

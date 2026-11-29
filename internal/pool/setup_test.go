@@ -579,3 +579,81 @@ func TestAWorktreeLeftDisconnectedMovesTheCloneBack(t *testing.T) {
 	}
 	assertConnected(t, r, r.Main, inside)
 }
+
+// A cancel after the clone moved and its worktrees were repaired reaches
+// the step that registers, which moves the clone back rather than leave it
+// moved and unregistered.
+func TestACancelBeforeRegisteringMovesTheCloneBack(t *testing.T) {
+	r := cloneToSetUp(t, 0)
+	outside := filepath.Join(r.Dir, "elsewhere")
+	r.Git(r.Main, "worktree", "add", "-q", "-b", "me/outside", outside, "origin/main")
+	plan := readyPlan(t, nestedRequest(r.Main))
+	setup, err := plan.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps := setup.Steps()
+	for _, step := range steps[:2] {
+		if err := step.Do(context.Background()); err != nil {
+			t.Fatalf("%s: %v", step.Label, err)
+		}
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	err = steps[2].Do(cancelled)
+	if !strings.HasPrefix(steps[2].Label, "registering") || err == nil || !errors.Is(err, context.Canceled) ||
+		!strings.Contains(err.Error(), "set-up was cancelled. dv moved the clone back to "+r.Main+", and nothing else changed") {
+		t.Fatalf("%s: %v", steps[2].Label, err)
+	}
+	if _, registered := setup.Context(); registered {
+		t.Fatal("registered after the cancel")
+	}
+	if !isDirectory(filepath.Join(r.Main, ".git")) || exists(plan.Main) {
+		t.Fatal("the clone is not back where it was")
+	}
+	assertConnected(t, r, r.Main, outside)
+}
+
+// A cancel that lands before the clone moves keeps it where it is.
+func TestACancelBeforeTheMoveChangesNothing(t *testing.T) {
+	r := cloneToSetUp(t, 0)
+	plan := readyPlan(t, nestedRequest(r.Main))
+	setup, err := plan.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	err = setup.moveClone(cancelled)
+	if err == nil || !strings.Contains(err.Error(), "set-up was cancelled before the clone moved") {
+		t.Fatalf("move: %v", err)
+	}
+	if !isDirectory(filepath.Join(r.Main, ".git")) || exists(filepath.Join(r.Dir, "services")) {
+		t.Fatal("the clone moved, or a directory made for it stayed")
+	}
+}
+
+// A step whose git a cancel stopped says the set-up was cancelled, in that
+// step, and what that left.
+func TestAStepACancelStoppedSaysSo(t *testing.T) {
+	r := cloneToSetUp(t, 0)
+	plan := readyPlan(t, nestedRequest(r.Main))
+	setup, err := plan.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps := setup.Steps()
+	if err := steps[0].Do(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	err = steps[1].Do(cancelled)
+	if err == nil || !strings.HasPrefix(err.Error(), "set-up was cancelled while repairing the clone's worktrees: ") ||
+		!strings.HasSuffix(err.Error(), "dv moved the clone back to "+r.Main+", and nothing else changed") {
+		t.Fatalf("repair: %v", err)
+	}
+	if !isDirectory(filepath.Join(r.Main, ".git")) {
+		t.Fatal("the clone is not back where it was")
+	}
+}

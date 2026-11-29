@@ -350,6 +350,38 @@ func TestAFailedStepEndsTheActionWhenTheRestDependOnIt(t *testing.T) {
 	}
 }
 
+// A cancel that lands between steps runs the next step still when it runs
+// after a cancel, with the cancelled context, and stops before one that
+// does not.
+func TestACancelBetweenStepsRunsOnlyTheStepsThatRunAfterIt(t *testing.T) {
+	testrepo.New(t, 0)
+	a := newTestApp(t)
+	release := make(chan struct{})
+	var ran []string
+	note := func(name string, runsAfterCancel bool) step {
+		return step{runsAfterCancel: runsAfterCancel, work: func(ctx context.Context) opResult {
+			ran = append(ran, name+" "+fmt.Sprint(ctx.Err() != nil))
+			return opResult{}
+		}}
+	}
+	var results []opResult
+	cmd := a.runOp(action{label: "setting up", steps: []step{
+		{work: func(context.Context) opResult { <-release; return opResult{} }},
+		note("repair", true),
+		note("register", true),
+		note("add", false),
+	}, done: func(_ *App, got []opResult) tea.Cmd {
+		results = got
+		return nil
+	}})
+	a.cancelActions()
+	close(release)
+	finishAction(t, a, cmd)
+	if strings.Join(ran, ", ") != "repair true, register true" || len(results) != 3 {
+		t.Fatalf("ran %q with %d results, want repair and register under the cancel, and nothing after", ran, len(results))
+	}
+}
+
 // A failure says why and reads the worktree's status again, so pressing the
 // key again asks from what git now reports, not the status that let the
 // failed attempt start.

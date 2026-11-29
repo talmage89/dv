@@ -4,10 +4,12 @@ import (
 	"context"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -260,6 +262,68 @@ func TestAFailedSetUpLeavesTheCloneWhereItWas(t *testing.T) {
 	screen := assertFrame(t, a)
 	if !strings.Contains(screen, "Set-up failed: register api-gateway") || !strings.Contains(screen, "clone back to ~/code/api-gateway, and nothing else changed") || selectedLine(t, screen) != "›  + set up ~/code/api-gateway as a context   not a context yet" {
 		t.Fatalf("after the failure:\n%s", screen)
+	}
+	if res := a.result(); res.Exit != ExitQuit {
+		t.Fatalf("quitting now ends with %+v, want the shell left alone", res)
+	}
+}
+
+// stallGit puts a git first on the PATH that stalls the first call whose
+// arguments hold match, and returns a file that appears once it stalls.
+func stallGit(t *testing.T, match string) (stalled string) {
+	t.Helper()
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	mark, stalled := filepath.Join(bin, "stall"), filepath.Join(bin, "stalled")
+	script := "#!/bin/sh\ncase \"$*\" in *\"" + match + "\"*) if [ -f '" + mark + "' ]; then rm '" + mark + "'; touch '" + stalled + "'; exec sleep 5; fi;; esac\nexec '" + realGit + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mark, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return stalled
+}
+
+// waitFor waits for path to appear.
+func waitFor(t *testing.T, path string) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s never appeared", path)
+		}
+	}
+}
+
+// A cancel that lands while set-up plans again, in a git call whose failure
+// planning passes over, never lets the clone move unregistered: the picker
+// says the set-up was cancelled, claims nothing, and the clone stays.
+func TestACancelledSetUpLeavesTheCloneAndClaimsNothing(t *testing.T) {
+	a, clone := openSetUpHere(t)
+	typeAndPlan(t, a, "services")
+	stalled := stallGit(t, "rev-parse --verify --quiet")
+
+	cmd := press(a, keys.Key(keymap.SetupSubmit))
+	waitFor(t, stalled)
+	a.interruptQuitting()
+	reloadPicker(t, a, finishAction(t, a, cmd))
+
+	if _, err := os.Stat(filepath.Join(clone.Main, ".git")); err != nil {
+		t.Fatalf("the clone is not where it was: %v", err)
+	}
+	if _, registered, _ := config.Lookup("api-gateway"); registered {
+		t.Fatal("a cancelled set-up registered the context")
+	}
+	screen := assertFrame(t, a)
+	if !strings.Contains(screen, "Set-up failed: set-up was cancelled before the clone moved, so it stays at ~/code/api-gateway.") || strings.Contains(screen, "Moved api-gateway") {
+		t.Fatalf("after the cancel:\n%s", screen)
 	}
 	if res := a.result(); res.Exit != ExitQuit {
 		t.Fatalf("quitting now ends with %+v, want the shell left alone", res)

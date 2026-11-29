@@ -418,16 +418,18 @@ func (p *pickerScreen) confirmForget(a *App, row pickerRow) {
 }
 
 // runSetUp carries a set-up out through the action runner, one step after
-// another, each stopping the rest when it fails. The set-up's row shows
-// the step at work, and the picker lists the new context once it is
-// registered.
+// another, each stopping the rest when it fails. A cancel does not stop
+// them between steps: the next step finds the set-up cancelled and ends it,
+// as pool.Setup.Steps asks. The set-up's row shows the step at work, and the
+// picker lists the new context once it is registered.
 func (p *pickerScreen) runSetUp(a *App, plan pool.SetupPlan, setup *pool.Setup) tea.Cmd {
 	var steps []step
 	for _, setupStep := range setup.Steps() {
 		steps = append(steps, step{
-			row:  plan.Name,
-			verb: setupStep.Label,
-			work: func(ctx context.Context) opResult { return opResult{err: setupStep.Do(ctx)} },
+			row:             plan.Name,
+			verb:            setupStep.Label,
+			runsAfterCancel: true,
+			work:            func(ctx context.Context) opResult { return opResult{err: setupStep.Do(ctx)} },
 		})
 	}
 	label := "setting up " + plan.Name

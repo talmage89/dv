@@ -561,6 +561,14 @@ func (p SetupPlan) Start() (*Setup, error) {
 // it go. Once it is registered, the context stays. A failure that leaves
 // anything other than how it was is a Remains saying what it left, so a
 // front end that names a cancelled step still says it.
+//
+// A cancel ends a set-up through its steps, never between them: a front end
+// runs each step once the one before it succeeded, even after a cancel,
+// handing it the cancelled context. A step that finds the set-up cancelled
+// fails at once, after moving the clone back when the clone has moved and
+// the context is not registered yet, so a moved clone is never left
+// unregistered or with its worktrees unrepaired. A step failing once the
+// set-up was cancelled says that it was, and what that left.
 func (s *Setup) Steps() []SetupStep {
 	var steps []SetupStep
 	switch source := s.plan.Source.(type) {
@@ -592,6 +600,17 @@ func (s *Setup) Steps() []SetupStep {
 		}
 		return first(ctx)
 	}
+	for i := range steps {
+		do, label := steps[i].Do, steps[i].Label
+		steps[i].Do = func(ctx context.Context) error {
+			err := do(ctx)
+			var saidSo setupCancelled
+			if err == nil || ctx.Err() == nil || errors.As(err, &saidSo) {
+				return err
+			}
+			return fmt.Errorf("%w while %s: %w", setupCancelled{ctx.Err()}, label, err)
+		}
+	}
 	return steps
 }
 
@@ -615,6 +634,14 @@ func (s *Setup) Run(ctx context.Context, progress func(SetupStep)) error {
 	}
 	return nil
 }
+
+// setupCancelled is the failure of a step that found its set-up cancelled
+// before it began.
+type setupCancelled struct{ cause error }
+
+func (cancelled setupCancelled) Error() string { return "set-up was cancelled" }
+
+func (cancelled setupCancelled) Unwrap() error { return cancelled.cause }
 
 // Context is the context the set-up registered, and false until it has.
 func (s *Setup) Context() (config.Context, bool) {
@@ -654,8 +681,11 @@ func (s *Setup) cloneRepository(ctx context.Context) error {
 	return nil
 }
 
-func (s *Setup) moveClone(context.Context) error {
+func (s *Setup) moveClone(ctx context.Context) error {
 	clone := s.plan.Source.(ExistingClone).Path
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("%w before the clone moved, so it stays at %s. Nothing changed on disk", setupCancelled{err}, clone)
+	}
 	if err := s.makeDirectories(filepath.Dir(s.plan.Main)); err != nil {
 		return err
 	}
@@ -754,22 +784,31 @@ func (s *Setup) moveBack(ctx context.Context, cause error) error {
 }
 
 func (s *Setup) register(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return s.unregistered(ctx, setupCancelled{err})
+	}
 	registered, err := config.Register(ctx, s.plan.registration())
 	if err != nil {
-		err = fmt.Errorf("register %s: %w", s.plan.Name, err)
-		if s.moved {
-			return s.moveBack(ctx, err)
-		}
-		if _, cloned := s.plan.Source.(NewClone); cloned {
-			return &Remains{Failure: err, Left: fmt.Sprintf("the new clone is at %s; nothing else changed", s.plan.Main)}
-		}
-		return err
+		return s.unregistered(ctx, fmt.Errorf("register %s: %w", s.plan.Name, err))
 	}
 	s.context = registered
 	// Recency only orders the contexts dv lists, so failing to record it
 	// fails nothing.
 	_ = registered.MarkOpened()
 	return nil
+}
+
+// unregistered is err, the reason the set-up did not register its context,
+// with what that leaves: a moved clone goes back where it was, and a new
+// clone stays where dv cloned it.
+func (s *Setup) unregistered(ctx context.Context, err error) error {
+	if s.moved {
+		return s.moveBack(ctx, err)
+	}
+	if _, cloned := s.plan.Source.(NewClone); cloned {
+		return &Remains{Failure: err, Left: fmt.Sprintf("the new clone is at %s, and nothing else changed; dv init there sets it up", s.plan.Main)}
+	}
+	return fmt.Errorf("%w. Nothing changed on disk", err)
 }
 
 func (s *Setup) createPool(context.Context) error {
