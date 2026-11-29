@@ -29,7 +29,7 @@ func promptText(t *testing.T, a *App) string {
 	if a.modal == nil {
 		t.Fatalf("no prompt is open; toast %+v", a.toast)
 	}
-	return stripANSI(strings.Join(a.modal.content(200), " "))
+	return stripANSI(strings.Join(a.modal.content(200, true), " "))
 }
 
 // dirtyBranch checks me/work out in dev-1 with one uncommitted change of
@@ -466,5 +466,42 @@ func TestThePromptIsDrawnOverTheDimmedScreen(t *testing.T) {
 	frame := lines(render(a))
 	if header := frame[0]; strings.Contains(header, "\x1b[1m") {
 		t.Errorf("the header under the prompt is not dimmed: %q", header)
+	}
+}
+
+// At the smallest size dv draws, a prompt gives up the room around its
+// sentences rather than the sentences: every word of the prompt is in the
+// box, the box is whole, and the hint row keeps yes and cancel.
+func TestAPromptKeepsEveryWordAtTheSmallestSize(t *testing.T) {
+	r := testrepo.New(t, 1)
+	dirtyBranch(r)
+	r.ClaudeAgents(`[{"cwd": "` + r.Slot(1) + `", "kind": "interactive", "name": "chat", "status": "waiting"}]`)
+	a := newTestApp(t)
+	a.Update(a.loadSessions()())
+	for _, action := range []keymap.Action{keymap.HomeDetach, keymap.HomeRemove} {
+		press(a, keys.Key(action))
+		if action == keymap.HomeRemove {
+			a.modal.body.(*stakePrompt).counted(1, nil)
+		}
+		want := strings.Join(strings.Fields(promptText(t, a)), " ")
+		for _, size := range [][2]int{{40, 12}, {44, 12}, {60, 16}} {
+			frame := lines(stripANSI(resize(t, a, size[0], size[1])))
+			var inBox []string
+			closed := false
+			for _, line := range frame {
+				if _, inside, ok := strings.Cut(line, "│"); ok {
+					inside, _, _ = strings.Cut(inside, "│")
+					inBox = append(inBox, inside)
+				}
+				closed = closed || strings.Contains(line, "╰")
+			}
+			if got := strings.Join(strings.Fields(strings.Join(inBox, " ")), " "); got != want || !closed {
+				t.Errorf("%s at %dx%d: the box says %q (closed %v), want %q", action, size[0], size[1], got, closed, want)
+			}
+			if hints := frame[len(frame)-1]; !strings.Contains(hints, "y "+a.modal.yesText) || !strings.Contains(hints, "n cancel") {
+				t.Errorf("%s at %dx%d: hints = %q, want yes and cancel", action, size[0], size[1], hints)
+			}
+		}
+		press(a, "n")
 	}
 }

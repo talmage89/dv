@@ -463,7 +463,7 @@ func (a *App) hints() []hint {
 	case a.quitting:
 		return []hint{{"ctrl+c", "cancel"}}
 	case a.modal != nil:
-		return a.modal.hints()
+		return a.modal.hints(a.w - 4)
 	}
 	return a.top().hints(a)
 }

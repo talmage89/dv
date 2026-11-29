@@ -103,16 +103,48 @@ func (m *modal) goesAhead(pressed string) bool {
 const (
 	// promptWidth is the widest a prompt's box grows.
 	promptWidth = 62
-	// promptMargin is the least room left on either side of a prompt's box.
-	promptMargin = 3
+	// rankStashAnswer drops the stash answer from a narrow hint row before
+	// yes and cancel, which never drop.
+	rankStashAnswer = 1
 )
 
+// promptLayout is how a prompt's box is laid out: the least room left on
+// either side of it, the room between its sides and its lines, whether a
+// blank row pads its top and bottom, and whether a blank row separates its
+// paragraphs.
+type promptLayout struct {
+	margin, indent int
+	padded, spaced bool
+}
+
+// promptLayouts are the layouts a prompt tries, roomiest first, taking the
+// first whose box fits above the message line. On the smallest terminal dv
+// draws, the last keeps every sentence, wrapped, by giving up the space
+// around them.
+var promptLayouts = []promptLayout{
+	{margin: 3, indent: 2, padded: true, spaced: true},
+	{margin: 3, indent: 2, padded: false, spaced: true},
+	{margin: 1, indent: 1, padded: false, spaced: true},
+	{margin: 1, indent: 1, padded: false, spaced: false},
+}
+
 // overlay draws the prompt's box over frame, the screen's rows above the
-// message line, dimming them so the prompt stands out.
+// message line, dimming them so the prompt stands out. A box too tall to sit
+// below the header covers it.
 func (m *modal) overlay(frame []string, w int) {
-	boxW := min(promptWidth, w-2*promptMargin)
-	box := m.box(boxW)
+	var box []string
+	var boxW int
+	for _, layout := range promptLayouts {
+		boxW = min(promptWidth, w-2*layout.margin)
+		box = m.box(boxW, layout)
+		if len(box) <= len(frame) {
+			break
+		}
+	}
 	top := max(1, (len(frame)+2-len(box))/2-1)
+	if top+len(box) > len(frame) {
+		top = max(len(frame)-len(box), 0)
+	}
 	left := (w - boxW) / 2
 	for i, line := range frame {
 		plainLine := pad(ansi.Strip(line), w)
@@ -125,34 +157,44 @@ func (m *modal) overlay(frame []string, w int) {
 	}
 }
 
-// box is the prompt in a rounded box w cells wide, its title set into the
-// top border.
-func (m *modal) box(w int) []string {
+// box is the prompt in a rounded box w cells wide, laid out as layout says,
+// its title set into the top border.
+func (m *modal) box(w int, layout promptLayout) []string {
 	inner := w - 2
 	title := " " + truncate(m.title, max(inner-4, 0)) + " "
 	side := func(line string) string {
 		return stMuted.Render("│") + pad(line, inner) + stMuted.Render("│")
 	}
-	out := []string{
-		stMuted.Render("╭─") + stBold.Render(title) + stMuted.Render(strings.Repeat("─", max(inner-1-width(title), 0))+"╮"),
-		side(""),
+	out := []string{stMuted.Render("╭─") + stBold.Render(title) + stMuted.Render(strings.Repeat("─", max(inner-1-width(title), 0))+"╮")}
+	if layout.padded {
+		out = append(out, side(""))
 	}
-	for _, line := range m.content(inner - 4) {
-		out = append(out, side("  "+line))
+	indent := strings.Repeat(" ", layout.indent)
+	for _, line := range m.content(inner-2*layout.indent, layout.spaced) {
+		out = append(out, side(indent+line))
 	}
-	return append(out, side(""), stMuted.Render("╰"+strings.Repeat("─", inner)+"╯"))
+	if layout.padded {
+		out = append(out, side(""))
+	}
+	return append(out, stMuted.Render("╰"+strings.Repeat("─", inner)+"╯"))
 }
 
-// content is the prompt's lines wrapped to w cells.
-func (m *modal) content(w int) []string {
+// content is the prompt's lines wrapped to w cells, with the blank lines
+// between its paragraphs unless spaced is false.
+func (m *modal) content(w int, spaced bool) []string {
 	var wrapped []string
 	for _, line := range m.body.lines() {
+		if line == "" && !spaced {
+			continue
+		}
 		wrapped = append(wrapped, wrap(line, w)...)
 	}
 	return wrapped
 }
 
-func (m *modal) hints() []hint {
+// hints are the prompt's answers fitted to w cells. Yes and cancel always
+// stay; the stash answer shortens to its key's verb, then drops.
+func (m *modal) hints(w int) []hint {
 	yes := m.yesText
 	if yes == "" {
 		yes = "confirm"
@@ -160,11 +202,18 @@ func (m *modal) hints() []hint {
 	if m.body.danger() {
 		yes = stErr.Render(yes)
 	}
-	hints := []hint{{keys.Key(keymap.ModalYes), yes}}
-	if m.onStash != nil {
-		hints = append(hints, hint{keys.Key(keymap.ModalStash), m.stashText})
+	answers := func(stash string) []rankedHint {
+		ranked := []rankedHint{{hint{keys.Key(keymap.ModalYes), yes}, rankNever}}
+		if m.onStash != nil {
+			ranked = append(ranked, rankedHint{hint{keys.Key(keymap.ModalStash), stash}, rankStashAnswer})
+		}
+		return append(ranked, rankedHint{hint{keys.Key(keymap.ModalNo), "cancel"}, rankNever})
 	}
-	return append(hints, hint{keys.Key(keymap.ModalNo), "cancel"})
+	full := answers(m.stashText)
+	if hintsWidth(full) <= w {
+		return fitHints(full, w)
+	}
+	return fitHints(answers("stash"), w)
 }
 
 // --- screens over others ---------------------------------------------------
