@@ -122,6 +122,10 @@ type App struct {
 	toast   *toast
 	spinner spinner.Model
 
+	// sweep is the sweep under way, kept from its start until it ends, on
+	// screen or not.
+	sweep *sweepScreen
+
 	actions        []*runningAction
 	actionsStarted int
 	running        sync.WaitGroup // action work in flight, which Run waits for
@@ -350,10 +354,12 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.lastFetch = time.Now()
 		if msg.err != nil {
 			a.fetchErr = msg.err.Error()
-			return a, a.forward(msg)
+			return a, a.routeSweep(msg)
 		}
 		a.fetchErr = ""
-		return a, tea.Batch(a.reloadSnapshot(), a.forward(msg))
+		return a, tea.Batch(a.reloadSnapshot(), a.routeSweep(msg))
+	case sweepFetchMsg, sweepListMsg, sweepCloseMsg:
+		return a, a.routeSweep(msg)
 	case syncDoneMsg:
 		a.syncing = false
 		a.issues = msg.report.Issues

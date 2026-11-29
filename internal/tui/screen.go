@@ -204,7 +204,6 @@ func (t *toast) render() string {
 
 var (
 	_ statusProvider = (*homeScreen)(nil)
-	_ statusProvider = (*sweepScreen)(nil)
 	_ statusProvider = (*runScreen)(nil)
 	_ initializer    = (*sweepScreen)(nil)
 	_ initializer    = (*scaleScreen)(nil)

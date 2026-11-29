@@ -326,7 +326,7 @@ func (h *homeScreen) run(a *App, action keymap.Action) tea.Cmd {
 	case keymap.HomeCopy:
 		return h.copy(a)
 	case keymap.HomeSweep:
-		return a.push(newSweep())
+		return a.openSweep()
 	case keymap.HomeExec:
 		return a.push(newRun(a))
 	case keymap.HomeContexts:
@@ -900,11 +900,11 @@ func (h *homeScreen) help() []helpSection {
 		{"branch", []hint{
 			{keys.Key(keymap.HomePark), "park / unpark"},
 			{keys.Key(keymap.HomeDetach), "detach: free its worktree, keep the branch"},
-			{keys.Key(keymap.HomeRemove), "remove the branch, freeing its worktree"},
+			{keys.Key(keymap.HomeRemove), "remove the branch; asks only if something would be lost"},
 			{keys.Key(keymap.HomeCopy), "copy its name"},
 		}},
 		{"pool", []hint{
-			{keys.Key(keymap.HomeSweep), "sweep: branches deleted on origin, and worktrees holding others' branches"},
+			{keys.Key(keymap.HomeSweep), "sweep: clean branches at once, then choose the rest"},
 			{keys.Key(keymap.HomeExec), "exec: one command in every worktree"},
 			{keys.Key(keymap.HomeFetch), "fetch origin"},
 		}},

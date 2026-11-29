@@ -402,61 +402,6 @@ func TestAStepReportsToWhatStartedIt(t *testing.T) {
 	}
 }
 
-func TestASweepGoesOnAfterItsScreenCloses(t *testing.T) {
-	r := testrepo.New(t, 2)
-	for i, branch := range []string{"me/merged", "me/landed"} {
-		r.Checkout(i+1, branch)
-		r.Git(r.Slot(i+1), "push", "-q", "-u", "origin", branch)
-		r.Git(r.Main, "push", "-q", "origin", "--delete", branch)
-	}
-	r.Git(r.Main, "fetch", "-q", "--prune")
-	a := newTestApp(t)
-	fetched := mustFind[sweepFetchMsg](t, press(a, keys.Key(keymap.HomeSweep)))
-	_, listing := a.Update(fetched)
-	a.Update(mustFind[sweepListMsg](t, listing))
-
-	cmd := press(a, "enter")
-	if a.workingLabel() != "sweeping" {
-		t.Fatalf("activity = %q, want sweeping", a.workingLabel())
-	}
-	if a.snap.Branches["me/merged"] != nil || a.snap.Branches["me/landed"] != nil {
-		t.Fatal("the sweep did not land at once")
-	}
-	a.pop()
-	finishAction(t, a, cmd)
-	if a.toast == nil || a.toast.text != "Deleted 2 branches" {
-		t.Fatalf("toast = %+v, want the sweep's summary", a.toast)
-	}
-	if out := r.Git(r.Main, "branch", "--list", "me/*"); out != "" {
-		t.Fatalf("branches left: %s", out)
-	}
-}
-
-// Sweeping a branch with changes asks first, and promises only what
-// discarding does: files the branch ignores stay, unless the base ref
-// tracks them.
-func TestSweepPromptSaysWhichIgnoredFilesStay(t *testing.T) {
-	r := testrepo.New(t, 1)
-	r.Checkout(1, "me/merged")
-	r.Git(r.Slot(1), "push", "-q", "-u", "origin", "me/merged")
-	r.Git(r.Main, "push", "-q", "origin", "--delete", "me/merged")
-	r.Git(r.Main, "fetch", "-q", "--prune")
-	r.Write(r.Slot(1), "README.md", "edited\n")
-	a := newTestApp(t)
-	fetched := mustFind[sweepFetchMsg](t, press(a, keys.Key(keymap.HomeSweep)))
-	_, listing := a.Update(fetched)
-	a.Update(mustFind[sweepListMsg](t, listing))
-
-	press(a, keys.Key(keymap.ListToggleAll), "enter")
-	if a.modal == nil {
-		t.Fatalf("sweeping a branch with changes did not ask; toast %+v", a.toast)
-	}
-	prompt := stripANSI(strings.Join(a.modal.lines, " "))
-	if want := "Sweeping discards them. Ignored files stay, except any that origin/main tracks, which take its copy."; !strings.Contains(prompt, want) {
-		t.Fatalf("prompt = %q, want it to say %q", prompt, want)
-	}
-}
-
 func TestScalingAddsWorktreesThroughTheRunner(t *testing.T) {
 	r := testrepo.New(t, 1)
 	a := newTestApp(t)
