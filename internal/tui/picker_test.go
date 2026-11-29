@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"image/color"
 	"io"
 	"os"
@@ -348,6 +349,66 @@ func TestForgettingAContextAsksAndLeavesItsDirectories(t *testing.T) {
 	// The context the picker came from is gone, so esc quits.
 	if !strings.Contains(screen, "esc quit") {
 		t.Fatalf("with its context forgotten, esc should quit:\n%s", screen)
+	}
+}
+
+// Forgetting the context open under the picker closes it, so setting it
+// up again opens it fresh, with the settings on disk.
+func TestForgettingTheOpenContextClosesIt(t *testing.T) {
+	project, _ := twoContexts(t)
+	a := newTestPickerFromHome(t, project)
+	forgotten := a.repo
+
+	press(a, keys.Key(keymap.PickerForget))
+	reloadPicker(t, a, finishAction(t, a, press(a, keys.Key(keymap.ModalYes))))
+	if a.inContext() || len(a.stack) != 1 || a.top() != a.stack[a.pickerAt()] {
+		t.Fatalf("the forgotten context is still open (%v) with %d screens; want the picker alone", a.inContext(), len(a.stack))
+	}
+	if out := assertFrame(t, a); !strings.HasPrefix(strings.TrimSpace(lines(out)[0]), "dv  ›  contexts") {
+		t.Fatalf("the header still names the forgotten context:\n%s", out)
+	}
+
+	project.Register("my-project")
+	if err := config.Set(context.Background(), project.Context.File(), config.KeySyncEnv, "true"); err != nil {
+		t.Fatal(err)
+	}
+	openContext(a, project.Context)
+	if a.repo == forgotten || !a.repo.Config.Bool(config.KeySyncEnv) {
+		t.Fatalf("setting my-project up again kept the forgotten one open (same repository %v, syncEnv %v)", a.repo == forgotten, a.repo.Config.Bool(config.KeySyncEnv))
+	}
+}
+
+// A context forgotten while an action still works in it closes once that
+// action ends; set up again meanwhile, it opens fresh then.
+func TestAForgottenContextClosesOnceItsActionsEnd(t *testing.T) {
+	for _, setUpAgain := range []bool{false, true} {
+		t.Run(fmt.Sprintf("set up again %v", setUpAgain), func(t *testing.T) {
+			project, _ := twoContexts(t)
+			a := newTestPickerFromHome(t, project)
+			forgotten := a.repo
+			release := make(chan struct{})
+			working := a.runOp(action{label: "waiting", steps: []step{{work: func(context.Context) opResult {
+				<-release
+				return opResult{}
+			}}}})
+
+			press(a, keys.Key(keymap.PickerForget))
+			reloadPicker(t, a, finishAction(t, a, press(a, keys.Key(keymap.ModalYes))))
+			if !a.inContext() {
+				t.Fatal("the forgotten context closed while an action still worked in it")
+			}
+			if setUpAgain {
+				openContext(a, project.Register("my-project"))
+			}
+			close(release)
+			runToRest(a, finishAction(t, a, working))
+			switch {
+			case setUpAgain && (!a.inContext() || a.repo == forgotten):
+				t.Fatalf("set up again, my-project opened %v, the forgotten repository %v", a.inContext(), a.repo == forgotten)
+			case !setUpAgain && (a.inContext() || len(a.stack) != 1):
+				t.Fatalf("once the action ended, the forgotten context is still open (%v) with %d screens", a.inContext(), len(a.stack))
+			}
+		})
 	}
 }
 

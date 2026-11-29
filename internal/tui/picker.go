@@ -410,11 +410,12 @@ func cloneMissing(name, main, home string) string {
 }
 
 // openContext opens dvContext's home screen. The open context's own home is
-// under the picker, so it only closes the picker. Any other context takes
+// under the picker, so it only closes the picker, unless the picker forgot
+// that context: then it opens afresh, as any other does. Any other context takes
 // the open one's place once every action still working has ended, as a
 // quit waits for them (see holdQuit).
 func openContext(a *App, dvContext config.Context) tea.Cmd {
-	alreadyOpen := a.inContext() && a.repo.Name() == dvContext.Name()
+	alreadyOpen := a.inContext() && !a.forgotten && a.repo.Name() == dvContext.Name()
 	if alreadyOpen {
 		a.stack = a.stack[:1]
 		return nil
@@ -453,7 +454,13 @@ func (p *pickerScreen) confirmForget(a *App, row pickerRow) {
 					return opResult{toast: "Forgot " + name + ". Its clone and worktrees are still on disk."}
 				},
 			}},
-			done: func(a *App, _ []opResult) tea.Cmd { return p.reload(a) },
+			done: func(a *App, results []opResult) tea.Cmd {
+				forgot := len(results) == 1 && results[0].err == nil
+				if forgot && a.inContext() && a.repo.Name() == name {
+					a.closeForgotten()
+				}
+				return p.reload(a)
+			},
 		})
 	})
 }

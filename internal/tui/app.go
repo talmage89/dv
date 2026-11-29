@@ -206,6 +206,9 @@ type contextState struct {
 	// sweep is the sweep under way, kept from its start until it ends, on
 	// screen or not.
 	sweep *sweepScreen
+	// forgotten is set once the picker forgot this context, which closes as
+	// soon as no action works in it.
+	forgotten bool
 
 	fetching       bool
 	lastFetch      time.Time
@@ -285,6 +288,27 @@ func (a *App) closeContext() {
 	// this pool to replace their predictions.
 	a.actions = nil
 	a.contextState = contextState{}
+}
+
+// closeForgotten closes the open context, which the picker forgot, as soon
+// as no action works in it, so setting it up again opens it fresh with the
+// settings on disk. The picker stays, now outside every context; were it
+// closed meanwhile, a new one opens in its place.
+func (a *App) closeForgotten() {
+	a.forgotten = true
+	if a.working() > 0 {
+		return // stepDone closes it once the last action ends
+	}
+	start := config.InContext{Context: a.repo.Context}
+	a.closeContext()
+	if shared, err := config.LoadShared(a.ctx); err == nil {
+		a.cfg = shared
+	}
+	if at := a.pickerAt(); at >= 0 {
+		a.stack = a.stack[at:]
+		return
+	}
+	a.stack, a.typedOpen = []screen{newPicker(a.ctx, start)}, nil
 }
 
 // contextMsg is the report of background work for the opened-th context the
@@ -1334,6 +1358,9 @@ func (a *App) stepDone(msg stepDoneMsg) tea.Cmd {
 	if res.err == nil && res.cd != "" && !a.leaving && !a.pickerOpen() {
 		a.exitNote = res.toast
 		cmds = append(cmds, a.open(res.cd))
+	}
+	if a.forgotten && a.working() == 0 {
+		a.closeForgotten()
 	}
 	if a.leaving && a.working() == 0 {
 		cmds = append(cmds, a.leave())
