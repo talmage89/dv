@@ -9,9 +9,14 @@ import (
 	"github.com/talmage89/dv/keymap"
 )
 
-// pickerCountsWidth is the column the counts take, as wide as the longest
-// counts the list usually shows.
-const pickerCountsWidth = 26
+// The picker's columns, in cells.
+const (
+	pickerRowLead     = 3  // the marker and the two spaces after it
+	pickerNameWidth   = 12 // the narrowest the names get
+	pickerColumnGap   = 3  // after the name and after the pool directory
+	pickerCountsWidth = 26 // as wide as the longest counts the list usually shows
+	pickerAgeWidth    = 4  // when it was last opened, right-aligned; "never" takes one more
+)
 
 func (p *pickerScreen) view(a *App, w, h int) string {
 	inner := w - 4
@@ -24,16 +29,16 @@ func (p *pickerScreen) view(a *App, w, h int) string {
 
 	rows := p.rows()
 	row := p.selected()
-	nameWidth, poolWidth := 12, 0
+	nameWidth, poolWidth := pickerNameWidth, 0
 	for _, listed := range rows {
 		if listed.kind == rowContext || listed.kind == rowSettingUp {
 			nameWidth = max(nameWidth, width(listed.name()))
 			poolWidth = max(poolWidth, width(p.poolOf(a, listed)))
 		}
 	}
-	nameWidth += 3
-	poolWidth += 3
-	showPool := inner >= 4+nameWidth+poolWidth+pickerCountsWidth+4
+	nameWidth += pickerColumnGap
+	poolWidth += pickerColumnGap
+	showPool := inner >= pickerRowLead+nameWidth+poolWidth+pickerCountsWidth+width("never")
 
 	for i, listed := range rows {
 		if i > 0 && listed.group() != rows[i-1].group() {
@@ -91,7 +96,7 @@ func (p *pickerScreen) rowText(a *App, row pickerRow, selected bool, nameWidth, 
 			opened = "never"
 		}
 	}
-	return text + pad(p.countsOf(row), pickerCountsWidth) + stMuted.Render(fmt.Sprintf("%4s", opened))
+	return text + pad(p.countsOf(row), pickerCountsWidth) + stMuted.Render(fmt.Sprintf("%*s", pickerAgeWidth, opened))
 }
 
 // poolOf is the pool directory a context or set-up row shows.

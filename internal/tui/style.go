@@ -325,12 +325,29 @@ func tildify(p, home string) string {
 	return p
 }
 
+// tildifyWithin shortens every path under home in text to start with ~.
+func tildifyWithin(text, home string) string {
+	if home == "" {
+		return text
+	}
+	return strings.ReplaceAll(text, home+"/", "~/")
+}
+
 // wrap breaks s into lines of at most w cells.
 func wrap(s string, w int) []string {
 	if w <= 0 {
 		return nil
 	}
 	return strings.Split(ansi.Wordwrap(s, w, ""), "\n")
+}
+
+// wrapLong breaks text into lines of at most w cells, breaking a word
+// longer than a line, such as a path, where it must.
+func wrapLong(text string, w int) []string {
+	if w <= 0 {
+		return nil
+	}
+	return strings.Split(ansi.Wrap(text, w, ""), "\n")
 }
 
 // center places block (multi-line) in the middle of a w×h area.

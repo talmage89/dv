@@ -41,15 +41,15 @@ func (s *configScreen) adjustPoolSize(a *App, step int) {
 	s.adjusting = true
 }
 
-// poolSizeVerb starts the label of the action that resizes the pool.
-const poolSizeVerb = "scaling"
+// poolSizeRow is the row a resize of the pool marks while it works, so the
+// runner refuses a second resize until the first ends. A branch never has
+// this name, since branch names hold no spaces.
+const poolSizeRow = "pool size"
 
 // resizing reports the label of a pool resize still at work.
 func (s *configScreen) resizing(a *App) (string, bool) {
-	for _, running := range a.actions {
-		if !running.ended && strings.HasPrefix(running.label, poolSizeVerb+" ") {
-			return running.label, true
-		}
+	if running, _, busy := a.workOn(poolSizeRow); busy {
+		return running.label, true
 	}
 	return "", false
 }
@@ -75,16 +75,19 @@ func (s *configScreen) applyPoolSize(a *App) tea.Cmd {
 // worktree added or removed after that stands alone, and the worktrees
 // added get .env and .claude synced into them last.
 func resizePool(a *App, plan pool.ScalePlan) action {
+	const verb = "scaling"
 	repo := a.repo
 	var steps []step
 	if len(plan.Add) > 0 {
-		steps = append(steps, step{work: func(ctx context.Context) opResult { return opResult{err: repo.PrepareAdd(ctx)} }})
+		steps = append(steps, step{row: poolSizeRow, verb: verb, work: func(ctx context.Context) opResult { return opResult{err: repo.PrepareAdd(ctx)} }})
 	}
 	// The steps' work runs in turn on one goroutine, so the sync step reads
 	// what the steps before it added.
 	var added []string
 	for _, slot := range plan.Add {
 		steps = append(steps, step{
+			row:         poolSizeRow,
+			verb:        verb,
 			independent: true,
 			edits:       []pool.Edit{pool.SlotAdded(slot)},
 			work: func(ctx context.Context) opResult {
@@ -98,6 +101,8 @@ func resizePool(a *App, plan pool.ScalePlan) action {
 	}
 	for _, slot := range plan.Remove {
 		steps = append(steps, step{
+			row:         poolSizeRow,
+			verb:        verb,
 			independent: true,
 			edits:       []pool.Edit{pool.SlotRemoved(slot)},
 			work:        func(ctx context.Context) opResult { return opResult{err: repo.RemoveSlot(ctx, slot)} },
@@ -106,6 +111,8 @@ func resizePool(a *App, plan pool.ScalePlan) action {
 	var report pool.SyncReport
 	if len(plan.Add) > 0 {
 		steps = append(steps, step{
+			row:         poolSizeRow,
+			verb:        verb,
 			independent: true,
 			work: func(ctx context.Context) opResult {
 				report = repo.Sync(ctx, added, pool.SyncAuto)
@@ -119,7 +126,7 @@ func resizePool(a *App, plan pool.ScalePlan) action {
 	}
 	changes := len(plan.Add) + len(plan.Remove)
 	return action{
-		label: fmt.Sprintf("%s to %s", poolSizeVerb, plural(plan.Target, "worktree", "worktrees")),
+		label: verb + " to " + plural(plan.Target, "worktree", "worktrees"),
 		steps: steps,
 		done: func(a *App, results []opResult) tea.Cmd {
 			failed := 0
@@ -148,22 +155,25 @@ func (s *configScreen) poolSizeNote(a *App) string {
 	if label, busy := s.resizing(a); busy {
 		return a.spinner.View() + " " + stMuted.Render(label)
 	}
-	target := s.poolSizeTarget(a)
-	plan := s.poolSizePlan(a, target)
+	// Removing more than this many, the note counts them rather than naming
+	// them.
+	const removalsNamed = 2
+	plan := s.poolSizePlan(a, s.poolSizeTarget(a))
+	apply := keys.Key(keymap.ConfigEdit)
 	switch {
 	case len(plan.Add) == 1:
-		return stMuted.Render(keys.Key(keymap.ConfigEdit) + " adds " + plan.Add[0].Name)
+		return stMuted.Render(apply + " adds " + plan.Add[0].Name)
 	case len(plan.Add) > 1:
-		return stMuted.Render(keys.Key(keymap.ConfigEdit) + " adds " + plan.Add[0].Name + " to " + plan.Add[len(plan.Add)-1].Name)
-	case len(plan.Remove) > 0 && len(plan.Remove) <= 2:
+		return stMuted.Render(apply + " adds " + plan.Add[0].Name + " to " + plan.Add[len(plan.Add)-1].Name)
+	case len(plan.Remove) > 0 && len(plan.Remove) <= removalsNamed:
 		removed := slices.SortedFunc(slices.Values(plan.Remove), func(first, second pool.Slot) int { return first.Num - second.Num })
 		var names []string
 		for _, slot := range removed {
 			names = append(names, slot.Name)
 		}
-		return stMuted.Render(keys.Key(keymap.ConfigEdit) + " removes " + strings.Join(names, " and "))
-	case len(plan.Remove) > 2:
-		return stMuted.Render(keys.Key(keymap.ConfigEdit) + " removes " + plural(len(plan.Remove), "free worktree", "free worktrees"))
+		return stMuted.Render(apply + " removes " + strings.Join(names, " and "))
+	case len(plan.Remove) > removalsNamed:
+		return stMuted.Render(apply + " removes " + plural(len(plan.Remove), "free worktree", "free worktrees"))
 	}
 	free, known := a.freeCount()
 	counts := fmt.Sprintf("%d checked out · %d free", len(a.snap.CheckedOut()), free)

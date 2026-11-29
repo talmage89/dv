@@ -306,3 +306,14 @@ func TestSetUpFitsEveryWidth(t *testing.T) {
 		t.Fatalf("plan: %+v", setup.plan.Request)
 	}
 }
+
+// A worktree outside the clone stays where it is when the clone moves, and
+// set-up says so in the singular for one.
+func TestSetUpSaysWhichWorktreesStayBehind(t *testing.T) {
+	a, clone := openSetUpHere(t)
+	clone.Git(clone.Main, "worktree", "add", "-q", "--detach", filepath.Join(clone.Dir, "elsewhere"))
+	typeAndPlan(t, a, "services")
+	if want := "1 worktree elsewhere stays where it is, and git worktree repair reconnects it."; !strings.Contains(assertFrame(t, a), want) {
+		t.Fatalf("set-up does not say %q:\n%s", want, assertFrame(t, a))
+	}
+}

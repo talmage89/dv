@@ -9,25 +9,36 @@ import (
 	"github.com/talmage89/dv/keymap"
 )
 
+// The config screen's columns, in cells: labels are configLabelWidth wide
+// at least, followed by configLabelGap, and a value keeps configSourceGap
+// before its source at least.
+const (
+	configLabelWidth = 14
+	configLabelGap   = 2
+	configSourceGap  = 3
+)
+
 func (s *configScreen) view(a *App, w, h int) string {
 	inner := w - 4
 	rows := s.rows(a)
-	labelWidth := 14
+	labelWidth := configLabelWidth
 	for _, row := range rows {
-		labelWidth = max(labelWidth, width(row.label)+2)
+		labelWidth = max(labelWidth, width(row.label)+configLabelGap)
 	}
 
 	var body []string
 	selectedLine := 0
 	for i, row := range rows {
-		if i == 0 || row.scope != rows[i-1].scope {
+		newSection := i == 0 || row.scope != rows[i-1].scope
+		newGroup := i == 0 || row.group != rows[i-1].group
+		if newSection {
 			if i > 0 {
 				body = append(body, "")
 			}
 			body = append(body, truncate(s.sectionHeading(a, row.scope), inner))
 		}
-		if i == 0 || row.group != rows[i-1].group {
-			if i > 0 && row.scope == rows[i-1].scope {
+		if newGroup {
+			if !newSection {
 				body = append(body, "")
 			}
 			body = append(body, "  "+stMuted.Render(row.group))
@@ -75,7 +86,7 @@ func (s *configScreen) valueAndSource(a *App, row configRow, selected bool, w in
 	}
 	value := s.value(a, row, selected)
 	source, short := s.source(a, row)
-	if width(value)+width(source)+3 > w {
+	if width(value)+configSourceGap+width(source) > w {
 		source = short
 	}
 	if source == "" {
@@ -96,7 +107,7 @@ func (s *configScreen) value(a *App, row configRow, selected bool) string {
 	case rowJumpPlace:
 		return placeTarget(a.cfg.JumpPlaces()[row.place].Target)
 	case rowAddJumpPlace:
-		return stMuted.Render("a key, a label, and main, base or a ref")
+		return stMuted.Render(jumpPlaceForm)
 	case rowEnvSuffix:
 		value := s.envSuffixValue()
 		if selected {
@@ -127,6 +138,17 @@ func (s *configScreen) value(a *App, row configRow, selected bool) string {
 		return tildify(current.Value, a.home)
 	}
 	return current.Value
+}
+
+// envSuffixValue is the env suffix as its row shows it: how many lines,
+// and the first.
+func (s *configScreen) envSuffixValue() string {
+	text := strings.TrimRight(s.envSuffix, "\n")
+	if text == "" {
+		return stMuted.Render("empty")
+	}
+	lines := strings.Split(text, "\n")
+	return plural(len(lines), "line", "lines") + " · " + lines[0]
 }
 
 // placeTarget says where a jump place lands.
@@ -207,18 +229,17 @@ func (s *configScreen) status(a *App) string {
 			keys.Key(keymap.ConfigEdit) + " adds or removes the difference; only free worktrees are removed."
 	case rowEnvSuffix:
 		help = "Lines dv appends to every worktree's .env, with {name} replaced by the worktree's directory name."
-	case rowAddJumpPlace:
-		help = row.spec().Help
 	case rowPreviewSection:
 		help = row.spec().Help
 		if row.editsCommand() {
-			spec, _ := config.SpecFor(config.KeyPreviewCommand)
-			help = spec.Help
+			command, _ := config.SpecFor(config.KeyPreviewCommand)
+			help = command.Help
 		}
 	default:
-		help = row.spec().Help
-		if row.spec().EnvVar != "" {
-			help += " $" + row.spec().EnvVar + " overrides it."
+		spec := row.spec()
+		help = spec.Help
+		if spec.EnvVar != "" {
+			help += " $" + spec.EnvVar + " overrides it."
 		}
 	}
 	return stMuted.Render(help)
@@ -251,7 +272,7 @@ func (s *configScreen) hints(a *App) []hint {
 	switch {
 	case row.key == config.KeyMain:
 		return []hint{move, back}
-	case row.spec().Kind == config.KindBool, row.spec().Kind == config.KindChoice, row.key == config.KeyTemplate:
+	case row.cycles():
 		return []hint{move, change, reset, back}
 	}
 	return []hint{move, {keys.Key(keymap.ConfigEdit), "edit"}, reset, back}

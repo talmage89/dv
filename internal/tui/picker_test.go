@@ -153,7 +153,7 @@ func TestPickerOffersToSetUpTheCloneDvStartedIn(t *testing.T) {
 		}
 	}
 	press(a, keys.Key(keymap.PickerOpen))
-	if setup, ok := a.top().(*setupScreen); !ok || setup.start != setupHere || setup.place != unregistered.Main {
+	if setup, ok := a.top().(*setupScreen); !ok || setup.origin != (setUpHere{clone: unregistered.Main}) {
 		t.Fatalf("enter opened %#v, want the set-up screen for the clone", a.top())
 	}
 }

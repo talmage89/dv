@@ -14,25 +14,32 @@ import (
 	"github.com/talmage89/dv/keymap"
 )
 
-// setupStart is what the set-up screen sets up.
-type setupStart int
+// setupOrigin is where the clone the set-up screen sets up comes from:
+// setUpHere, cloneFromURL or setUpOnDisk.
+type setupOrigin interface{ setupOrigin() }
 
-const (
-	setupHere    setupStart = iota // the clone dv started in
-	setupFromURL                   // a repository cloned from a URL typed in
-	setupOnDisk                    // a clone at a path typed in
-)
+// setUpHere is the clone dv started in, by its main worktree.
+type setUpHere struct{ clone string }
+
+// cloneFromURL is a repository cloned from a URL typed in, into the
+// directory into.
+type cloneFromURL struct{ into string }
+
+// setUpOnDisk is a clone at a path typed in.
+type setUpOnDisk struct{}
+
+func (setUpHere) setupOrigin()    {}
+func (cloneFromURL) setupOrigin() {}
+func (setUpOnDisk) setupOrigin()  {}
 
 // setupScreen asks how to set a repository up as a context, and draws the
 // directories as they will be while the person types: each change plans the
 // set-up again in the background, and nothing changes on disk until enter
-// on a plan that can run.
+// on a plan that can run. The picker under it carries the set-up out.
 type setupScreen struct {
-	start setupStart
-	// place is, for setupHere, the clone's main worktree, and for
-	// setupFromURL the directory the clone goes in.
-	place  string
-	source textinput.Model // the URL or the clone's path; unused for setupHere
+	picker *pickerScreen
+	origin setupOrigin
+	source textinput.Model // the URL or the clone's path, when the origin takes one
 	pool   textinput.Model
 
 	templates      []config.Template
@@ -50,14 +57,14 @@ type setupScreen struct {
 // typing a name does not plan once per letter.
 const planDelay = 120 * time.Millisecond
 
-func newSetupScreen(a *App, start setupStart, place string) *setupScreen {
-	s := &setupScreen{start: start, place: place, worktrees: pool.DefaultWorktrees, field: pool.FieldPoolName}
+func newSetupScreen(a *App, picker *pickerScreen, origin setupOrigin) *setupScreen {
+	s := &setupScreen{picker: picker, origin: origin, worktrees: pool.DefaultWorktrees, field: pool.FieldPoolName}
 	s.source = newSetupInput()
-	switch start {
-	case setupFromURL:
+	switch origin.(type) {
+	case cloneFromURL:
 		s.source.Placeholder = "the URL to clone"
 		s.field = pool.FieldSource
-	case setupOnDisk:
+	case setUpOnDisk:
 		s.source.Placeholder = "the path of the clone"
 		s.field = pool.FieldSource
 	}
@@ -92,7 +99,7 @@ func (s *setupScreen) init(a *App) tea.Cmd { return s.planNow(a) }
 // fields are the inputs in screen order.
 func (s *setupScreen) fields() []pool.SetupField {
 	fields := []pool.SetupField{pool.FieldTemplate, pool.FieldPoolName, pool.FieldWorktrees}
-	if s.start != setupHere {
+	if _, here := s.origin.(setUpHere); !here {
 		fields = append([]pool.SetupField{pool.FieldSource}, fields...)
 	}
 	return fields
@@ -103,12 +110,12 @@ func (s *setupScreen) chosenTemplate() config.Template { return s.templates[s.te
 // request is what the inputs ask for.
 func (s *setupScreen) request() pool.SetupRequest {
 	request := pool.SetupRequest{Template: s.chosenTemplate().Name, PoolName: s.pool.Value(), Worktrees: s.worktrees}
-	switch s.start {
-	case setupHere:
-		request.Source = pool.ExistingClone{Path: s.place}
-	case setupFromURL:
-		request.Source = pool.NewClone{URL: s.source.Value(), Into: s.place}
-	case setupOnDisk:
+	switch origin := s.origin.(type) {
+	case setUpHere:
+		request.Source = pool.ExistingClone{Path: origin.clone}
+	case cloneFromURL:
+		request.Source = pool.NewClone{URL: s.source.Value(), Into: origin.into}
+	case setUpOnDisk:
 		request.Source = pool.ExistingClone{Path: s.source.Value()}
 	}
 	return request
@@ -183,6 +190,16 @@ func (s *setupScreen) update(a *App, msg tea.Msg) tea.Cmd {
 		return s.key(a, msg)
 	}
 	return nil
+}
+
+// suggestPoolName fills the pool name's placeholder with a name that suits
+// the template: one beside the clone is named after it.
+func (s *setupScreen) suggestPoolName() {
+	example := "services"
+	if s.chosenTemplate().Name == config.TemplateBeside && s.plan != nil && s.plan.Repo != "" {
+		example = config.BesidePoolName(s.plan.Repo)
+	}
+	s.pool.Placeholder = "a name for the new pool directory, such as " + example
 }
 
 // input is the text input of the focused field, or nil on a choice.
@@ -273,9 +290,8 @@ func (s *setupScreen) submit(a *App) tea.Cmd {
 		a.notify(levelError, err.Error())
 		return nil
 	}
-	picker := a.stack[0].(*pickerScreen)
 	a.pop()
-	return picker.runSetUp(a, plan, setup)
+	return s.picker.runSetUp(a, plan, setup)
 }
 
 func problemLevel(problem pool.SetupProblem) level {

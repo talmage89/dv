@@ -12,6 +12,7 @@ import (
 	"github.com/talmage89/dv/internal/pool"
 )
 
+// placeLines are the jump places as the jump setting's lines hold them.
 func placeLines(places []config.JumpPlace) []string {
 	lines := make([]string, len(places))
 	for i, place := range places {

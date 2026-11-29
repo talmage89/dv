@@ -185,41 +185,50 @@ type App struct {
 	blurred   bool // the terminal reported losing focus
 }
 
+// newApp is the interface open on repo's context, on its home screen.
 func newApp(ctx context.Context, cfg *config.Config, repo *pool.Repo, opts Options) (*App, error) {
 	snap, err := repo.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
 	cache := repo.LoadCache()
-	ctx, cancel := context.WithCancel(ctx)
-	home, _ := os.UserHomeDir()
-	a := &App{
-		ctx:      ctx,
-		cancel:   cancel,
-		opts:     opts,
-		cfg:      cfg,
-		repo:     repo,
-		home:     home,
-		fresh:    map[string]bool{},
-		sessions: cache.Sessions,
-		agents:   agentRuntimeInstalled(),
-		spinner:  spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(plain)),
-	}
+	a := newAppShowing(ctx, cfg, opts, newHome())
+	a.repo = repo
+	a.fresh = map[string]bool{}
+	a.sessions = cache.Sessions
+	a.agents = agentRuntimeInstalled()
 	a.observed.snap, a.observed.statuses, a.observed.passes = snap, cache.Statuses, map[string]int{}
 	a.reshow()
 	a.pruneCache()
-	for _, warning := range keys.Warnings {
-		a.logf(levelWarn, "keymap: %s", warning)
-	}
-	a.stack = []screen{newHome()}
-	if len(opts.Notice) > 0 {
-		a.modal = &modal{title: "upgrade", lines: opts.Notice}
-	}
 	return a, nil
 }
 
-// inContext reports whether the interface is open on a context. The picker
-// runs outside every context, with no pool to read, watch or sync.
+// newAppShowing is the interface with root as its only screen, open on no
+// context until the caller gives it a repository.
+func newAppShowing(ctx context.Context, cfg *config.Config, opts Options, root screen) *App {
+	ctx, cancel := context.WithCancel(ctx)
+	home, _ := os.UserHomeDir()
+	a := &App{
+		ctx:     ctx,
+		cancel:  cancel,
+		opts:    opts,
+		cfg:     cfg,
+		home:    home,
+		stack:   []screen{root},
+		spinner: spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(plain)),
+	}
+	for _, warning := range keys.Warnings {
+		a.logf(levelWarn, "keymap: %s", warning)
+	}
+	if len(opts.Notice) > 0 {
+		a.modal = &modal{title: "upgrade", lines: opts.Notice}
+	}
+	return a
+}
+
+// inContext reports whether the interface is open on a context, whose pool
+// it reads, watches and syncs. Outside every context, where the picker
+// runs, repo is nil and there is no pool.
 func (a *App) inContext() bool { return a.repo != nil }
 
 // agentRuntimeInstalled reports whether any registered agent runtime is
@@ -252,17 +261,30 @@ func (a *App) pruneCache() {
 }
 
 func (a *App) Init() tea.Cmd {
-	if !a.inContext() {
-		return tea.Batch(tick(1), a.startAnimation(), a.stack[0].(initializer).init(a))
+	cmds := []tea.Cmd{a.watchPool(), tick(1), a.startAnimation()}
+	if root, ok := a.stack[0].(initializer); ok {
+		cmds = append(cmds, root.init(a))
 	}
-	return tea.Batch(
-		a.loadSessions(),
-		a.refreshStatuses(nil),
-		a.maybeFetch(false),
-		a.syncCmd(pool.SyncAuto),
-		tick(1),
-		a.startAnimation(),
-	)
+	return tea.Batch(cmds...)
+}
+
+// watchPool starts the background work that brings an open context's pool
+// up to date: its sessions, its statuses, a fetch when origin is stale, and
+// syncing .env and .claude. Outside every context it does nothing.
+func (a *App) watchPool() tea.Cmd {
+	if !a.inContext() {
+		return nil
+	}
+	return tea.Batch(a.loadSessions(), a.refreshStatuses(nil), a.maybeFetch(false), a.syncCmd(pool.SyncAuto))
+}
+
+// rereadPool reads an open context's worktrees and sessions again. Outside
+// every context it does nothing.
+func (a *App) rereadPool() tea.Cmd {
+	if !a.inContext() {
+		return nil
+	}
+	return tea.Batch(a.reloadSnapshot(), a.loadSessions())
 }
 
 // animFrame paces the selection gradient: smooth enough to read as motion,
@@ -339,8 +361,8 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.toast = nil
 		}
 		cmds := []tea.Cmd{tick(msg.n + 1)}
-		if msg.n%5 == 0 && a.inContext() {
-			cmds = append(cmds, a.reloadSnapshot(), a.loadSessions())
+		if msg.n%5 == 0 {
+			cmds = append(cmds, a.rereadPool())
 		}
 		return a, tea.Batch(cmds...)
 	case animMsg:
@@ -357,12 +379,8 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// stale. Multiplexers report focus on every pane switch, so the
 		// expensive status pass is throttled.
 		a.blurred = false
-		if !a.inContext() {
-			return a, a.startAnimation()
-		}
-		cmds := []tea.Cmd{a.reloadSnapshot(), a.loadSessions()}
-		cmds = append(cmds, a.startAnimation())
-		if time.Since(a.lastStatusPass) > 30*time.Second {
+		cmds := []tea.Cmd{a.rereadPool(), a.startAnimation()}
+		if a.inContext() && time.Since(a.lastStatusPass) > 30*time.Second {
 			cmds = append(cmds, a.refreshStatuses(nil))
 		}
 		return a, tea.Batch(cmds...)
@@ -414,7 +432,8 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case configSavedMsg:
 		return a, a.takeSettings(msg)
 	case contextsLoadedMsg, contextsCountedMsg:
-		// The picker is under the set-up screen while a set-up runs.
+		// They belong to the picker, the root screen outside every context,
+		// which takes them even under the set-up screen.
 		return a, a.stack[0].update(a, msg)
 	case quitHeldMsg:
 		a.quitting, a.modal = true, nil
@@ -886,8 +905,9 @@ type action struct {
 
 // step is one change an action makes to the pool.
 type step struct {
-	// row is the branch whose row the verb marks; empty for a change to the
-	// pool as a whole.
+	// row is the row the verb marks: a branch on the home screen, a context
+	// in the picker, or the pool size in config; empty for a change no row
+	// shows. Two actions never work on one row at once.
 	row string
 	// verb marks the row until the step's work finishes, such as "parking".
 	verb string
@@ -1059,10 +1079,7 @@ func (a *App) stepDone(msg stepDoneMsg) tea.Cmd {
 	ran.finished = true
 	running.results = append(running.results, res)
 
-	var cmds []tea.Cmd
-	if a.inContext() {
-		cmds = append(cmds, a.loadSessions(), a.reloadSnapshot())
-	}
+	cmds := []tea.Cmd{a.rereadPool()}
 	// The predicted and touched worktrees are read again after a failure as
 	// well, so the next attempt does not decide from the status that let this
 	// one start.

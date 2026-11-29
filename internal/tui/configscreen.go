@@ -77,12 +77,16 @@ type configRow struct {
 	scope config.Scope // the section the row is in
 	group string
 	label string
-	// key is the setting the row edits: with rowSetting, and
-	// KeyPreviewSections with rowPreviewSection.
+	// key is the setting the row edits: its own with rowSetting, KeyJump
+	// with the jump place rows, and KeyPreviewSections with
+	// rowPreviewSection.
 	key     config.Key
 	place   int    // with rowJumpPlace, its index among the places
 	section string // with rowPreviewSection
 }
+
+// jumpPlaceForm is what a jump place's line holds.
+const jumpPlaceForm = "a key, a label, and main, base or a ref"
 
 // settingLabels are the config screen's short names for the settings it
 // shows in a row of their own.
@@ -157,6 +161,13 @@ func (row configRow) editsCommand() bool {
 	return row.kind == rowPreviewSection && row.section == "command"
 }
 
+// cycles reports whether a setting's row steps through options, or turns on
+// and off, rather than taking a typed value.
+func (row configRow) cycles() bool {
+	kind := row.spec().Kind
+	return kind == config.KindBool || kind == config.KindChoice || row.key == config.KeyTemplate
+}
+
 func (s *configScreen) update(a *App, msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case envSuffixEditedMsg:
@@ -221,7 +232,8 @@ func (s *configScreen) key(a *App, k string) tea.Cmd {
 	case keys.Is(k, keymap.ConfigNext):
 		return s.change(a, row, 1)
 	case keys.Is(k, keymap.ListToggle):
-		if row.kind == rowPreviewSection || row.kind == rowSetting && row.spec().Kind == config.KindBool {
+		turnsOnAndOff := row.kind == rowPreviewSection || row.kind == rowSetting && row.spec().Kind == config.KindBool
+		if turnsOnAndOff {
 			return s.change(a, row, 1)
 		}
 	case keys.Is(k, keymap.ConfigEdit):
@@ -251,9 +263,14 @@ func (s *configScreen) change(a *App, row configRow, step int) tea.Cmd {
 	case rowPreviewSection:
 		return s.toggleSection(a, row)
 	case rowSetting:
-	default:
-		return nil
+		return s.changeSetting(a, row, step)
 	}
+	return nil
+}
+
+// changeSetting steps a setting's value to the next option or turns it on
+// or off, unless its environment variable sets it.
+func (s *configScreen) changeSetting(a *App, row configRow, step int) tea.Cmd {
 	if s.setByEnvironment(a, row.key) {
 		return nil
 	}
@@ -269,6 +286,12 @@ func (s *configScreen) change(a *App, row configRow, step int) tea.Cmd {
 	return nil
 }
 
+// cycle returns the option step places after current, wrapping around.
+func cycle(options []string, current string, step int) string {
+	i := slices.Index(options, current)
+	return options[((i+step)%len(options)+len(options))%len(options)]
+}
+
 // edit is enter on a row: it applies the pool size, toggles on and off,
 // opens the env suffix in the editor, or types a new value in place.
 func (s *configScreen) edit(a *App, row configRow) tea.Cmd {
@@ -280,7 +303,7 @@ func (s *configScreen) edit(a *App, row configRow) tea.Cmd {
 	case rowJumpPlace:
 		return s.startEditing(a.cfg.JumpPlaces()[row.place].String(), "")
 	case rowAddJumpPlace:
-		return s.startEditing("", "a key, a label, and main, base or a ref")
+		return s.startEditing("", jumpPlaceForm)
 	case rowPreviewSection:
 		if !row.editsCommand() {
 			return s.toggleSection(a, row)
@@ -298,12 +321,8 @@ func (s *configScreen) edit(a *App, row configRow) tea.Cmd {
 	if s.setByEnvironment(a, row.key) {
 		return nil
 	}
-	switch row.spec().Kind {
-	case config.KindBool, config.KindChoice:
-		return s.change(a, row, 1)
-	}
-	if row.key == config.KeyTemplate {
-		return s.change(a, row, 1)
+	if row.cycles() {
+		return s.changeSetting(a, row, 1)
 	}
 	return s.startEditing(a.cfg.String(row.key), "")
 }
@@ -376,22 +395,4 @@ func (s *configScreen) envSuffixEdited(a *App, msg envSuffixEditedMsg) tea.Cmd {
 	}
 	a.notify(levelInfo, "Saved the env suffix; syncing every worktree's .env")
 	return a.syncCmd(pool.SyncAuto)
-}
-
-// envSuffixValue is the env suffix as its row shows it: how many lines,
-// and the first.
-func (s *configScreen) envSuffixValue() string {
-	text := strings.TrimRight(s.envSuffix, "\n")
-	if text == "" {
-		return stMuted.Render("empty")
-	}
-	lines := strings.Split(text, "\n")
-	first, _, _ := strings.Cut(text, "\n")
-	return plural(len(lines), "line", "lines") + " · " + first
-}
-
-// cycle returns the option step places after current, wrapping around.
-func cycle(options []string, current string, step int) string {
-	i := slices.Index(options, current)
-	return options[((i+step)%len(options)+len(options))%len(options)]
 }

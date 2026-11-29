@@ -7,28 +7,32 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/x/ansi"
 
 	"github.com/talmage89/dv/internal/config"
 	"github.com/talmage89/dv/internal/pool"
 	"github.com/talmage89/dv/keymap"
 )
 
-// setupLabelWidth is the width of the fields' labels.
-const setupLabelWidth = 12
+// setupLabelWidth is the width of the fields' labels, and fieldIndent where
+// their values start, after the marker, a space and the label.
+const (
+	setupLabelWidth = 12
+	fieldIndent     = setupLabelWidth + 2
+)
 
 func (s *setupScreen) view(a *App, w, h int) string {
 	inner := w - 4
+	valueWidth := inner - fieldIndent
 	body := []string{spread(s.intro(a), stMuted.Render("nothing changes on disk until enter"), inner), ""}
 	var problems []pool.SetupProblem
 	if s.plan != nil {
 		problems = s.plan.Problems
 	}
 	for _, field := range s.fields() {
-		body = append(body, truncate(s.fieldRow(field, inner-setupLabelWidth-2), inner))
+		body = append(body, truncate(s.fieldRow(field, valueWidth), inner))
 		for _, line := range s.fieldNotes(a, field, problems) {
-			for _, wrapped := range wrapLong(line.text, inner-setupLabelWidth-2) {
-				body = append(body, strings.Repeat(" ", setupLabelWidth+2)+line.style.Render(wrapped))
+			for _, wrapped := range wrapLong(line.text, valueWidth) {
+				body = append(body, strings.Repeat(" ", fieldIndent)+line.style.Render(wrapped))
 			}
 		}
 	}
@@ -51,11 +55,11 @@ func (s *setupScreen) view(a *App, w, h int) string {
 
 // intro is the line above the fields.
 func (s *setupScreen) intro(a *App) string {
-	switch s.start {
-	case setupHere:
-		return "Set up " + tildify(s.place, a.home) + " as a context."
-	case setupFromURL:
-		return "Clone a repository into " + tildify(s.place, a.home) + " and set it up as a context."
+	switch origin := s.origin.(type) {
+	case setUpHere:
+		return "Set up " + tildify(origin.clone, a.home) + " as a context."
+	case cloneFromURL:
+		return "Clone a repository into " + tildify(origin.into, a.home) + " and set it up as a context."
 	}
 	return "Set up a clone that is already on disk as a context."
 }
@@ -63,21 +67,23 @@ func (s *setupScreen) intro(a *App) string {
 // fieldRow is a field's row, its value valueWidth cells at most.
 func (s *setupScreen) fieldRow(field pool.SetupField, valueWidth int) string {
 	focused := field == s.field
-	marker := " "
-	label := pad(map[pool.SetupField]string{
-		pool.FieldSource:    s.sourceLabel(),
-		pool.FieldTemplate:  "template",
-		pool.FieldPoolName:  "pool name",
-		pool.FieldWorktrees: "worktrees",
-	}[field], setupLabelWidth)
+	marker, label := " ", pad(s.fieldLabel(field), setupLabelWidth)
 	if focused {
 		marker, label = selMarker(), rainbow(label)
 	}
 	return marker + " " + label + s.fieldValue(field, focused, valueWidth)
 }
 
-func (s *setupScreen) sourceLabel() string {
-	if s.start == setupFromURL {
+func (s *setupScreen) fieldLabel(field pool.SetupField) string {
+	switch field {
+	case pool.FieldTemplate:
+		return "template"
+	case pool.FieldPoolName:
+		return "pool name"
+	case pool.FieldWorktrees:
+		return "worktrees"
+	}
+	if _, cloning := s.origin.(cloneFromURL); cloning {
 		return "url"
 	}
 	return "clone"
@@ -109,25 +115,6 @@ func (s *setupScreen) fieldValue(field pool.SetupField, focused bool, valueWidth
 func inputView(input textinput.Model, valueWidth int) string {
 	input.SetWidth(max(valueWidth-1, 1))
 	return input.View()
-}
-
-// wrapLong breaks text into lines of at most w cells, breaking a word
-// longer than a line, such as a path, where it must.
-func wrapLong(text string, w int) []string {
-	if w <= 0 {
-		return nil
-	}
-	return strings.Split(ansi.Wrap(text, w, ""), "\n")
-}
-
-// suggestPoolName fills the pool name's placeholder with a name that suits
-// the template: one beside the clone is named after it.
-func (s *setupScreen) suggestPoolName() {
-	example := "services"
-	if s.chosenTemplate().Name == config.TemplateBeside && s.plan != nil && s.plan.Repo != "" {
-		example = config.BesidePoolName(s.plan.Repo)
-	}
-	s.pool.Placeholder = "a name for the new pool directory, such as " + example
 }
 
 // styledLine is one line of copy and how it shows.
@@ -170,14 +157,6 @@ func problemLine(problem pool.SetupProblem, home string) styledLine {
 	return styledLine{message, stErr}
 }
 
-// tildifyWithin shortens every path under home in text to start with ~.
-func tildifyWithin(text, home string) string {
-	if home == "" {
-		return text
-	}
-	return strings.ReplaceAll(text, home+string(filepath.Separator), "~"+string(filepath.Separator))
-}
-
 // outcome is what the lines under the tree say: the problems with the plan
 // as a whole, or, once it can run, where dv will open the context from and
 // where the shell ends up.
@@ -210,17 +189,20 @@ func (s *setupScreen) outcome(a *App, problems []pool.SetupProblem) []styledLine
 	if moving := len(plan.Moves) - 1; moving > 0 {
 		lines = append(lines, styledLine{plural(moving, "worktree inside the clone moves", "worktrees inside the clone move") + " along with it.", stMuted})
 	}
-	if staying := len(plan.Reconnected); staying > 0 {
-		lines = append(lines, styledLine{plural(staying, "worktree elsewhere stays", "worktrees elsewhere stay") +
-			" where they are, and git worktree repair reconnects them.", stMuted})
+	switch staying := len(plan.Reconnected); {
+	case staying == 1:
+		lines = append(lines, styledLine{"1 worktree elsewhere stays where it is, and git worktree repair reconnects it.", stMuted})
+	case staying > 1:
+		lines = append(lines, styledLine{strconv.Itoa(staying) + " worktrees elsewhere stay where they are, and git worktree repair reconnects them.", stMuted})
 	}
 	return lines
 }
 
 // planTree draws the plan's directories as a tree under its base, each with
 // what set-up does to it, notes aligned in a column. Of more than four new
-// worktrees it shows three. A plan whose clone or template is missing or
-// wrong has no tree.
+// worktrees it shows three, so the line standing for the rest stands for
+// two at least. A plan whose clone or template is missing or wrong has no
+// tree.
 func planTree(plan pool.SetupPlan, w int, home string) []string {
 	if len(plan.Directories) == 0 {
 		return nil
@@ -230,7 +212,11 @@ func planTree(plan pool.SetupPlan, w int, home string) []string {
 		note     string
 		children []*node
 	}
-	const newShownOfMany = 3
+	const (
+		newShownOfMany = 3
+		noteGap        = 3  // between the widest directory and the notes
+		noteColumnMin  = 20 // where the notes may start at the latest, unless half the width is further
+	)
 	added := plan.NewWorktrees()
 	collapsed := len(added) > newShownOfMany+1
 
@@ -260,7 +246,8 @@ func planTree(plan pool.SetupPlan, w int, home string) []string {
 	}
 	if pooled, ok := byPath[plan.Root]; ok && collapsed {
 		last := filepath.Base(added[len(added)-1])
-		pooled.children = append(pooled.children, &node{name: "…", note: stMuted.Render(plural(len(added)-newShownOfMany, "more", "more") + ", to " + last)})
+		hidden := len(added) - newShownOfMany
+		pooled.children = append(pooled.children, &node{name: "…", note: stMuted.Render(strconv.Itoa(hidden) + " more, to " + last)})
 	}
 	top.children = append(top.children, &node{name: "…", note: stMuted.Render("everything else in " + tildify(plan.Base, home) + " stays as it is")})
 
@@ -283,7 +270,7 @@ func planTree(plan pool.SetupPlan, w int, home string) []string {
 	for _, row := range rows {
 		widest = max(widest, width(row.left))
 	}
-	column := min(widest+3, max(20, w/2))
+	column := min(widest+noteGap, max(noteColumnMin, w/2))
 	lines := []string{truncate(stBold.Render(tildify(plan.Base, home)+"/"), w)}
 	for _, row := range rows {
 		lines = append(lines, truncate(pad(row.left, column)+row.note, w))

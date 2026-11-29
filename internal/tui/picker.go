@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/talmage89/dv/internal/config"
@@ -32,34 +31,17 @@ func RunPicker(ctx context.Context, start config.Location, opts Options, progOpt
 	return app.run(progOpts)
 }
 
-// newPickerApp is an App outside every context with the picker as its only
-// screen. It reads the contexts before the first frame; their counts come
-// in the background.
+// newPickerApp is the interface outside every context, with the picker as
+// its only screen. It reads the contexts before the first frame; their
+// counts come in the background.
 func newPickerApp(ctx context.Context, start config.Location, opts Options) (*App, error) {
 	shared, err := config.LoadShared(ctx)
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	home, _ := os.UserHomeDir()
-	a := &App{
-		ctx:     ctx,
-		cancel:  cancel,
-		opts:    opts,
-		cfg:     shared,
-		home:    home,
-		spinner: spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(plain)),
-	}
-	for _, warning := range keys.Warnings {
-		a.logf(levelWarn, "keymap: %s", warning)
-	}
 	picker := &pickerScreen{start: start}
 	picker.take(loadContexts(ctx, start))
-	a.stack = []screen{picker}
-	if len(opts.Notice) > 0 {
-		a.modal = &modal{title: "upgrade", lines: opts.Notice}
-	}
-	return a, nil
+	return newAppShowing(ctx, shared, opts, picker), nil
 }
 
 // pickerScreen lists the contexts dv knows, most recently opened first, to
@@ -74,7 +56,7 @@ type pickerScreen struct {
 	unregistered string
 	// settingUp are the set-ups running, until each ends.
 	settingUp []pool.SetupPlan
-	loadErr   error
+	loadErr   error // why the list could not be read
 	// countsAsked numbers each count of the contexts, so an older one never
 	// replaces a newer.
 	countsAsked int
@@ -235,7 +217,9 @@ type pickerRow struct {
 	planned pool.SetupPlan // with rowSettingUp
 }
 
-// key identifies the row across reads of the list.
+// key identifies the row across reads of the list. A set-up's row and the
+// context it registers share one, so the cursor stays on it once the
+// context is listed.
 func (r pickerRow) key() string {
 	switch r.kind {
 	case rowContext:
@@ -372,12 +356,12 @@ func (p *pickerScreen) origin() (config.Context, bool) {
 func (p *pickerScreen) open(a *App, row pickerRow) tea.Cmd {
 	switch row.kind {
 	case rowSetUpHere:
-		return a.push(newSetupScreen(a, setupHere, p.unregistered))
+		return a.push(newSetupScreen(a, p, setUpHere{clone: p.unregistered}))
 	case rowCloneURL:
 		working, _ := os.Getwd()
-		return a.push(newSetupScreen(a, setupFromURL, working))
+		return a.push(newSetupScreen(a, p, cloneFromURL{into: working}))
 	case rowSetUpOnDisk:
-		return a.push(newSetupScreen(a, setupOnDisk, ""))
+		return a.push(newSetupScreen(a, p, setUpOnDisk{}))
 	}
 	if verb, busy := a.rowVerb(row.name()); busy {
 		a.notify(levelWarn, "Still "+verb+"…")
