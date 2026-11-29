@@ -43,7 +43,8 @@ var (
 )
 
 // free runs act on branch, at once when nothing is at stake, otherwise once
-// the person answers a prompt naming what is.
+// the person answers a prompt naming what is. A remove prompt counts the
+// commits only on the branch at its current tip, whatever it opened for.
 func free(a *App, act freeing, branch *pool.Branch) tea.Cmd {
 	inMain := branch.Worktree != "" && branch.Worktree == a.snap.Main.Path
 	if inMain {
@@ -51,40 +52,49 @@ func free(a *App, act freeing, branch *pool.Branch) tea.Cmd {
 		return nil
 	}
 	prompt := &stakePrompt{act: act, branch: branch.Name, base: a.repo.Base, stake: stakeOf(a, branch)}
-	var count tea.Cmd
-	if act.kind == pool.ActionRemove {
+	removing := act.kind == pool.ActionRemove
+	commitsMayBeLost := false
+	if removing {
 		bound, bounded := a.repo.OnlyOnBranchAtMost(a.snap, branch.Name)
-		prompt.commits = &commitsStake{counting: !bounded || bound > 0, bounded: bounded, count: bound}
-		if prompt.commits.counting {
-			count = countCommitsOnlyOn(a.ctx, a.repo, a.snap, branch.Name, prompt)
-		}
+		commitsMayBeLost = !bounded || bound > 0
+		prompt.commits = &commitsStake{counting: true, bounded: bounded, count: bound}
 	}
-	if !prompt.asks() {
+	if prompt.stake.FreeAtOnce() && !commitsMayBeLost {
 		return a.runOp(freeAction(a, act.withoutAsking(), branch, pool.RefuseChanges))
 	}
 	asked := &modal{
 		title:   act.title,
 		body:    prompt,
 		yesText: act.title,
-		onYes:   func() tea.Cmd { return a.runOp(freeAction(a, act, branch, prompt.yesChanges())) },
+		onYes:   func() tea.Cmd { return a.runOp(freeAction(a, prompt.asSaid(), branch, prompt.yesChanges())) },
 	}
 	if prompt.stake.ChangesAtStake() {
 		asked.stashText = "stash and " + act.title
-		asked.onStash = func() tea.Cmd { return a.runOp(freeAction(a, act, branch, pool.StashChanges)) }
+		asked.onStash = func() tea.Cmd { return a.runOp(freeAction(a, prompt.asSaid(), branch, pool.StashChanges)) }
 	}
 	a.prompt(asked)
-	return count
+	if removing {
+		return countCommitsOnlyOn(a.ctx, a.repo, a.snap, branch.Name, prompt)
+	}
+	return nil
 }
 
 // withoutAsking is act as it goes ahead without a prompt. Remove decided not
 // to ask from a snapshot, which may have been read before the branch gained
-// a commit only it holds, so it counts those commits again as git removes
-// the branch, and touches nothing when there are any.
+// a commit only it holds, so it may lose none.
 func (act freeing) withoutAsking() freeing {
 	if act.kind == pool.ActionRemove {
-		act.free = func(repo *pool.Repo, ctx context.Context, branch string, _ pool.Changes) (pool.Freed, error) {
-			return repo.RemoveLosingNothing(ctx, branch)
-		}
+		return act.losingAtMost(0)
+	}
+	return act
+}
+
+// losingAtMost is remove as it goes ahead having said it loses at most
+// count commits only on the branch: it counts them again as git removes the
+// branch, and touches nothing when there are more.
+func (act freeing) losingAtMost(count int) freeing {
+	act.free = func(repo *pool.Repo, ctx context.Context, branch string, changes pool.Changes) (pool.Freed, error) {
+		return repo.RemoveLosingAtMost(ctx, branch, changes, count)
 	}
 	return act
 }
@@ -145,10 +155,25 @@ func (p *stakePrompt) counted(count int, err error) {
 	p.commits = &commitsStake{count: count, err: err}
 }
 
-// asks reports whether anything is at stake, so going ahead needs asking.
-func (p *stakePrompt) asks() bool {
-	commitsMayBeLost := p.commits != nil && (p.commits.counting || p.commits.count > 0)
-	return !p.stake.FreeAtOnce() || commitsMayBeLost
+// asSaid is the prompt's action as its answers run it: a remove loses no
+// more commits only on the branch than the prompt has said it would.
+func (p *stakePrompt) asSaid() freeing {
+	if p.commits == nil {
+		return p.act
+	}
+	atMost, bounded := p.commits.said()
+	if !bounded {
+		return p.act
+	}
+	return p.act.losingAtMost(atMost)
+}
+
+// said is how many commits only on the branch the prompt says removing it
+// loses: at most atMost, or any number there are when bounded is false, as
+// while it counts without a bound, or once counting failed.
+func (commits *commitsStake) said() (atMost int, bounded bool) {
+	unbounded := commits.err != nil || (commits.counting && !commits.bounded)
+	return commits.count, !unbounded
 }
 
 // yesChanges is what y does with uncommitted changes: it discards them only
@@ -185,6 +210,8 @@ func (p *stakePrompt) commitsLine() string {
 		return ""
 	case commits.err != nil:
 		return stErr.Render("dv could not count the commits only in this branch (" + firstLine(commits.err.Error()) + "); removing it loses any there are.")
+	case commits.counting && commits.bounded && commits.count == 0:
+		return stMuted.Render("Counting the commits only in this branch…")
 	case commits.counting && commits.bounded:
 		return stWarn.Render("Up to "+plural(commits.count, "commit", "commits")+" may exist only in this branch and would be lost.") +
 			stMuted.Render(" Counting…")

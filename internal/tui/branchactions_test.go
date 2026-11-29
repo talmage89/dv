@@ -319,6 +319,52 @@ func TestRemoveAtOnceNeverLosesACommitTheSnapshotMissed(t *testing.T) {
 	}
 }
 
+// A remove prompt that opens for uncommitted changes counts the commits
+// only on the branch at its tip, as one that opens for commits does: the
+// snapshot that said none are at stake may be older than a commit only the
+// branch holds. Until the count arrives the prompt says it is counting, and
+// an answer then removes no commit the prompt did not name.
+func TestARemovePromptForChangesCountsTheCommitsAtTheTip(t *testing.T) {
+	r := testrepo.New(t, 1)
+	r.Checkout(1, "me/work")
+	r.Git(r.Slot(1), "push", "-q", "-u", "origin", "me/work")
+	a := newTestApp(t)
+	a.replaceSnapshot(mustSnapshot(t, a))
+
+	r.Write(r.Slot(1), "new.txt", "new\n")
+	r.Git(r.Slot(1), "add", "-A")
+	r.Git(r.Slot(1), "commit", "-qm", "only here")
+	commit := r.Git(r.Main, "rev-parse", "me/work")
+	r.Write(r.Slot(1), "untracked.txt", "untracked\n")
+	a.statuses[r.Slot(1)] = pool.StatusOf(a.ctx, r.Slot(1))
+
+	press(a, keys.Key(keymap.HomeRemove))
+	if prompt := promptText(t, a); !strings.Contains(prompt, "Counting the commits only in this branch…") || strings.Contains(prompt, "Every commit") {
+		t.Fatalf("prompt before the count = %q", prompt)
+	}
+	finishAction(t, a, press(a, keys.Key(keymap.ModalStash)))
+	want := "did not remove me/work: 1 commit exists only on it now — press R to be asked"
+	if a.toast == nil || a.toast.text != want {
+		t.Fatalf("toast = %+v, want %q", a.toast, want)
+	}
+	if got := r.Git(r.Main, "rev-parse", "me/work"); got != commit {
+		t.Fatalf("me/work is at %s, want %s", got, commit)
+	}
+	if stashes := r.Git(r.Main, "stash", "list"); stashes != "" {
+		t.Fatalf("a refused remove stashed the changes: %s", stashes)
+	}
+
+	count := press(a, keys.Key(keymap.HomeRemove))
+	a.Update(mustFind[commitsCountedMsg](t, count))
+	if prompt := promptText(t, a); !strings.Contains(prompt, "1 commit exists only in this branch and will be lost.") {
+		t.Fatalf("prompt after the count = %q", prompt)
+	}
+	finishAction(t, a, press(a, keys.Key(keymap.ModalStash)))
+	if entry := lastAction(t, a); entry.Kind != pool.ActionRemove || entry.Commit != commit || entry.Stash == "" {
+		t.Fatalf("entry = %+v, want the remove of %s the prompt named", entry, pool.ShortCommit(commit))
+	}
+}
+
 // A detach takes its row off the list at once, and the row below takes the
 // selection. A second D, pressed out of habit or as a repeat, must not
 // detach that neighbor, which the person never chose; once the cursor

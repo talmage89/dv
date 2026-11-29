@@ -167,8 +167,8 @@ func (r *Repo) Remove(ctx context.Context, branch string, changes Changes) (Free
 	return r.remove(ctx, snap, branch, changes)
 }
 
-// CommitsOnlyOnBranchError is RemoveLosingNothing refusing a branch that
-// commits exist only on.
+// CommitsOnlyOnBranchError is RemoveLosingAtMost refusing a branch that
+// more commits exist only on than it may lose.
 type CommitsOnlyOnBranchError struct {
 	Branch string
 	Count  int // commits only on Branch, which removing it would lose
@@ -178,13 +178,13 @@ func (e *CommitsOnlyOnBranchError) Error() string {
 	return fmt.Sprintf("remove %s: %d commits exist only on it", e.Branch, e.Count)
 }
 
-// RemoveLosingNothing removes branch as Remove does, refusing uncommitted
-// changes, but only when no commit exists only on it. The commits are
-// counted as Stake counts them, in the pool's turn, at the branch's tip as
-// it is removed, so an interface that decided not to ask from a snapshot
-// read before the branch gained a commit loses nothing. When there are any,
-// it touches nothing and returns a *CommitsOnlyOnBranchError.
-func (r *Repo) RemoveLosingNothing(ctx context.Context, branch string) (Freed, error) {
+// RemoveLosingAtMost removes branch as Remove does, but only while at most
+// atMost commits exist only on it: the most an interface has said removing
+// it loses. The commits are counted as Stake counts them, in the pool's
+// turn, at the branch's tip as it is removed, so a branch that gained a
+// commit after the interface last looked never loses it unsaid. When there
+// are more, it touches nothing and returns a *CommitsOnlyOnBranchError.
+func (r *Repo) RemoveLosingAtMost(ctx context.Context, branch string, changes Changes, atMost int) (Freed, error) {
 	poolChange.Lock()
 	defer poolChange.Unlock()
 	snap, err := r.Snapshot(ctx)
@@ -198,10 +198,10 @@ func (r *Repo) RemoveLosingNothing(ctx context.Context, branch string) (Freed, e
 	if err != nil {
 		return Freed{}, err
 	}
-	if onlyOnBranch > 0 {
+	if onlyOnBranch > atMost {
 		return Freed{}, &CommitsOnlyOnBranchError{Branch: branch, Count: onlyOnBranch}
 	}
-	return r.remove(ctx, snap, branch, RefuseChanges)
+	return r.remove(ctx, snap, branch, changes)
 }
 
 // remove frees branch's worktree and deletes branch, as Remove describes,
