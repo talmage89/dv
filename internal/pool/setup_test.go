@@ -722,3 +722,60 @@ func TestAWorktreeThatIsNotThereStopsTheMove(t *testing.T) {
 		readyPlan(t, beside)
 	}
 }
+
+// superprojectWithSubmodule gives the clone r a submodule lib, committed,
+// and a linked worktree outside the clone, and returns that worktree.
+func superprojectWithSubmodule(t *testing.T, r *testrepo.Repo) (outside string) {
+	t.Helper()
+	library := testrepo.BuildClone(t, filepath.Join(r.Dir, "libs"), "library", 0)
+	r.Git(r.Main, "submodule", "add", "-q", filepath.Join(library.Dir, "library-origin.git"), "lib")
+	r.Git(r.Main, "commit", "-qm", "add lib")
+	outside = filepath.Join(r.Dir, "elsewhere")
+	r.Git(r.Main, "worktree", "add", "-q", "--detach", outside, "HEAD")
+	return outside
+}
+
+// git keeps the submodules of a worktree outside the clone inside the
+// clone's git directory, linked by relative paths that moving the clone
+// breaks, so a worktree outside with initialized submodules keeps the clone
+// from moving. Once that worktree is removed as set-up says, or while its
+// submodules are not initialized, the move goes ahead and everything works.
+func TestAWorktreeOutsideWithSubmodulesStopsTheMove(t *testing.T) {
+	r := cloneToSetUp(t, 0)
+	outside := superprojectWithSubmodule(t, r)
+	r.Git(r.Main, "submodule", "update", "-q", "--init")
+	r.Git(outside, "submodule", "update", "-q", "--init")
+	refused := PlanSetup(context.Background(), nestedRequest(r.Main))
+	if refused.Ready() || len(refused.Problems) != 1 || !strings.Contains(refused.Problems[0].Message, outside+", a worktree of this clone outside it, has submodules") ||
+		!strings.Contains(refused.Problems[0].Message, "git worktree remove --force "+outside) {
+		t.Fatalf("problems %+v", refused.Problems)
+	}
+
+	r.Git(r.Main, "worktree", "remove", "--force", outside)
+	r.Git(r.Main, "worktree", "add", "-q", "--detach", outside, "HEAD")
+	plan := readyPlan(t, nestedRequest(r.Main))
+	runPlan(t, plan)
+	r.Git(outside, "submodule", "update", "-q", "--init")
+	assertConnected(t, r, plan.Main, outside, filepath.Join(plan.Main, "lib"), filepath.Join(outside, "lib"))
+}
+
+// Confirming that worktrees are connected again includes their submodules:
+// a worktree whose submodules a move broke is not connected, though git
+// worktree repair mended the worktree itself.
+func TestConfirmingTheWorktreesIncludesTheirSubmodules(t *testing.T) {
+	r := cloneToSetUp(t, 0)
+	outside := superprojectWithSubmodule(t, r)
+	r.Git(outside, "submodule", "update", "-q", "--init")
+	moved := filepath.Join(r.Dir, "services", "api")
+	if err := os.MkdirAll(filepath.Dir(moved), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(r.Main, moved); err != nil {
+		t.Fatal(err)
+	}
+
+	err := reconnect(context.Background(), moved, []string{outside})
+	if err == nil || !strings.Contains(err.Error(), "the submodules of "+outside+" do not work with the clone at "+moved) {
+		t.Fatalf("reconnect: %v", err)
+	}
+}

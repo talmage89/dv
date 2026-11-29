@@ -462,6 +462,9 @@ func (p *SetupPlan) checkMove(ctx context.Context, clone string, worktrees []git
 			p.Reconnected = append(p.Reconnected, worktree.Path)
 		}
 	}
+	if p.refuseOutsideSubmodules(ctx) {
+		return
+	}
 
 	for worktree, sessions := range Sessions(ctx, moving) {
 		if len(sessions) > 0 {
@@ -496,6 +499,31 @@ func (p *SetupPlan) refuseAbsentWorktrees(clone string, linked []gitx.Worktree) 
 		}
 		p.refuse(FieldNone, "%s, a worktree of this clone, is not there, so git could not reconnect it once the clone moves. Reconnect it first, such as by connecting the drive it is on, or %s. Or pick the beside template, which leaves the clone where it is.",
 			worktree.Path, forget)
+		refused = true
+	}
+	return refused
+}
+
+// refuseOutsideSubmodules refuses the move when a worktree outside the
+// clone has initialized submodules. git keeps their repositories in that
+// worktree's directory inside the clone's git directory and links them by
+// relative paths, which the move breaks and git worktree repair does not
+// mend. It reports whether it refused.
+func (p *SetupPlan) refuseOutsideSubmodules(ctx context.Context) bool {
+	refused := false
+	for _, worktree := range p.Reconnected {
+		administration, err := gitx.Run(ctx, worktree, "rev-parse", "--path-format=absolute", "--git-dir")
+		if err != nil {
+			p.refuse(FieldNone, "read the git directory of %s, a worktree of this clone: %s", worktree, gitx.Message(err))
+			refused = true
+			continue
+		}
+		submodules := filepath.Join(administration, "modules")
+		if !isDirectory(submodules) {
+			continue
+		}
+		p.refuse(FieldNone, "%s, a worktree of this clone outside it, has submodules whose repositories git keeps inside the clone, in %s, and git cannot reconnect them once the clone moves. Pick the beside template, which leaves the clone where it is, or, once that worktree's work is saved, remove it first with git worktree remove --force %s.",
+			worktree, submodules, worktree)
 		refused = true
 	}
 	return refused
@@ -802,8 +830,9 @@ func reconnect(ctx context.Context, main string, worktrees []string) error {
 }
 
 // confirmConnected checks that git lists each of worktrees as a worktree of
-// the clone at main, none of them prunable, and that from each git finds the
-// clone's own git directory.
+// the clone at main, none of them prunable, that from each git finds the
+// clone's own git directory, and that the submodules of the clone and of
+// each worktree that has them still work.
 func confirmConnected(ctx context.Context, main string, worktrees []string) error {
 	repository, err := gitx.Run(ctx, main, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
@@ -829,6 +858,15 @@ func confirmConnected(ctx context.Context, main string, worktrees []string) erro
 	}
 	if len(disconnected) > 0 {
 		return fmt.Errorf("git worktree repair left %s disconnected from the clone at %s", strings.Join(disconnected, ", "), main)
+	}
+
+	for _, worktree := range append([]string{main}, worktrees...) {
+		if !exists(filepath.Join(worktree, ".gitmodules")) {
+			continue
+		}
+		if _, err := gitx.Run(ctx, worktree, "submodule", "status", "--recursive"); err != nil {
+			return fmt.Errorf("the submodules of %s do not work with the clone at %s: %s", worktree, main, gitx.Message(err))
+		}
 	}
 	return nil
 }
