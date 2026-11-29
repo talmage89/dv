@@ -210,6 +210,7 @@ var actionWords = map[pool.ActionKind]string{
 	pool.ActionDetach:         "detached",
 	pool.ActionRemove:         "removed",
 	pool.ActionRestore:        "restored",
+	pool.ActionApplyStash:     "applied",
 	pool.ActionAddWorktree:    "added",
 	pool.ActionRemoveWorktree: "dropped",
 }
@@ -247,8 +248,11 @@ func entryNote(entry pool.Action) string {
 		if entry.Worktree != "" {
 			note += ", into " + worktree
 		}
+	case entry.Kind == pool.ActionApplyStash:
+		note = "stash " + pool.ShortCommit(entry.Stash) + " in " + worktree
 	}
 	switch {
+	case entry.Kind == pool.ActionApplyStash:
 	case entry.Failed:
 		note += "; its changes are in stash " + pool.ShortCommit(entry.Stash)
 	case entry.Stash != "":

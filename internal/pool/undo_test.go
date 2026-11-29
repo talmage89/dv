@@ -58,12 +58,14 @@ func TestUndoStepsFollowWhatTheActionDid(t *testing.T) {
 
 func TestAnUndoIsRecordedAsARestoreOrACheckout(t *testing.T) {
 	removed := Action{Time: time.Now(), Kind: ActionRemove, Branch: "me/x", Commit: "0123456789", Worktree: "/p/dev-1"}
-	restore, ok := removed.UndoEntry(Undone{Worktree: "/p/dev-2", Done: []UndoStep{RestoreBranch, CheckOutAgain}})
+	both := []UndoStep{RestoreBranch, CheckOutAgain}
+	restore, ok := removed.UndoEntry(Undone{Worktree: "/p/dev-2", Done: both, Changed: both})
 	if !ok || restore.Kind != ActionRestore || restore.Commit != removed.Commit || restore.Worktree != "/p/dev-2" || !restore.Undoes.Equal(removed.Time) {
 		t.Errorf("undoing a remove recorded %+v", restore)
 	}
 	detached := Action{Time: time.Now(), Kind: ActionDetach, Branch: "me/x", Worktree: "/p/dev-1"}
-	if checkout, ok := detached.UndoEntry(Undone{Worktree: "/p/dev-1", Done: []UndoStep{CheckOutAgain}}); !ok || checkout.Kind != ActionCheckout {
+	checkedOut := []UndoStep{CheckOutAgain}
+	if checkout, ok := detached.UndoEntry(Undone{Worktree: "/p/dev-1", Done: checkedOut, Changed: checkedOut}); !ok || checkout.Kind != ActionCheckout {
 		t.Errorf("undoing a detach recorded %+v", checkout)
 	}
 }
@@ -73,7 +75,8 @@ func TestAnUndoIsRecordedAsARestoreOrACheckout(t *testing.T) {
 // back records nothing.
 func TestAPartialUndoIsRecordedWithoutUndoingItsEntry(t *testing.T) {
 	removed := Action{Time: time.Now(), Kind: ActionRemove, Branch: "me/x", Commit: "0123456789", Worktree: "/p/dev-1"}
-	restore, ok := removed.UndoEntry(Undone{Done: []UndoStep{RestoreBranch}})
+	restored := []UndoStep{RestoreBranch}
+	restore, ok := removed.UndoEntry(Undone{Done: restored, Changed: restored})
 	if !ok || restore.Kind != ActionRestore || restore.Worktree != "" || !restore.Undoes.IsZero() {
 		t.Errorf("a restore that could not check the branch out recorded %+v, %v", restore, ok)
 	}
@@ -82,10 +85,26 @@ func TestAPartialUndoIsRecordedWithoutUndoingItsEntry(t *testing.T) {
 	}
 }
 
+// A retried undo records only what it changed: steps an earlier try did
+// write nothing, and a retry that only applied the stash records that.
+func TestARetriedUndoRecordsOnlyWhatItChanged(t *testing.T) {
+	removed := Action{Time: time.Now(), Kind: ActionRemove, Branch: "me/x", Commit: "0123456789", Worktree: "/p/dev-1", Stash: "abcdef0123"}
+	earlier := []UndoStep{RestoreBranch, CheckOutAgain}
+	if entry, ok := removed.UndoEntry(Undone{Worktree: "/p/dev-1", Done: earlier}); ok {
+		t.Errorf("a retry that changed nothing recorded %+v", entry)
+	}
+	every := []UndoStep{RestoreBranch, CheckOutAgain, ApplyStash}
+	applied, ok := removed.UndoEntry(Undone{Worktree: "/p/dev-1", Done: every, Changed: []UndoStep{ApplyStash}})
+	if !ok || applied.Kind != ActionApplyStash || applied.Stash != removed.Stash || applied.Worktree != "/p/dev-1" || !applied.Undoes.Equal(removed.Time) {
+		t.Errorf("a retry that applied the stash recorded %+v", applied)
+	}
+}
+
 func TestUndoneEntriesMarksEveryEntryAnotherUndid(t *testing.T) {
 	detached := Action{Time: time.Unix(100, 5), Kind: ActionDetach, Branch: "me/x", Worktree: "/p/dev-1"}
 	removed := Action{Time: time.Unix(200, 0), Kind: ActionRemove, Branch: "me/y", Commit: "0123456789"}
-	undid, _ := detached.UndoEntry(Undone{Worktree: "/p/dev-1", Done: []UndoStep{CheckOutAgain}})
+	checkedOut := []UndoStep{CheckOutAgain}
+	undid, _ := detached.UndoEntry(Undone{Worktree: "/p/dev-1", Done: checkedOut, Changed: checkedOut})
 	undid.Time = time.Unix(300, 0)
 	newestFirst := []Action{undid, removed, detached}
 	if got, want := UndoneEntries(newestFirst), []bool{false, false, true}; !slices.Equal(got, want) {
@@ -183,10 +202,19 @@ func TestUndoNeverAppliesAStashIntoAWorktreeWithChanges(t *testing.T) {
 		t.Fatalf("dev-1 =\n%s\nwant only the hook's file: the stash must not be applied over it", status)
 	}
 
+	retried, err := f.repo.Undo(ctx, entry)
+	if err == nil || len(LeftBehind(err)) != 0 || len(retried.Changed) != 0 || !slices.Equal(retried.Done, []UndoStep{CheckOutAgain}) {
+		t.Fatalf("a retry with the stray file still there: %+v, %v; want it to change nothing and say nothing was put back", retried, err)
+	}
+
 	os.Remove(filepath.Join(hooks, "post-checkout"))
 	os.Remove(filepath.Join(f.slot(1), "stray.txt"))
-	if _, err := f.repo.Undo(ctx, entry); err != nil {
+	finished, err := f.repo.Undo(ctx, entry)
+	if err != nil {
 		t.Fatalf("undoing again: %v", err)
+	}
+	if !slices.Equal(finished.Changed, []UndoStep{ApplyStash}) || len(finished.Done) != 2 {
+		t.Fatalf("the finishing retry = %+v, want every step done and only the stash applied", finished)
 	}
 	f.assertChanges(f.slot(1))
 }

@@ -172,8 +172,8 @@ func TestAPartialUndoIsRecordedAndTheRestOffered(t *testing.T) {
 	r.Git(r.Slot(1), "checkout", "-q", "--detach", "origin/main")
 	a.statuses[r.Slot(1)] = pool.StatusOf(a.ctx, r.Slot(1))
 	finishAction(t, a, press(a, keys.Key(keymap.LogUndo)))
-	if entry := lastAction(t, a); entry.Kind != pool.ActionRestore || entry.Worktree != r.Slot(1) || entry.Undoes.IsZero() {
-		t.Fatalf("entry = %+v, want the finished undo naming the remove", entry)
+	if entry := lastAction(t, a); entry.Kind != pool.ActionCheckout || entry.Worktree != r.Slot(1) || entry.Undoes.IsZero() {
+		t.Fatalf("entry = %+v, want the checkout that finished the undo, naming the remove", entry)
 	}
 }
 
@@ -305,5 +305,43 @@ func TestTheLogRestoresARemovedBranchParked(t *testing.T) {
 	rows := homeOf(a).rows(a)
 	if !slices.ContainsFunc(rows, func(listed row) bool { return listed.name == "me/parked" && listed.kind == rowParked }) {
 		t.Fatalf("home lists %+v, want the restored branch among the parked", rows)
+	}
+}
+
+// An undo stopped at the stash, because the worktree it checked the branch
+// out into is not clean, and pressed again while that is so, logs nothing
+// more: the restore happened once. Once the worktree is clean, the undo
+// logs that it applied the stash, and the remove is undone.
+func TestARetriedUndoLogsOnlyWhatItChanged(t *testing.T) {
+	r := testrepo.New(t, 1)
+	dirtyBranch(r)
+	a := newTestApp(t)
+	press(a, keys.Key(keymap.HomeRemove))
+	finishAction(t, a, press(a, keys.Key(keymap.ModalStash)))
+	writeHook(t, r, "post-checkout", "#!/bin/sh\ngit symbolic-ref -q HEAD >/dev/null && echo made > hook-made.txt\nexit 0\n")
+
+	press(a, keys.Key(keymap.HomeLog))
+	finishAction(t, a, press(a, keys.Key(keymap.LogUndo)))
+	for range 2 {
+		finishAction(t, a, press(a, keys.Key(keymap.LogUndo)))
+		if a.toast == nil || strings.Contains(a.toast.text, "dv restored") {
+			t.Fatalf("toast = %+v, want the failure alone, naming nothing put back", a.toast)
+		}
+	}
+	actions, _ := a.repo.Actions()
+	if len(actions) != 2 || actions[0].Kind != pool.ActionRestore {
+		t.Fatalf("action log = %+v, want the remove and one restore", actions)
+	}
+
+	if err := os.Remove(filepath.Join(r.Slot(1), "hook-made.txt")); err != nil {
+		t.Fatal(err)
+	}
+	finishAction(t, a, press(a, keys.Key(keymap.LogUndo)))
+	applied := lastAction(t, a)
+	if applied.Kind != pool.ActionApplyStash || applied.Worktree != r.Slot(1) || applied.Undoes.IsZero() {
+		t.Fatalf("entry = %+v, want the stash applied, undoing the remove", applied)
+	}
+	if out := resize(t, a, 132, 36); !strings.Contains(out, "applied     me/work  stash "+pool.ShortCommit(applied.Stash)+" in dev-1") {
+		t.Fatalf("the log does not show the stash applied:\n%s", out)
 	}
 }

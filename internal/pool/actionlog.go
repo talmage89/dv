@@ -65,6 +65,9 @@ const (
 	// ActionRestore is a removed branch created again at its commit, by
 	// undoing its removal.
 	ActionRestore ActionKind = "restore"
+	// ActionApplyStash is a freeing's stash applied again by undoing it,
+	// when that was all its undo had left to do.
+	ActionApplyStash ActionKind = "apply-stash"
 	// ActionAddWorktree and ActionRemoveWorktree are a worktree added to the
 	// pool and a free one removed from it. They name no branch.
 	ActionAddWorktree    ActionKind = "add-worktree"

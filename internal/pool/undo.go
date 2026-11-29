@@ -101,11 +101,15 @@ func ShortCommit(commit string) string {
 // Undone is what undoing an action did.
 type Undone struct {
 	// Worktree holds the branch once the undo is done; empty when the undo
-	// did not check it out.
+	// did not reach checking it out.
 	Worktree string
-	// Done lists the steps that put back what they meant to, in order. An
-	// undo that stopped partway lists fewer steps than UndoSteps.
+	// Done lists the steps whose work is done, in order: done by this undo,
+	// or found done by an earlier one. An undo that stopped partway lists
+	// fewer steps than UndoSteps.
 	Done []UndoStep
+	// Changed lists the steps of Done that changed something in this undo;
+	// a step that found its work done is not among them.
+	Changed []UndoStep
 	// Upstream is the upstream the restored branch tracks again: zero when
 	// it had none, or when the remote branch it tracked is gone, which would
 	// make the branch a sweep candidate again.
@@ -113,19 +117,27 @@ type Undone struct {
 }
 
 // UndoEntry is the action log entry for having undone action as far as
-// undone says, unstamped: a removed branch restored, else a freed branch
-// checked out again. Only an undo that did every step names the entry it
+// undone says, unstamped, naming only what the undo changed: a removed
+// branch restored, else a freed branch checked out again, else a stash
+// applied again. Only an undo whose every step is done names the entry it
 // undid, so the log still offers the rest of one that stopped partway. ok
-// is false when the undo put nothing back, which needs no entry.
+// is false when the undo changed nothing, which needs no entry.
 func (action Action) UndoEntry(undone Undone) (entry Action, ok bool) {
-	if len(undone.Done) == 0 {
+	changed := func(step UndoStep) bool { return slices.Contains(undone.Changed, step) }
+	entry = Action{Branch: action.Branch, Commit: action.Commit}
+	switch {
+	case changed(RestoreBranch):
+		entry.Kind = ActionRestore
+	case changed(CheckOutAgain):
+		entry.Kind = ActionCheckout
+	case changed(ApplyStash):
+		entry.Kind, entry.Stash = ActionApplyStash, action.Stash
+	default:
 		return Action{}, false
 	}
-	kind := ActionCheckout
-	if slices.Contains(undone.Done, RestoreBranch) {
-		kind = ActionRestore
+	if changed(CheckOutAgain) || changed(ApplyStash) {
+		entry.Worktree = undone.Worktree
 	}
-	entry = Action{Kind: kind, Branch: action.Branch, Commit: action.Commit, Worktree: undone.Worktree}
 	if len(undone.Done) == len(action.UndoSteps()) {
 		entry.Undoes = action.Time
 	}
@@ -150,8 +162,9 @@ func UndoneEntries(actions []Action) []bool {
 
 // Undo puts back what action did, step by step as UndoSteps lists. A step
 // that fails stops the undo; what the steps before it put back stays, the
-// error says what that is, and Undone lists those steps. Running the undo again picks up where it
-// stopped.
+// error says what that is, and Undone lists those steps. Running the undo
+// again picks up where it stopped: the steps already done find nothing left
+// to do, and change nothing.
 func (r *Repo) Undo(ctx context.Context, action Action) (Undone, error) {
 	steps := action.UndoSteps()
 	if len(steps) == 0 {
@@ -160,20 +173,22 @@ func (r *Repo) Undo(ctx context.Context, action Action) (Undone, error) {
 	var undone Undone
 	var putBack []string
 	for _, step := range steps {
+		var changed bool
 		var err error
 		switch step {
 		case RestoreBranch:
-			undone.Upstream, err = r.restoreBranch(ctx, action)
-			if err == nil {
+			changed, undone.Upstream, err = r.restoreBranch(ctx, action)
+			if changed && err == nil {
 				putBack = append(putBack, "restored "+action.Branch+" at "+ShortCommit(action.Commit))
 			}
 		case CheckOutAgain:
-			undone.Worktree, err = r.checkOutAgain(ctx, action.Branch, action.Worktree)
-			if err == nil {
+			undone.Worktree, changed, err = r.checkOutAgain(ctx, action.Branch, action.Worktree)
+			if changed && err == nil {
 				putBack = append(putBack, "checked "+action.Branch+" out in "+baseName(undone.Worktree))
 			}
 		case ApplyStash:
 			err = applyStash(ctx, undone.Worktree, action.Stash)
+			changed = err == nil
 		}
 		// A step that failed with a Remains made its change but left part of
 		// it undone, as a checkout leaves the park mark on when taking it off
@@ -181,6 +196,9 @@ func (r *Repo) Undo(ctx context.Context, action Action) (Undone, error) {
 		var remains *Remains
 		if err == nil || errors.As(err, &remains) {
 			undone.Done = append(undone.Done, step)
+		}
+		if changed {
+			undone.Changed = append(undone.Changed, step)
 		}
 		if err != nil && len(putBack) > 0 {
 			return undone, &Remains{Failure: err, Left: "dv " + strings.Join(putBack, " and ") + "; undoing again tries the rest"}
@@ -194,35 +212,36 @@ func (r *Repo) Undo(ctx context.Context, action Action) (Undone, error) {
 
 // restoreBranch creates the branch action removed at its commit, parked if
 // it was, tracking its upstream while that remote branch still exists, and
-// returns the upstream it tracks. A branch already there at that commit
-// needs nothing; one at another commit is someone else's work, which dv
-// leaves alone.
-func (r *Repo) restoreBranch(ctx context.Context, action Action) (Upstream, error) {
+// returns whether it created the branch and the upstream it tracks. A branch
+// already there at that commit needs nothing; one at another commit is
+// someone else's work, which dv leaves alone.
+func (r *Repo) restoreBranch(ctx context.Context, action Action) (created bool, upstream Upstream, err error) {
 	poolChange.Lock()
 	defer poolChange.Unlock()
 	branch, commit := action.Branch, action.Commit
 	existing, err := gitx.Run(ctx, r.Main, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
 	switch {
 	case err == nil && existing == commit:
-		return Upstream{}, nil
+		return false, Upstream{}, nil
 	case err == nil:
-		return Upstream{}, fmt.Errorf("restore %s: a branch of that name exists again, at %s", branch, ShortCommit(existing))
+		return false, Upstream{}, fmt.Errorf("restore %s: a branch of that name exists again, at %s", branch, ShortCommit(existing))
 	}
 	if _, err := gitx.Run(ctx, r.Main, "branch", branch, commit); err != nil {
-		return Upstream{}, fmt.Errorf("restore %s at %s: %s", branch, ShortCommit(commit), gitx.Message(err))
+		return false, Upstream{}, fmt.Errorf("restore %s at %s: %s", branch, ShortCommit(commit), gitx.Message(err))
 	}
 	if action.Parked {
 		if _, err := gitx.Run(ctx, r.Main, "config", "--local", "branch."+branch+"."+parkedKey, "true"); err != nil {
-			return Upstream{}, &Remains{
+			return true, Upstream{}, &Remains{
 				Failure: fmt.Errorf("park %s again: %s", branch, gitx.Message(err)),
 				Left:    branch + " is restored at " + ShortCommit(commit) + " but not parked, so search to find it",
 			}
 		}
 	}
 	if action.Upstream == (Upstream{}) {
-		return Upstream{}, nil
+		return true, Upstream{}, nil
 	}
-	return r.trackAgain(ctx, branch, commit, action.Upstream)
+	upstream, err = r.trackAgain(ctx, branch, commit, action.Upstream)
+	return true, upstream, err
 }
 
 // trackAgain sets upstream as restored branch's upstream, and takes it off
@@ -250,14 +269,15 @@ func (r *Repo) trackAgain(ctx context.Context, branch, commit string, upstream U
 
 // checkOutAgain checks branch out into worktree when that is a free pool
 // worktree, else into the worktree Checkout would choose, and returns where
-// it is checked out. A branch already checked out stays where it is.
-func (r *Repo) checkOutAgain(ctx context.Context, branch, worktree string) (string, error) {
+// it is checked out, and whether this checked it out. A branch already
+// checked out stays where it is.
+func (r *Repo) checkOutAgain(ctx context.Context, branch, worktree string) (path string, checkedOut bool, err error) {
 	before, err := r.Snapshot(ctx)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if slot, held := before.SlotFor(branch); held {
-		return slot.Path, nil
+		return slot.Path, false, nil
 	}
 	sessions := slotSessions(ctx, before)
 
@@ -265,31 +285,31 @@ func (r *Repo) checkOutAgain(ctx context.Context, branch, worktree string) (stri
 	defer poolChange.Unlock()
 	snap, err := r.Snapshot(ctx)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	local, err := localBranch(snap, branch)
 	if err != nil {
-		return "", fmt.Errorf("check %s out again: it no longer exists", branch)
+		return "", false, fmt.Errorf("check %s out again: it no longer exists", branch)
 	}
 	if local.Worktree != "" {
-		return local.Worktree, nil // checked out while dv waited its turn
+		return local.Worktree, false, nil // checked out while dv waited its turn
 	}
 	slot, free := snap.slotToCheckOutAgain(worktree, sessions, func(path string) Status { return StatusOf(ctx, path) })
 	if !free {
-		return "", fmt.Errorf("check %s out again: %w", branch, ErrNoFreeSlot)
+		return "", false, fmt.Errorf("check %s out again: %w", branch, ErrNoFreeSlot)
 	}
 	if _, err := gitx.Run(ctx, slot.Path, "checkout", branch); err != nil {
-		return "", fmt.Errorf("check %s out again: %s", branch, gitx.Message(err))
+		return "", false, fmt.Errorf("check %s out again: %s", branch, gitx.Message(err))
 	}
 	if local.Parked {
 		if err := r.unpark(ctx, branch); err != nil {
-			return slot.Path, &Remains{
+			return slot.Path, true, &Remains{
 				Failure: fmt.Errorf("unpark %s: %s", branch, gitx.Message(err)),
 				Left:    branch + " is checked out in " + slot.Name + " but still marked parked",
 			}
 		}
 	}
-	return slot.Path, nil
+	return slot.Path, true, nil
 }
 
 // SlotToCheckOutAgain is the worktree undoing a freeing of worktree checks
