@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -79,6 +81,66 @@ func TestTheLogRestoresARemovedBranchAtItsCommit(t *testing.T) {
 	}
 	if entry := lastAction(t, a); entry.Kind != pool.ActionRestore || !entry.Undoes.Equal(a.top().(*logScreen).actions[1].Time) {
 		t.Fatalf("entry = %+v, want a restore that names what it undid", entry)
+	}
+}
+
+// refuseDeletingWork makes git refuse to delete me/work, and makes checking
+// any branch out leave an untracked file, so a stash dv made before the
+// refusal cannot go back into the worktree.
+func refuseDeletingWork(t *testing.T, r *testrepo.Repo) {
+	t.Helper()
+	writeHook(t, r, "reference-transaction", `#!/bin/sh
+[ "$1" = prepared ] || exit 0
+while read old new ref; do
+  if [ "$ref" = refs/heads/me/work ] && [ "$new" = 0000000000000000000000000000000000000000 ]; then exit 1; fi
+done
+exit 0
+`)
+	writeHook(t, r, "post-checkout", `#!/bin/sh
+git symbolic-ref -q HEAD >/dev/null && echo made > hook-made.txt
+exit 0
+`)
+}
+
+// A remove that stashed the changes, then failed and could not put them
+// back, leaves them in the stash. The log records the failed remove with
+// its stash, and its undo applies the stash once the worktree is clean.
+func TestAFailedRemoveThatLeftAStashIsLoggedAndUndone(t *testing.T) {
+	r := testrepo.New(t, 1)
+	dirtyBranch(r)
+	refuseDeletingWork(t, r)
+	a := newTestApp(t)
+
+	press(a, keys.Key(keymap.HomeRemove))
+	finishAction(t, a, press(a, keys.Key(keymap.ModalStash)))
+	if a.toast == nil || a.toast.level != levelError {
+		t.Fatalf("toast = %+v, want the remove's failure", a.toast)
+	}
+	entry := lastAction(t, a)
+	if !entry.Failed || entry.Kind != pool.ActionRemove || entry.Stash == "" || entry.Worktree != r.Slot(1) {
+		t.Fatalf("entry = %+v, want the failed remove with its stash", entry)
+	}
+	if stashes := r.Git(r.Main, "stash", "list", "--format=%H"); stashes != entry.Stash {
+		t.Fatalf("stash list = %q, want the entry's stash %s", stashes, entry.Stash)
+	}
+	stash := pool.ShortCommit(entry.Stash)
+
+	press(a, keys.Key(keymap.HomeLog))
+	out := resize(t, a, 132, 36)
+	for _, want := range []string{
+		"not removed me/work  failed; its changes are in stash " + stash,
+		"undo    check me/work out again, in dev-1 if that is free, then apply stash " + stash + " if the worktree is clean",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the log is missing %q:\n%s", want, out)
+		}
+	}
+	if err := os.Remove(filepath.Join(r.Slot(1), "hook-made.txt")); err != nil {
+		t.Fatal(err)
+	}
+	finishAction(t, a, press(a, keys.Key(keymap.LogUndo)))
+	if status := r.Git(r.Slot(1), "status", "--porcelain"); status != "M README.md\n?? untracked.txt" {
+		t.Fatalf("dev-1 =\n%s\nwant the stashed changes back; toast %+v", status, a.toast)
 	}
 }
 

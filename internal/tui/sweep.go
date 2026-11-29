@@ -361,13 +361,13 @@ func (s *sweepScreen) sweepStep(a *App, item *sweepItem) step {
 				res.touched = []string{candidate.Worktree}
 			}
 			freed, err := repo.Sweep(ctx, candidate, changes)
+			entry := freed.Entry(kind, candidate.Branch)
+			entry.By = pool.ActionSweep
 			if err != nil {
-				res.err = friendly(err)
+				res.err = failedFreeing(repo, err, freed, entry)
 				return res
 			}
 			note = sweptNote(candidate, freed)
-			entry := freed.Entry(kind, candidate.Branch)
-			entry.By = pool.ActionSweep
 			res.warning = joinWarnings(gitWarning(freed.Warning), record(repo, entry))
 			if res.warning != "" {
 				res.warning = candidate.Branch + ": " + res.warning

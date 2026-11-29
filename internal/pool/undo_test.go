@@ -35,6 +35,8 @@ func TestUndoStepsFollowWhatTheActionDid(t *testing.T) {
 		{"remove by sweep with a stash", Action{Kind: ActionRemove, By: ActionSweep, Branch: "me/x", Commit: "0123456789", Worktree: "/p/dev-1", Stash: "abcdef0123"},
 			[]UndoStep{RestoreBranch, CheckOutAgain, ApplyStash}, "git branch me/x 0123456 && git checkout me/x && git stash apply --index abcdef0"},
 		{"remove without its commit", Action{Kind: ActionRemove, Branch: "me/x"}, nil, ""},
+		{"failed remove that left a stash", Action{Kind: ActionRemove, Branch: "me/x", Commit: "0123456789", Worktree: "/p/dev-1", Stash: "abcdef0123", Failed: true},
+			[]UndoStep{CheckOutAgain, ApplyStash}, "git checkout me/x && git stash apply --index abcdef0"},
 		{"checkout", Action{Kind: ActionCheckout, Branch: "me/x", Worktree: "/p/dev-1"}, nil, ""},
 		{"unpark", Action{Kind: ActionUnpark, Branch: "me/x"}, nil, ""},
 	}

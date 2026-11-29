@@ -134,7 +134,7 @@ func undoneMessage(entry pool.Action, undone pool.Undone) string {
 		switch {
 		case step == pool.RestoreBranch:
 			done = append(done, "Restored "+entry.Branch+" at "+pool.ShortCommit(entry.Commit))
-		case step == pool.CheckOutAgain && entry.Kind == pool.ActionRemove:
+		case step == pool.CheckOutAgain && entry.DeletedBranch():
 			done = append(done, "checked it out again in "+filepath.Base(undone.Worktree))
 		case step == pool.CheckOutAgain:
 			done = append(done, "Checked "+entry.Branch+" out again in "+filepath.Base(undone.Worktree))
@@ -154,7 +154,7 @@ func undoWords(entry pool.Action) string {
 			words = append(words, "restore "+entry.Branch+" at "+pool.ShortCommit(entry.Commit))
 		case pool.CheckOutAgain:
 			worktree := filepath.Base(entry.Worktree)
-			if entry.Kind == pool.ActionRemove {
+			if entry.DeletedBranch() {
 				words = append(words, "check it out again, in "+worktree+" if that is free")
 			} else {
 				words = append(words, "check "+entry.Branch+" out again, in "+worktree+" if that is free")
@@ -179,7 +179,16 @@ var actionWords = map[pool.ActionKind]string{
 	pool.ActionRemoveWorktree: "dropped",
 }
 
-// actionWordsWidth fits every entry of actionWords.
+// failedWords names what a failed entry did not do. A failed entry is only
+// recorded for an action that left changes in a stash, which only detach,
+// park and remove make.
+var failedWords = map[pool.ActionKind]string{
+	pool.ActionDetach: "not detached",
+	pool.ActionPark:   "not parked",
+	pool.ActionRemove: "not removed",
+}
+
+// actionWordsWidth fits every entry of actionWords and failedWords.
 const actionWordsWidth = 12
 
 // entryNote is what the log says after an entry's branch: where it
@@ -187,22 +196,26 @@ const actionWordsWidth = 12
 func entryNote(entry pool.Action) string {
 	worktree := filepath.Base(entry.Worktree)
 	var note string
-	switch entry.Kind {
-	case pool.ActionCheckout, pool.ActionNew:
+	switch {
+	case entry.Failed:
+		note = "failed"
+	case entry.Kind == pool.ActionCheckout, entry.Kind == pool.ActionNew:
 		note = "into " + worktree
-	case pool.ActionDetach, pool.ActionPark, pool.ActionRemove:
+	case entry.Kind == pool.ActionDetach, entry.Kind == pool.ActionPark, entry.Kind == pool.ActionRemove:
 		if entry.Worktree != "" {
 			note = "freed " + worktree
 		} else if entry.Kind != pool.ActionPark {
 			note = "not checked out"
 		}
-	case pool.ActionRestore:
+	case entry.Kind == pool.ActionRestore:
 		note = "at " + pool.ShortCommit(entry.Commit)
 		if entry.Worktree != "" {
 			note += ", into " + worktree
 		}
 	}
 	switch {
+	case entry.Failed:
+		note += "; its changes are in stash " + pool.ShortCommit(entry.Stash)
 	case entry.Stash != "":
 		note += "; stashed " + pool.ShortCommit(entry.Stash)
 	case entry.Discarded > 0:
@@ -299,6 +312,9 @@ func (s *logScreen) row(a *App, index int, now time.Time, w int) string {
 		bar = selMarker() + " "
 	}
 	words := actionWords[entry.Kind]
+	if entry.Failed {
+		words = failedWords[entry.Kind]
+	}
 	if words == "" {
 		words = string(entry.Kind)
 	}

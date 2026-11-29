@@ -28,6 +28,10 @@ type Action struct {
 	// Discarded counts the changed and untracked paths the action threw
 	// away, which no undo brings back.
 	Discarded int `json:"discarded,omitempty"`
+	// Failed marks an action that failed yet left the worktree's changes in
+	// the stash it made, recorded so the log can reach the stash. The branch
+	// is still there.
+	Failed bool `json:"failed,omitempty"`
 	// Undoes is the Time of the entry this one undid, for an action that
 	// undid another.
 	Undoes time.Time `json:"undoes,omitzero"`

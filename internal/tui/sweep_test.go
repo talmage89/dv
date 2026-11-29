@@ -164,6 +164,28 @@ func TestSweepStashesAChosenBranchsChangesWhenAsked(t *testing.T) {
 	}
 }
 
+// A sweep that stashed a branch's changes, then failed to remove it and
+// could not put them back, records the failure with its stash.
+func TestAFailedSweepThatLeftAStashIsLogged(t *testing.T) {
+	r := testrepo.New(t, 1)
+	mergedBranch(r, 1, "me/work")
+	r.Git(r.Main, "fetch", "-q", "--prune")
+	r.Write(r.Slot(1), "notes.txt", "unsaved\n")
+	refuseDeletingWork(t, r)
+	a := newTestApp(t)
+	openSweep(t, a)
+
+	press(a, keys.Key(keymap.ListStash))
+	finishAction(t, a, press(a, keys.Key(keymap.ListConfirm)))
+	entries := sweepEntries(t, a)
+	if len(entries) != 1 || !entries[0].Failed || entries[0].Kind != pool.ActionRemove || entries[0].Stash == "" {
+		t.Fatalf("entries = %+v, want the failed remove with its stash", entries)
+	}
+	if stashes := r.Git(r.Main, "stash", "list", "--format=%H"); stashes != entries[0].Stash {
+		t.Fatalf("stash list = %q, want the entry's stash %s", stashes, entries[0].Stash)
+	}
+}
+
 func TestSweepDiscardsAChosenBranchsChanges(t *testing.T) {
 	r := testrepo.New(t, 1)
 	mergedBranch(r, 1, "me/dirty")

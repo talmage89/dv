@@ -32,22 +32,20 @@ const (
 
 // UndoSteps lists what undoing action does: a detach or park that freed a
 // worktree checks the branch out again, a remove restores the branch first,
-// and either applies the stash it made. It is empty for an action dv cannot
-// undo.
+// and either applies the stash it made. A failed action deleted no branch,
+// so undoing it only checks the branch out again and applies its stash. It
+// is empty for an action dv cannot undo.
 func (action Action) UndoSteps() []UndoStep {
+	freeing := action.Kind == ActionDetach || action.Kind == ActionPark || action.Kind == ActionRemove
+	if !freeing {
+		return nil
+	}
 	var steps []UndoStep
-	switch action.Kind {
-	case ActionDetach, ActionPark:
-		if action.Worktree == "" {
-			return nil
-		}
-	case ActionRemove:
+	if action.DeletedBranch() {
 		if action.Commit == "" {
 			return nil
 		}
 		steps = append(steps, RestoreBranch)
-	default:
-		return nil
 	}
 	if action.Worktree != "" {
 		steps = append(steps, CheckOutAgain)
@@ -56,6 +54,12 @@ func (action Action) UndoSteps() []UndoStep {
 		steps = append(steps, ApplyStash)
 	}
 	return steps
+}
+
+// DeletedBranch reports whether action deleted its branch: a remove that did
+// not fail.
+func (action Action) DeletedBranch() bool {
+	return action.Kind == ActionRemove && !action.Failed
 }
 
 // UndoCommand is the git commands undoing action runs, as one line to show
@@ -97,7 +101,7 @@ type Undone struct {
 // out again.
 func (action Action) UndoEntry(undone Undone) Action {
 	kind := ActionCheckout
-	if action.Kind == ActionRemove {
+	if action.DeletedBranch() {
 		kind = ActionRestore
 	}
 	return Action{Kind: kind, Branch: action.Branch, Commit: action.Commit, Worktree: undone.Worktree, Undoes: action.Time}

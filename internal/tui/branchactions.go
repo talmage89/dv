@@ -241,7 +241,7 @@ func freeAction(a *App, act freeing, branch *pool.Branch, changes pool.Changes) 
 			}
 			freed, err := act.free(repo, ctx, name, changes)
 			if err != nil {
-				res.err = friendly(err)
+				res.err = failedFreeing(repo, err, freed, freed.Entry(act.kind, name))
 				return res
 			}
 			res.toast = freedMessage(act, name, freed)
@@ -304,6 +304,22 @@ func record(repo *pool.Repo, entry pool.Action) string {
 		return "dv could not record it in the action log: " + err.Error()
 	}
 	return ""
+}
+
+// failedFreeing is the failure err of work freeing a branch. Work that
+// failed yet left the worktree's changes in a stash is recorded in the
+// action log as entry, marked failed, so the log names the stash and its
+// undo can apply it.
+func failedFreeing(repo *pool.Repo, err error, freed pool.Freed, entry pool.Action) error {
+	failure := friendly(err)
+	if freed.Stash == "" {
+		return failure
+	}
+	entry.Failed = true
+	if warning := record(repo, entry); warning != "" {
+		return fmt.Errorf("%w; %s", failure, warning)
+	}
+	return failure
 }
 
 // unpark takes branch's park mark off at once.
