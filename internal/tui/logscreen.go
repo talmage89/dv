@@ -1,122 +1,411 @@
 package tui
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 
 	"github.com/talmage89/dv/internal/pool"
 	"github.com/talmage89/dv/keymap"
 )
 
-// logScreen shows sync issues and everything dv did or failed to do this
-// session.
+// logScreen lists the action log, newest first, with each entry's undo in
+// plain words and the git commands it runs; u runs it. Under the log it
+// keeps in view what needs a look: sync issues, a failed fetch, and keymap
+// warnings.
 type logScreen struct {
-	scroll int
+	actions []pool.Action
+	err     error // the log could not be read
+	cursor  int
+	offset  int // first visible entry
 }
 
-func newLogScreen() *logScreen { return &logScreen{} }
+func newLogScreen(a *App) *logScreen {
+	s := &logScreen{}
+	s.reload(a)
+	return s
+}
+
+// reload reads the action log again, keeping the cursor on the entry it was
+// on.
+func (s *logScreen) reload(a *App) {
+	var selected time.Time
+	if entry, ok := s.selected(); ok {
+		selected = entry.Time
+	}
+	s.actions, s.err = a.repo.Actions()
+	for i, entry := range s.actions {
+		if entry.Time.Equal(selected) {
+			s.cursor = i
+		}
+	}
+	s.cursor = min(s.cursor, max(len(s.actions)-1, 0))
+}
+
+func (s *logScreen) selected() (pool.Action, bool) {
+	if s.cursor < len(s.actions) {
+		return s.actions[s.cursor], true
+	}
+	return pool.Action{}, false
+}
+
+// undone reports whether a later entry undid entry.
+func (s *logScreen) undone(entry pool.Action) bool {
+	for _, later := range s.actions {
+		if later.Undoes.Equal(entry.Time) && !later.Undoes.IsZero() {
+			return true
+		}
+	}
+	return false
+}
 
 func (s *logScreen) update(a *App, msg tea.Msg) tea.Cmd {
-	km, ok := msg.(tea.KeyPressMsg)
+	press, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		return nil
 	}
-	k := km.String()
-	switch {
+	switch k := press.String(); {
 	case keys.Is(k, keymap.ListHelp):
 		a.openHelp()
 	case keys.Is(k, keymap.ListBack):
 		a.pop()
 	case keys.Is(k, keymap.ListUp):
-		s.scroll = max(s.scroll-1, 0)
+		s.cursor = max(s.cursor-1, 0)
 	case keys.Is(k, keymap.ListDown):
-		s.scroll++
+		s.cursor = min(s.cursor+1, max(len(s.actions)-1, 0))
 	case keys.Is(k, keymap.ListPageUp):
-		s.scroll = max(s.scroll-10, 0)
+		s.cursor = max(s.cursor-10, 0)
 	case keys.Is(k, keymap.ListPageDown):
-		s.scroll += 10
+		s.cursor = min(s.cursor+10, max(len(s.actions)-1, 0))
+	case keys.Is(k, keymap.LogUndo):
+		return s.undo(a)
 	case keys.Is(k, keymap.LogSync):
 		return a.syncCmd(pool.SyncAuto)
 	case keys.Is(k, keymap.LogForceSync):
 		a.confirm("force sync", []string{
 			"Overwrites every .env that differs from the shared source (local edits are lost) and replaces regular files in .claude with links to the main worktree's copies.",
 		}, true, "force sync", func() tea.Cmd { return a.syncCmd(pool.SyncForce) })
-	case keys.Is(k, keymap.LogClear):
-		a.log = nil
-		s.scroll = 0
 	}
 	return nil
 }
 
+// undo runs the selected entry's undo through the action runner.
+func (s *logScreen) undo(a *App) tea.Cmd {
+	entry, ok := s.selected()
+	switch {
+	case !ok || len(entry.UndoSteps()) == 0:
+		a.notify(levelInfo, "Nothing to undo for this entry")
+		return nil
+	case s.undone(entry):
+		a.notify(levelInfo, "Already undone")
+		return nil
+	}
+	repo := a.repo
+	undoStep := step{
+		row:  entry.Branch,
+		verb: "undoing",
+		work: func(ctx context.Context) opResult {
+			undone, err := repo.Undo(ctx, entry)
+			if err != nil {
+				return opResult{err: err}
+			}
+			res := opResult{toast: undoneMessage(entry, undone)}
+			if undone.Worktree != "" {
+				res.touched = []string{undone.Worktree}
+			}
+			kind := pool.ActionCheckout
+			if entry.Kind == pool.ActionRemove {
+				kind = pool.ActionRestore
+			}
+			res.warning = record(repo, pool.Action{Kind: kind, Branch: entry.Branch, Commit: entry.Commit, Worktree: undone.Worktree, Undoes: entry.Time})
+			return res
+		},
+		after: func(a *App, _ opResult) tea.Cmd {
+			s.reload(a)
+			return nil
+		},
+	}
+	if worktree, ok := undoLanding(a, entry); ok {
+		undoStep.edits = []pool.Edit{pool.CheckedOut(entry.Branch, worktree)}
+	}
+	return a.runOp(action{label: "undoing " + string(entry.Kind) + " " + entry.Branch, steps: []step{undoStep}})
+}
+
+// undoLanding is the worktree undoing entry is expected to check its branch
+// out into, judged as the home screen judges a checkout: the worktree the
+// action freed while it looks free, else the next free one.
+func undoLanding(a *App, entry pool.Action) (string, bool) {
+	if entry.Worktree == "" {
+		return "", false
+	}
+	if freed, ok := a.snap.SlotAt(entry.Worktree); ok && freed.Num >= 0 {
+		own := &pool.Snapshot{Slots: []pool.Slot{freed}}
+		if slot, free := own.NextFreeSlot(a.statuses, a.sessions); free {
+			return slot.Path, true
+		}
+	}
+	slot, free := a.snap.NextFreeSlot(a.statuses, a.sessions)
+	return slot.Path, free
+}
+
+// undoneMessage says what undoing entry did.
+func undoneMessage(entry pool.Action, undone pool.Undone) string {
+	var done []string
+	for _, step := range entry.UndoSteps() {
+		switch {
+		case step == pool.RestoreBranch:
+			done = append(done, "Restored "+entry.Branch+" at "+pool.ShortCommit(entry.Commit))
+		case step == pool.CheckOutAgain && entry.Kind == pool.ActionRemove:
+			done = append(done, "checked it out again in "+filepath.Base(undone.Worktree))
+		case step == pool.CheckOutAgain:
+			done = append(done, "Checked "+entry.Branch+" out again in "+filepath.Base(undone.Worktree))
+		case step == pool.ApplyStash:
+			done = append(done, "applied stash "+pool.ShortCommit(entry.Stash))
+		}
+	}
+	return strings.Join(done, ", ")
+}
+
+// undoWords describes in plain words what undoing entry does.
+func undoWords(entry pool.Action) string {
+	var words []string
+	for _, step := range entry.UndoSteps() {
+		switch step {
+		case pool.RestoreBranch:
+			words = append(words, "restore "+entry.Branch+" at "+pool.ShortCommit(entry.Commit))
+		case pool.CheckOutAgain:
+			worktree := filepath.Base(entry.Worktree)
+			if entry.Kind == pool.ActionRemove {
+				words = append(words, "check it out again, in "+worktree+" if that is free")
+			} else {
+				words = append(words, "check "+entry.Branch+" out again, in "+worktree+" if that is free")
+			}
+		case pool.ApplyStash:
+			words = append(words, "apply stash "+pool.ShortCommit(entry.Stash)+" if the worktree is clean")
+		}
+	}
+	return strings.Join(words, ", then ")
+}
+
+// actionWords names what an entry did, in the past tense.
+var actionWords = map[pool.ActionKind]string{
+	pool.ActionCheckout:       "checked out",
+	pool.ActionNew:            "created",
+	pool.ActionPark:           "parked",
+	pool.ActionUnpark:         "unparked",
+	pool.ActionDetach:         "detached",
+	pool.ActionRemove:         "removed",
+	pool.ActionRestore:        "restored",
+	pool.ActionAddWorktree:    "added",
+	pool.ActionRemoveWorktree: "dropped",
+}
+
+// actionWordsWidth fits every entry of actionWords.
+const actionWordsWidth = 12
+
+// entryNote is what the log says after an entry's branch: where it
+// happened, who did it, and where any changes went.
+func entryNote(entry pool.Action) string {
+	worktree := filepath.Base(entry.Worktree)
+	var note string
+	switch entry.Kind {
+	case pool.ActionCheckout, pool.ActionNew:
+		note = "into " + worktree
+	case pool.ActionDetach, pool.ActionPark, pool.ActionRemove:
+		if entry.Worktree != "" {
+			note = "freed " + worktree
+		} else if entry.Kind != pool.ActionPark {
+			note = "not checked out"
+		}
+	case pool.ActionRestore:
+		note = "at " + pool.ShortCommit(entry.Commit)
+		if entry.Worktree != "" {
+			note += ", into " + worktree
+		}
+	}
+	switch {
+	case entry.Stash != "":
+		note += "; stashed " + pool.ShortCommit(entry.Stash)
+	case entry.Discarded > 0:
+		note += "; discarded " + plural(entry.Discarded, "change", "changes")
+	}
+	if entry.By != "" {
+		note = strings.TrimSuffix("by "+string(entry.By)+"; "+note, "; ")
+	}
+	if !entry.Undoes.IsZero() {
+		note += ", undoing an earlier entry"
+	}
+	return note
+}
+
+// entryTime is when an entry happened, as briefly as the day allows.
+func entryTime(at, now time.Time) string {
+	at = at.Local()
+	sameDay := func(t time.Time) bool { return t.Year() == at.Year() && t.YearDay() == at.YearDay() }
+	switch {
+	case sameDay(now):
+		return at.Format("15:04")
+	case now.Sub(at) < 6*24*time.Hour:
+		return at.Format("Mon 15:04")
+	case at.Year() == now.Year():
+		return at.Format("Jan 2")
+	}
+	return at.Format("Jan 2006")
+}
+
+// entryTimeWidth fits every form entryTime takes.
+const entryTimeWidth = 9
+
 func (s *logScreen) view(a *App, w, h int) string {
 	inner := w - 4
-	const timeW = 10
-	indent := strings.Repeat(" ", timeW)
-	var lines []string
-	heading := func(text string) { lines = append(lines, indent+stMuted.Render(text)) }
-	entry := func(prefix, text string, st lipgloss.Style) {
-		for k, l := range wrap(text, inner-timeW) {
-			if k == 0 {
-				lines = append(lines, pad(prefix, timeW)+st.Render(l))
-			} else {
-				lines = append(lines, indent+st.Render(l))
-			}
-		}
-	}
+	footer := s.footer(a, inner)
+	listH := max(h-7-len(footer), 3)
+	lines := []string{spread(stMuted.Render("actions, newest first"), stMuted.Render(tildify(a.repo.Context.ActionLogPath(), a.home)), inner), ""}
+	lines = append(lines, s.list(a, inner, listH)...)
+	lines = append(lines, "")
+	lines = append(lines, s.detail(inner)...)
+	lines = append(lines, "")
+	lines = append(lines, footer...)
+	return gutter(lines, w, h)
+}
 
-	heading("sync")
-	issues := a.sortedIssues()
-	if len(issues) == 0 {
-		entry("", "No issues.", stMuted)
+// list is the entries that fit in h lines, scrolled to the cursor.
+func (s *logScreen) list(a *App, w, h int) []string {
+	switch {
+	case s.err != nil:
+		return append(wrap(stErr.Render("dv could not read the action log: "+s.err.Error()), w), make([]string, h)...)[:h]
+	case len(s.actions) == 0:
+		return append([]string{stMuted.Render("   No actions yet. Checking out, parking, detaching, removing and sweeping each add one.")}, make([]string, h-1)...)
 	}
-	for _, is := range issues {
-		st := stWarn
-		if is.Severity == pool.SeverityError {
-			st = stErr
+	if s.cursor < s.offset {
+		s.offset = s.cursor
+	}
+	if s.cursor >= s.offset+h {
+		s.offset = s.cursor - h + 1
+	}
+	now := time.Now()
+	lines := make([]string, h)
+	for i := range lines {
+		index := s.offset + i
+		if index >= len(s.actions) {
+			break
 		}
-		entry("", is.String(), st)
+		lines[i] = s.row(a, s.actions[index], index == s.cursor, now, w)
 	}
-	if len(issues) > 0 {
-		entry("", "s syncs again; f forces it, overwriting diverged files.", stMuted)
+	return lines
+}
+
+func (s *logScreen) row(a *App, entry pool.Action, selected bool, now time.Time, w int) string {
+	bar := "  "
+	if selected {
+		bar = selMarker() + " "
+	}
+	words := actionWords[entry.Kind]
+	if words == "" {
+		words = string(entry.Kind)
+	}
+	words = pad(words, actionWordsWidth)
+	name := entry.Branch
+	if name == "" {
+		name = filepath.Base(entry.Worktree)
+	}
+	undone := s.undone(entry)
+	switch {
+	case selected:
+		words = rainbow(words)
+	case undone:
+		words, name = stMuted.Render(words), stMuted.Render(name)
+	}
+	commit := strings.Repeat(" ", 7)
+	if entry.Commit != "" {
+		commit = stHash.Render(pad(pool.ShortCommit(entry.Commit), 7))
+	}
+	at := stMuted.Render(fmt.Sprintf("%*s", entryTimeWidth, entryTime(entry.Time, now)))
+	line := bar + at + "  " + commit + "  " + words + name
+	if note := entryNote(entry); note != "" {
+		line += stMuted.Render("  " + note)
+	}
+	if verb, acting := a.rowVerb(entry.Branch); acting && entry.Branch != "" && selected {
+		line += "  " + a.spinner.View() + stMuted.Render(" "+verb)
+	} else if undone {
+		line += stMuted.Render("  undone")
+	}
+	return truncate(line, w)
+}
+
+// detail is the selected entry's undo, in plain words and as the git
+// commands it runs, then the entry as the log stores it.
+func (s *logScreen) detail(w int) []string {
+	entry, ok := s.selected()
+	if !ok {
+		return []string{"", "", ""}
+	}
+	label := stMuted.Render(pad("undo", 8))
+	indent := strings.Repeat(" ", 8)
+	var lines []string
+	if command := entry.UndoCommand(); command != "" {
+		state := stMuted.Render("   " + keys.Key(keymap.LogUndo) + " runs it")
+		if s.undone(entry) {
+			state = stMuted.Render("   done")
+		}
+		lines = append(lines, truncate(label+undoWords(entry), w), truncate(indent+command+state, w))
+	} else {
+		lines = append(lines, stMuted.Render("nothing to undo for this entry"), "")
+	}
+	if entry.Discarded > 0 && len(lines) > 0 {
+		lines[1] = truncate(lines[1]+stMuted.Render("  · the "+plural(entry.Discarded, "discarded change", "discarded changes")+" cannot come back"), w)
+	}
+	stored, _ := json.Marshal(entry)
+	return append(lines, truncate(stMuted.Render(pad("stored", 8)+string(stored)), w))
+}
+
+// footer is what needs a look besides the log: sync issues, a failed fetch,
+// and keymap warnings.
+func (s *logScreen) footer(a *App, w int) []string {
+	label := func(text string) string { return stMuted.Render(pad(text, 13)) }
+	issues := a.sortedIssues()
+	var lines []string
+	if len(issues) == 0 {
+		lines = append(lines, label("sync issues")+stMuted.Render("none"))
+	} else {
+		lines = append(lines, label("sync issues")+stMuted.Render(keys.Key(keymap.LogSync)+" syncs again; "+keys.Key(keymap.LogForceSync)+" forces it, overwriting diverged files"))
+		for _, issue := range issues {
+			style := stWarn
+			if issue.Severity == pool.SeverityError {
+				style = stErr
+			}
+			lines = append(lines, truncate("  "+style.Render(issue.String()), w))
+		}
 	}
 	if a.fetchErr != "" {
-		lines = append(lines, "")
-		heading("fetch")
-		entry("", a.fetchErr, stWarn)
+		lines = append(lines, truncate(label("fetch failed")+stWarn.Render(firstLine(a.fetchErr)), w))
 	}
-	lines = append(lines, "")
-	heading("activity")
-	if len(a.log) == 0 {
-		entry("", "Nothing yet.", stMuted)
+	for _, warning := range keys.Warnings {
+		lines = append(lines, truncate(label("keymap")+stWarn.Render(warning), w))
 	}
-	for i := len(a.log) - 1; i >= 0; i-- {
-		e := a.log[i]
-		st := plain
-		switch e.level {
-		case levelWarn:
-			st = stWarn
-		case levelError:
-			st = stErr
-		}
-		entry(stMuted.Render(e.at.Format("15:04:05")), e.text, st)
-	}
-	viewH := h - 1
-	s.scroll = min(s.scroll, max(len(lines)-viewH, 0))
-	return panel("", lines[s.scroll:], w, h, true)
+	const most = 8
+	return lines[:min(len(lines), most)]
 }
 
 func (s *logScreen) hints(a *App) []hint {
-	return []hint{{keys.Pair(keymap.ListUp, keymap.ListDown), "scroll"}, {keys.Key(keymap.LogSync), "sync"}, {keys.Key(keymap.LogForceSync), "force sync"}, {keys.Key(keymap.LogClear), "clear"}, {keys.Key(keymap.ListBack), "back"}}
+	hints := []hint{{keys.Pair(keymap.ListUp, keymap.ListDown), "move"}, {keys.Key(keymap.LogUndo), "undo"}}
+	if len(a.issues) > 0 {
+		hints = append(hints, hint{keys.Key(keymap.LogSync), "sync"}, hint{keys.Key(keymap.LogForceSync), "force sync"})
+	}
+	return append(hints, hint{keys.Key(keymap.ListBack), "back"})
 }
 
 func (s *logScreen) help() []helpSection {
-	return []helpSection{{"Log", []hint{
-		{keys.Keys(keymap.ListUp) + " " + keys.Keys(keymap.ListDown) + " " + keys.Keys(keymap.ListPageUp) + " " + keys.Keys(keymap.ListPageDown), "scroll"},
+	return []helpSection{{"log", []hint{
+		{keys.Keys(keymap.ListUp) + " " + keys.Keys(keymap.ListDown) + " " + keys.Keys(keymap.ListPageUp) + " " + keys.Keys(keymap.ListPageDown), "move"},
+		{keys.Keys(keymap.LogUndo), "undo the entry: check the branch out again, restore a removed branch at its commit, apply its stash into a clean worktree"},
 		{keys.Keys(keymap.LogSync), "sync .env and .claude now (safe changes only)"},
 		{keys.Keys(keymap.LogForceSync), "force sync: overwrite diverged files"},
-		{keys.Keys(keymap.LogClear), "clear the activity log"},
 		{keys.Keys(keymap.ListBack), "back"},
 	}}}
 }

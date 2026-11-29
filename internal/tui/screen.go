@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"fmt"
 	"strings"
 	"time"
 
@@ -176,7 +175,7 @@ func (m *modal) hints() []hint {
 	return append(hints, hint{keys.Key(keymap.ModalNo), "cancel"})
 }
 
-// --- toast & log -----------------------------------------------------------------
+// --- toast ---------------------------------------------------------------------
 
 type level int
 
@@ -200,21 +199,6 @@ func (t *toast) render() string {
 		return stWarn.Render(t.text)
 	default:
 		return t.text
-	}
-}
-
-type logEntry struct {
-	at    time.Time
-	level level
-	text  string
-}
-
-const maxLog = 500
-
-func (a *App) logf(lvl level, format string, args ...any) {
-	a.log = append(a.log, logEntry{at: time.Now(), level: lvl, text: fmt.Sprintf(format, args...)})
-	if len(a.log) > maxLog {
-		a.log = a.log[len(a.log)-maxLog:]
 	}
 }
 

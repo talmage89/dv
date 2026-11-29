@@ -334,7 +334,7 @@ func (h *homeScreen) run(a *App, action keymap.Action) tea.Cmd {
 	case keymap.HomeConfig:
 		return a.push(newConfigScreen())
 	case keymap.HomeLog:
-		return a.push(newLogScreen())
+		return a.push(newLogScreen(a))
 	case keymap.HomeFetch:
 		return a.maybeFetch(true)
 	case keymap.HomeMoved:
@@ -911,7 +911,7 @@ func (h *homeScreen) help() []helpSection {
 		{"app", []hint{
 			{keys.Key(keymap.HomeContexts), "contexts: switch repository, or set one up"},
 			{keys.Key(keymap.HomeConfig), "config: pool size, jumps, preview, palette"},
-			{keys.Key(keymap.HomeLog), "log: messages and sync issues"},
+			{keys.Key(keymap.HomeLog), "action log; " + keys.Key(keymap.LogUndo) + " undoes an entry"},
 			{keys.Key(keymap.HomeHelp), "this help"},
 		}},
 	}

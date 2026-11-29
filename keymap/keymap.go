@@ -96,7 +96,6 @@ const (
 	LogUndo      Action = "log.undo"
 	LogSync      Action = "log.sync"
 	LogForceSync Action = "log.force-sync"
-	LogClear     Action = "log.clear"
 
 	ScaleDown  Action = "scale.down"
 	ScaleUp    Action = "scale.up"
@@ -146,7 +145,7 @@ var actions = []Action{
 	TextSubmit, TextCancel,
 	NewBranchSwitch,
 	ConfigEdit, ConfigPrev, ConfigNext, ConfigReset,
-	LogUndo, LogSync, LogForceSync, LogClear,
+	LogUndo, LogSync, LogForceSync,
 	ScaleDown, ScaleUp, ScaleErase, ScaleApply,
 	RunWhere, RunHistoryPrev, RunHistoryNext, RunPageUp, RunPageDown, RunTop,
 	RunBottom, RunZoom, RunFailedOnly, RunRerunFailed, RunRerunAll, RunStop, RunEdit,
@@ -169,6 +168,7 @@ var removed = map[Action]string{
 	"home.fresh": "a free worktree at the base ref is a jump place now (" + string(HomeJump) + ")",
 	"home.main":  "the main worktree is a jump place now (" + string(HomeJump) + ")",
 	"home.scale": "the pool size is the first row of config now (" + string(HomeConfig) + ")",
+	"log.clear":  "the log lists the actions dv took, which it keeps, so there is nothing to clear",
 }
 
 // Keymap maps actions to the keys that trigger them.

@@ -523,7 +523,7 @@ func TestHelpSheetGroupsTheKeys(t *testing.T) {
 	if !strings.Contains(lines(frame)[0], "dv  app  ›  help") {
 		t.Errorf("header = %q", lines(frame)[0])
 	}
-	for _, want := range []string{"search", "list", "go to", "branch", "pool", "app", "config: pool size", "log:", "jump: then e empty, m main, in either case"} {
+	for _, want := range []string{"search", "list", "go to", "branch", "pool", "app", "config: pool size", "action log; u undoes an entry", "jump: then e empty, m main, in either case"} {
 		if !strings.Contains(frame, want) {
 			t.Errorf("the help sheet is missing %q:\n%s", want, frame)
 		}

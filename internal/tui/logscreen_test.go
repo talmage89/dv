@@ -1,0 +1,132 @@
+package tui
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/talmage89/dv/internal/pool"
+	"github.com/talmage89/dv/internal/testrepo"
+	"github.com/talmage89/dv/keymap"
+)
+
+// A stashing detach, undone from the log: the entry says in plain words and
+// as git commands what its undo does, u checks the branch out again and
+// applies the stash, and the entry then reads as undone.
+func TestTheLogUndoesADetachAndSaysItIsDone(t *testing.T) {
+	r := testrepo.New(t, 1)
+	dirtyBranch(r)
+	a := newTestApp(t)
+	press(a, keys.Key(keymap.HomeDetach))
+	finishAction(t, a, press(a, keys.Key(keymap.ModalStash)))
+	stash := pool.ShortCommit(lastAction(t, a).Stash)
+
+	press(a, keys.Key(keymap.HomeLog))
+	out := resize(t, a, 132, 36)
+	for _, want := range []string{
+		"actions, newest first",
+		"detached    me/work  freed dev-1; stashed " + stash,
+		"undo    check me/work out again, in dev-1 if that is free, then apply stash " + stash + " if the worktree is clean",
+		"git checkout me/work && git stash apply --index " + stash + "   u runs it",
+		`stored  {"time":`,
+		"sync issues  none",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the log is missing %q:\n%s", want, out)
+		}
+	}
+
+	finishAction(t, a, press(a, keys.Key(keymap.LogUndo)))
+	if a.toast == nil || a.toast.text != "Checked me/work out again in dev-1, applied stash "+stash {
+		t.Fatalf("toast = %+v", a.toast)
+	}
+	if status := r.Git(r.Slot(1), "status", "--porcelain"); status != "M README.md\n?? untracked.txt" {
+		t.Fatalf("dev-1 =\n%s\nwant the stashed changes back", status)
+	}
+	out = assertFrame(t, a)
+	for _, want := range []string{"checked out me/work  into dev-1, undoing an earlier entry", "freed dev-1; stashed " + stash + "  undone"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("after the undo the log is missing %q:\n%s", want, out)
+		}
+	}
+	press(a, "down")
+	if out := assertFrame(t, a); !strings.Contains(out, "   done") {
+		t.Errorf("the undone entry's undo does not say done:\n%s", out)
+	}
+	press(a, keys.Key(keymap.LogUndo))
+	if a.toast == nil || a.toast.text != "Already undone" || a.working() != 0 {
+		t.Fatalf("undoing twice: toast %+v, %d working", a.toast, a.working())
+	}
+}
+
+func TestTheLogRestoresARemovedBranchAtItsCommit(t *testing.T) {
+	r := testrepo.New(t, 1)
+	r.Git(r.Main, "branch", "me/idle", "origin/main")
+	commit := r.Git(r.Main, "rev-parse", "me/idle")
+	a := newTestApp(t)
+	a.Update(tea.PasteMsg{Content: "me/idle"})
+	finishAction(t, a, press(a, keys.Key(keymap.HomeRemove)))
+
+	press(a, keys.Key(keymap.HomeLog))
+	if out := assertFrame(t, a); !strings.Contains(out, "git branch me/idle "+pool.ShortCommit(commit)) {
+		t.Fatalf("the log does not show the restore:\n%s", out)
+	}
+	finishAction(t, a, press(a, keys.Key(keymap.LogUndo)))
+	if got := r.Git(r.Main, "rev-parse", "me/idle"); got != commit {
+		t.Fatalf("me/idle restored at %s, want %s", got, commit)
+	}
+	if entry := lastAction(t, a); entry.Kind != pool.ActionRestore || !entry.Undoes.Equal(a.top().(*logScreen).actions[1].Time) {
+		t.Fatalf("entry = %+v, want a restore that names what it undid", entry)
+	}
+}
+
+func TestTheLogHasNothingToUndoForACheckout(t *testing.T) {
+	r := testrepo.New(t, 1)
+	r.Git(r.Main, "branch", "me/idle", "origin/main")
+	a := newTestApp(t)
+	a.Update(tea.PasteMsg{Content: "me/idle"})
+	finishAction(t, a, press(a, "enter"))
+
+	press(a, keys.Key(keymap.HomeLog))
+	if out := assertFrame(t, a); !strings.Contains(out, "nothing to undo for this entry") {
+		t.Fatalf("the log offers an undo for a checkout:\n%s", out)
+	}
+	press(a, keys.Key(keymap.LogUndo))
+	if a.toast == nil || a.toast.text != "Nothing to undo for this entry" || a.working() != 0 {
+		t.Fatalf("toast %+v, %d working", a.toast, a.working())
+	}
+}
+
+// The log keeps sync issues in view, as the screen it replaced did.
+func TestTheLogKeepsSyncIssuesInView(t *testing.T) {
+	testrepo.New(t, 1)
+	a := newTestApp(t)
+	a.issues = []pool.SyncIssue{{Worktree: "dev-1", Kind: "env", Severity: pool.SeverityWarn, Message: ".env differs from the shared source"}}
+	press(a, keys.Key(keymap.HomeLog))
+	out := assertFrame(t, a)
+	for _, want := range []string{"No actions yet.", "sync issues  s syncs again; f forces it", "dev-1", ".env differs from the shared source"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the log is missing %q:\n%s", want, out)
+		}
+	}
+	for _, size := range [][2]int{{132, 36}, {80, 24}, {60, 20}, {40, 12}} {
+		resize(t, a, size[0], size[1])
+	}
+}
+
+func TestEntryTimeIsAsBriefAsTheDayAllows(t *testing.T) {
+	now := time.Date(2026, 11, 28, 16, 0, 0, 0, time.Local)
+	cases := map[time.Time]string{
+		time.Date(2026, 11, 28, 9, 58, 0, 0, time.Local):  "09:58",
+		time.Date(2026, 11, 24, 17, 40, 0, 0, time.Local): "Tue 17:40",
+		time.Date(2026, 10, 2, 8, 5, 0, 0, time.Local):    "Oct 2",
+		time.Date(2025, 12, 30, 8, 5, 0, 0, time.Local):   "Dec 2025",
+	}
+	for at, want := range cases {
+		if got := entryTime(at, now); got != want {
+			t.Errorf("entryTime(%v) = %q, want %q", at, got, want)
+		}
+	}
+}

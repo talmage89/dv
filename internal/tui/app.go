@@ -120,7 +120,6 @@ type App struct {
 	stack   []screen
 	modal   *modal
 	toast   *toast
-	log     []logEntry
 	spinner spinner.Model
 
 	actions        []*runningAction
@@ -178,9 +177,6 @@ func newApp(ctx context.Context, cfg *config.Config, repo *pool.Repo, opts Optio
 	a.observed.snap, a.observed.statuses, a.observed.passes = snap, cache.Statuses, map[string]int{}
 	a.reshow()
 	a.pruneCache()
-	for _, warning := range keys.Warnings {
-		a.logf(levelWarn, "keymap: %s", warning)
-	}
 	a.stack = []screen{newHome()}
 	if len(opts.Notice) > 0 {
 		a.modal = &modal{title: "upgrade", lines: opts.Notice}
@@ -335,7 +331,7 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, tea.Batch(cmds...)
 	case snapshotMsg:
 		if msg.err != nil {
-			a.logf(levelError, "reload: %v", msg.err)
+			a.notify(levelError, "dv could not read the pool again: "+msg.err.Error())
 		} else {
 			a.observeSnapshot(msg.snap, msg.read)
 		}
@@ -354,25 +350,13 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.lastFetch = time.Now()
 		if msg.err != nil {
 			a.fetchErr = msg.err.Error()
-			a.logf(levelWarn, "%v", msg.err)
 			return a, a.forward(msg)
 		}
 		a.fetchErr = ""
-		a.logf(levelInfo, "fetched origin")
 		return a, tea.Batch(a.reloadSnapshot(), a.forward(msg))
 	case syncDoneMsg:
 		a.syncing = false
 		a.issues = msg.report.Issues
-		for _, c := range msg.report.Changes {
-			a.logf(levelInfo, "sync %s", c)
-		}
-		for _, i := range msg.report.Issues {
-			lvl := levelWarn
-			if i.Severity == pool.SeverityError {
-				lvl = levelError
-			}
-			a.logf(lvl, "sync %s", i)
-		}
 		if msg.force && len(msg.report.Issues) == 0 {
 			a.notify(levelInfo, fmt.Sprintf("Synced (%s)", plural(len(msg.report.Changes), "change", "changes")))
 		}
@@ -591,10 +575,14 @@ func (a *App) renderStatus(w int) string {
 	case a.syncing:
 		right = append(right, a.spinner.View()+" syncing")
 	}
-	if n := len(a.issues); n > 0 {
-		right = append(right, stWarn.Render(plural(n, "sync issue", "sync issues"))+stMuted.Render(", "+keys.Key(keymap.HomeLog)+" shows"))
-	} else if a.fetchErr != "" && !a.fetching {
-		right = append(right, stWarn.Render("fetch failed")+stMuted.Render(", "+keys.Key(keymap.HomeLog)+" shows"))
+	shows := stMuted.Render(", " + keys.Key(keymap.HomeLog) + " shows")
+	switch {
+	case len(a.issues) > 0:
+		right = append(right, stWarn.Render(plural(len(a.issues), "sync issue", "sync issues"))+shows)
+	case a.fetchErr != "" && !a.fetching:
+		right = append(right, stWarn.Render("fetch failed")+shows)
+	case len(keys.Warnings) > 0:
+		right = append(right, stWarn.Render(plural(len(keys.Warnings), "keymap warning", "keymap warnings"))+shows)
 	}
 	return spread("  "+left, strings.Join(right, "  ")+"  ", w)
 }
@@ -611,10 +599,9 @@ func (a *App) quittingStatus() string {
 	return "Quitting after " + work + stMuted.Render(" · ctrl+c cancels "+them)
 }
 
-// notify shows a transient message in the status line and records it.
+// notify shows a transient message in the status line.
 func (a *App) notify(lvl level, text string) {
 	a.toast = &toast{text: text, level: lvl, until: time.Now().Add(5 * time.Second)}
-	a.logf(lvl, "%s", text)
 }
 
 // open quits the TUI, asking the shell to change into path.
