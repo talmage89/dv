@@ -28,6 +28,9 @@ type Action struct {
 	// Upstream is the upstream a removed branch had, which git deletes along
 	// with the branch; undoing the remove sets it again.
 	Upstream Upstream `json:"upstream,omitzero"`
+	// Parked marks a removed branch that was parked, which git unmarks along
+	// with the branch; undoing the remove marks it parked again.
+	Parked bool `json:"parked,omitempty"`
 	// Discarded counts the changed and untracked paths the action threw
 	// away, which no undo brings back.
 	Discarded int `json:"discarded,omitempty"`

@@ -36,6 +36,8 @@ func TestUndoStepsFollowWhatTheActionDid(t *testing.T) {
 			[]UndoStep{RestoreBranch, CheckOutAgain, ApplyStash}, "git branch me/x 0123456 && git checkout me/x && git stash apply --index abcdef0"},
 		{"remove of a tracking branch", Action{Kind: ActionRemove, Branch: "me/x", Commit: "0123456789", Upstream: Upstream{Remote: "origin", Merge: "refs/heads/me/x"}},
 			[]UndoStep{RestoreBranch}, "git branch me/x 0123456 && git config branch.me/x.remote origin && git config branch.me/x.merge refs/heads/me/x"},
+		{"remove of a parked branch", Action{Kind: ActionRemove, Branch: "me/x", Commit: "0123456789", Parked: true},
+			[]UndoStep{RestoreBranch}, "git branch me/x 0123456 && git config branch.me/x.dvparked true"},
 		{"remove without its commit", Action{Kind: ActionRemove, Branch: "me/x"}, nil, ""},
 		{"failed remove that left a stash", Action{Kind: ActionRemove, Branch: "me/x", Commit: "0123456789", Worktree: "/p/dev-1", Stash: "abcdef0123", Failed: true},
 			[]UndoStep{CheckOutAgain, ApplyStash}, "git checkout me/x && git stash apply --index abcdef0"},
@@ -270,6 +272,33 @@ func TestUndoingARemoveLeavesAGoneUpstreamOff(t *testing.T) {
 	}
 	if branch := f.snap().Branches["me/done"]; branch == nil || branch.Upstream != "" || branch.Gone {
 		t.Fatalf("me/done = %+v, want it restored tracking nothing", branch)
+	}
+}
+
+// git deletes a branch's park mark along with it. The remove records the
+// mark, and the undo sets it again, so the restored branch stays listed.
+func TestUndoingARemoveOfAParkedBranchParksItAgain(t *testing.T) {
+	f := newFixture(t, 1)
+	ctx := context.Background()
+	f.branch("me/parked")
+	if _, err := f.repo.Park(ctx, "me/parked", RefuseChanges); err != nil {
+		t.Fatal(err)
+	}
+	freed, err := f.repo.Remove(ctx, "me/parked", RefuseChanges)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !freed.Parked {
+		t.Fatal("the remove did not record the park mark")
+	}
+
+	entry := freed.Entry(ActionRemove, "me/parked")
+	entry.Time = time.Now()
+	if _, err := f.repo.Undo(ctx, entry); err != nil {
+		t.Fatal(err)
+	}
+	if branch := f.snap().Branches["me/parked"]; branch == nil || !branch.Parked {
+		t.Fatalf("me/parked = %+v, want it restored parked", branch)
 	}
 }
 

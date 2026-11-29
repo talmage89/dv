@@ -3,6 +3,7 @@ package tui
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -278,5 +279,31 @@ func TestTheLogHeadingOutranksItsPath(t *testing.T) {
 	out = resize(t, a, 180, 46)
 	if !strings.Contains(out, "actions, newest first") || !strings.Contains(out, "actions.log") {
 		t.Fatalf("the log's heading at 180 columns:\n%s", out)
+	}
+}
+
+// Undoing the remove of a parked branch brings it back parked, so home
+// lists it again, and the message says so.
+func TestTheLogRestoresARemovedBranchParked(t *testing.T) {
+	r := testrepo.New(t, 1)
+	r.Git(r.Main, "branch", "me/parked", "origin/main")
+	r.Git(r.Main, "config", "branch.me/parked.dvparked", "true")
+	a := newTestApp(t)
+	a.Update(tea.PasteMsg{Content: "me/parked"})
+	finishAction(t, a, press(a, keys.Key(keymap.HomeRemove)))
+	if entry := lastAction(t, a); entry.Kind != pool.ActionRemove || !entry.Parked {
+		t.Fatalf("entry = %+v, want the remove of a parked branch", entry)
+	}
+
+	press(a, keys.Key(keymap.HomeLog))
+	finishAction(t, a, press(a, keys.Key(keymap.LogUndo)))
+	if a.toast == nil || !strings.HasSuffix(a.toast.text, ", and parked it") {
+		t.Fatalf("toast = %+v, want it to say the branch is parked again", a.toast)
+	}
+	a.replaceSnapshot(mustSnapshot(t, a))
+	press(a, keys.Key(keymap.ListBack), "esc")
+	rows := homeOf(a).rows(a)
+	if !slices.ContainsFunc(rows, func(listed row) bool { return listed.name == "me/parked" && listed.kind == rowParked }) {
+		t.Fatalf("home lists %+v, want the restored branch among the parked", rows)
 	}
 }

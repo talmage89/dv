@@ -72,6 +72,9 @@ func (action Action) UndoCommand() string {
 		switch step {
 		case RestoreBranch:
 			commands = append(commands, "git branch "+action.Branch+" "+ShortCommit(action.Commit))
+			if action.Parked {
+				commands = append(commands, "git config branch."+action.Branch+"."+parkedKey+" true")
+			}
 			if upstream := action.Upstream; upstream != (Upstream{}) {
 				commands = append(commands,
 					"git config branch."+action.Branch+".remote "+upstream.Remote,
@@ -160,7 +163,7 @@ func (r *Repo) Undo(ctx context.Context, action Action) (Undone, error) {
 		var err error
 		switch step {
 		case RestoreBranch:
-			undone.Upstream, err = r.restoreBranch(ctx, action.Branch, action.Commit, action.Upstream)
+			undone.Upstream, err = r.restoreBranch(ctx, action)
 			if err == nil {
 				putBack = append(putBack, "restored "+action.Branch+" at "+ShortCommit(action.Commit))
 			}
@@ -189,13 +192,15 @@ func (r *Repo) Undo(ctx context.Context, action Action) (Undone, error) {
 	return undone, nil
 }
 
-// restoreBranch creates branch at commit, tracking upstream while that
-// remote branch still exists, and returns the upstream it tracks. A branch
-// already there at that commit needs nothing; one at another commit is
-// someone else's work, which dv leaves alone.
-func (r *Repo) restoreBranch(ctx context.Context, branch, commit string, upstream Upstream) (Upstream, error) {
+// restoreBranch creates the branch action removed at its commit, parked if
+// it was, tracking its upstream while that remote branch still exists, and
+// returns the upstream it tracks. A branch already there at that commit
+// needs nothing; one at another commit is someone else's work, which dv
+// leaves alone.
+func (r *Repo) restoreBranch(ctx context.Context, action Action) (Upstream, error) {
 	poolChange.Lock()
 	defer poolChange.Unlock()
+	branch, commit := action.Branch, action.Commit
 	existing, err := gitx.Run(ctx, r.Main, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
 	switch {
 	case err == nil && existing == commit:
@@ -206,10 +211,18 @@ func (r *Repo) restoreBranch(ctx context.Context, branch, commit string, upstrea
 	if _, err := gitx.Run(ctx, r.Main, "branch", branch, commit); err != nil {
 		return Upstream{}, fmt.Errorf("restore %s at %s: %s", branch, ShortCommit(commit), gitx.Message(err))
 	}
-	if upstream == (Upstream{}) {
+	if action.Parked {
+		if _, err := gitx.Run(ctx, r.Main, "config", "--local", "branch."+branch+"."+parkedKey, "true"); err != nil {
+			return Upstream{}, &Remains{
+				Failure: fmt.Errorf("park %s again: %s", branch, gitx.Message(err)),
+				Left:    branch + " is restored at " + ShortCommit(commit) + " but not parked, so search to find it",
+			}
+		}
+	}
+	if action.Upstream == (Upstream{}) {
 		return Upstream{}, nil
 	}
-	return r.trackAgain(ctx, branch, commit, upstream)
+	return r.trackAgain(ctx, branch, commit, action.Upstream)
 }
 
 // trackAgain sets upstream as restored branch's upstream, and takes it off

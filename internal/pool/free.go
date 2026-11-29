@@ -48,6 +48,9 @@ type Freed struct {
 	// along with Commit; Remove sets it, and detach and park, which keep
 	// the branch and its upstream, leave it empty.
 	Upstream Upstream
+	// Parked marks a removed branch that was parked, which git unmarks as it
+	// deletes the branch; Remove sets it.
+	Parked bool
 	// Warning is what git reported from a step that still did its work, such
 	// as a failing post-checkout hook after the worktree moved.
 	Warning string
@@ -56,7 +59,7 @@ type Freed struct {
 // Entry is the action log entry for kind having freed branch as f says,
 // unstamped: the caller sets its Time, and By for one change of a sweep.
 func (f Freed) Entry(kind ActionKind, branch string) Action {
-	return Action{Kind: kind, Branch: branch, Commit: f.Commit, Worktree: f.Worktree, Stash: f.Stash, Discarded: f.Discarded, Upstream: f.Upstream}
+	return Action{Kind: kind, Branch: branch, Commit: f.Commit, Worktree: f.Worktree, Stash: f.Stash, Discarded: f.Discarded, Upstream: f.Upstream, Parked: f.Parked}
 }
 
 func (f *Freed) warn(text string) {
@@ -207,6 +210,10 @@ func (r *Repo) RemoveLosingAtMost(ctx context.Context, branch string, changes Ch
 // remove frees branch's worktree and deletes branch, as Remove describes,
 // in the pool's turn the caller holds, from snap read in it.
 func (r *Repo) remove(ctx context.Context, snap *Snapshot, branch string, changes Changes) (Freed, error) {
+	local, err := localBranch(snap, branch)
+	if err != nil {
+		return Freed{}, err
+	}
 	upstream, err := r.upstreamOf(ctx, branch)
 	if err != nil {
 		return Freed{}, err
@@ -218,7 +225,7 @@ func (r *Repo) remove(ctx context.Context, snap *Snapshot, branch string, change
 	if _, err := gitx.Run(ctx, r.Main, "branch", "-D", branch); err != nil {
 		return r.unfree(ctx, branch, freed, fmt.Errorf("remove %s: %s", branch, gitx.Message(err)))
 	}
-	freed.Upstream = upstream
+	freed.Upstream, freed.Parked = upstream, local.Parked
 	return freed, nil
 }
 

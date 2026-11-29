@@ -158,6 +158,9 @@ func undoneMessage(entry pool.Action, undone pool.Undone) string {
 			if upstream := entry.Upstream; upstream != (pool.Upstream{}) && undone.Upstream == (pool.Upstream{}) {
 				restored += " without its upstream, which is gone from " + upstream.Remote
 			}
+			if entry.Parked {
+				restored += ", and parked it"
+			}
 			done = append(done, restored)
 		case step == pool.CheckOutAgain && entry.DeletedBranch():
 			done = append(done, "checked it out again in "+filepath.Base(undone.Worktree))
@@ -179,6 +182,9 @@ func undoWords(entry pool.Action) string {
 			restore := "restore " + entry.Branch + " at " + pool.ShortCommit(entry.Commit)
 			if upstream := entry.Upstream; upstream != (pool.Upstream{}) {
 				restore += " tracking " + upstream.Remote + "/" + strings.TrimPrefix(upstream.Merge, "refs/heads/") + " if that still exists"
+			}
+			if entry.Parked {
+				restore += ", and park it"
 			}
 			words = append(words, restore)
 		case pool.CheckOutAgain:
