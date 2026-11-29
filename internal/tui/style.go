@@ -14,11 +14,13 @@ import (
 // The palette is deliberately minimal: the terminal's default foreground for
 // content, gray for secondary text and borders, and color only where it
 // carries meaning (red for uncommitted changes and errors, yellow for
-// warnings). Colors are ANSI indices so they follow the terminal's theme.
+// warnings, green for what set-up adds). Colors are ANSI indices so they
+// follow the terminal's theme.
 var (
 	colMuted = lipgloss.Color("8")
 	colWarn  = lipgloss.Color("3")
 	colErr   = lipgloss.Color("1")
+	colAdd   = lipgloss.Color("2")
 )
 
 var (
@@ -28,6 +30,7 @@ var (
 	stWarn  = lipgloss.NewStyle().Foreground(colWarn)
 	stErr   = lipgloss.NewStyle().Foreground(colErr)
 	stKey   = plain
+	stAdd   = lipgloss.NewStyle().Foreground(colAdd)
 )
 
 // The selected entry is the one flourish in an otherwise monochrome

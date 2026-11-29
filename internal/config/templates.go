@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -79,6 +80,35 @@ func (t Template) UsesPool() bool {
 func (t Template) Filled(pool, repo string) (main, root, prefix string) {
 	fill := strings.NewReplacer(PoolPlaceholder, pool, RepoPlaceholder, repo)
 	return filepath.FromSlash(fill.Replace(t.Main)), filepath.FromSlash(fill.Replace(t.Root)), fill.Replace(t.Prefix)
+}
+
+// Matches reports whether the context laid out as registration, whose clone
+// was first named repo, is where the template puts things for some pool
+// name.
+func (t Template) Matches(registration Registration, repo string) bool {
+	quotedPool, quotedRepo := regexp.QuoteMeta(PoolPlaceholder), regexp.QuoteMeta(RepoPlaceholder)
+	pattern := strings.NewReplacer(quotedPool, `([^`+regexp.QuoteMeta(string(filepath.Separator))+`]+)`, quotedRepo, regexp.QuoteMeta(repo)).
+		Replace(regexp.QuoteMeta(filepath.FromSlash(t.Root)))
+	rootPattern, err := regexp.Compile("^" + pattern + "$")
+	if err != nil {
+		return false
+	}
+	for base := filepath.Dir(registration.Root); ; base = filepath.Dir(base) {
+		relative, err := filepath.Rel(base, registration.Root)
+		if match := rootPattern.FindStringSubmatch(relative); err == nil && match != nil {
+			pool := ""
+			if len(match) > 1 {
+				pool = match[1]
+			}
+			main, root, prefix := t.Filled(pool, repo)
+			if filepath.Join(base, main) == registration.Main && filepath.Join(base, root) == registration.Root && prefix == registration.Prefix {
+				return true
+			}
+		}
+		if filepath.Dir(base) == base {
+			return false
+		}
+	}
 }
 
 // templatesDir holds your own templates, one file per template, named after

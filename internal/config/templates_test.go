@@ -147,3 +147,34 @@ func TestTheTemplateSettingNamesATemplate(t *testing.T) {
 		t.Fatalf("template = %q", got)
 	}
 }
+
+func TestATemplateMatchesTheLayoutItWouldMake(t *testing.T) {
+	isolate(t)
+	writeTemplate(t, "short", "main {pool}/{repo}\nroot {pool}/wt\nprefix w\n")
+	templates, _, err := Templates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := filepath.FromSlash("/home/me/code")
+	for _, test := range []struct {
+		layout Registration
+		want   []string
+	}{
+		{Registration{Main: filepath.Join(code, "services", "api"), Root: filepath.Join(code, "services"), Prefix: "dev-"}, []string{TemplateNested}},
+		{Registration{Main: filepath.Join(code, "api"), Root: filepath.Join(code, "api-worktrees"), Prefix: "dev-"}, []string{TemplateBeside}},
+		{Registration{Main: filepath.Join(code, "services", "main"), Root: filepath.Join(code, "services"), Prefix: "dev-"}, []string{TemplateMain}},
+		{Registration{Main: filepath.Join(code, "services", "api"), Root: filepath.Join(code, "services", "wt"), Prefix: "w"}, []string{"short"}},
+		{Registration{Main: filepath.Join(code, "services", "api"), Root: filepath.Join(code, "services"), Prefix: "wt-"}, nil},
+		{Registration{Main: filepath.Join(code, "api"), Root: filepath.Join(code, "elsewhere", "pool"), Prefix: "dev-"}, nil},
+	} {
+		var matched []string
+		for _, template := range templates {
+			if template.Matches(test.layout, "api") {
+				matched = append(matched, template.Name)
+			}
+		}
+		if !slices.Equal(matched, test.want) {
+			t.Errorf("%+v matches %q, want %q", test.layout, matched, test.want)
+		}
+	}
+}

@@ -330,6 +330,11 @@ func (s *session) cd(path string) int {
 
 func canCD(legacy bool) bool { return legacy || os.Getenv("DV_CD_FILE") != "" }
 
+// runTUI runs the interface: the home screen inside a context, else the
+// context picker, which offers to set up the clone dv stands in when it is
+// not a context yet. The two take turns, the picker after the home screen's
+// contexts key and a home screen after the picker opens a context, until
+// one quits or changes the shell's directory.
 func (s *session) runTUI() int {
 	var opts []tea.ProgramOption
 	var out io.Writer = os.Stdout
@@ -345,7 +350,7 @@ func (s *session) runTUI() int {
 		out = tty
 	}
 	notice, location, _, err := s.locate()
-	// The interface shows the notice once home opens, so it is taken only as
+	// The interface shows the notice once it opens, so it is taken only as
 	// the interface starts. When it fails before showing it, or may have, the
 	// terminal shows the notice with the error.
 	failWithNotice := func(err error) int {
@@ -355,44 +360,52 @@ func (s *session) runTUI() int {
 	if err != nil {
 		return failWithNotice(err)
 	}
-	current, inContext := location.(config.InContext)
-	if !inContext {
-		// The set-up screen draws below the cursor, so the notice stays above
-		// it, and nothing shows it again.
-		printNotice(notice.take())
-		notice.lines = nil
-		suggestion := ""
-		if unregistered, ok := location.(config.InRepository); ok {
-			suggestion = unregistered.Main
+	options := tui.Options{Version: s.version, CanCD: canCD(s.legacy), Notice: notice.take()}
+	_, inContext := location.(config.InContext)
+	picking := !inContext
+	changeInto := ""
+	for {
+		var res tui.Result
+		if picking {
+			res, err = tui.RunPicker(s.ctx, location, options, opts...)
+		} else {
+			res, err = s.runHome(location.(config.InContext).Context, options, opts)
 		}
-		chosen, ok, err := tui.RunSetup(s.ctx, suggestion, opts...)
+		// Zellij keeps one kitty keyboard flag per screen rather than a stack, so
+		// the TUI's flag can survive onto the main screen and the shell then gets
+		// Ctrl+L as ESC[108;5u. Reset both keyboard protocols back on the shell's screen.
+		_, _ = io.WriteString(out, ansi.ResetModifyOtherKeys+ansi.PopKittyKeyboard(1))
 		if err != nil {
-			return fail(err)
+			return failWithNotice(err)
 		}
-		if !ok {
+		options.Notice = nil
+		if res.Note != "" {
+			fmt.Fprintln(os.Stderr, res.Note)
+		}
+		switch res.Exit {
+		case tui.ExitCD:
+			return s.cd(res.CD)
+		case tui.ExitPicker:
+			picking = true
+		case tui.ExitOpen:
+			location, picking = config.InContext{Context: res.Context}, false
+			changeInto = cmp.Or(res.ChangeInto, changeInto)
+		default:
+			if changeInto != "" {
+				return s.cd(changeInto)
+			}
 			return 0
 		}
-		current = config.InContext{Context: chosen}
 	}
-	repo, err := s.open(current.Context)
+}
+
+// runHome opens a context's home screen.
+func (s *session) runHome(dvContext config.Context, options tui.Options, opts []tea.ProgramOption) (tui.Result, error) {
+	repo, err := s.open(dvContext)
 	if err != nil {
-		return failWithNotice(err)
+		return tui.Result{}, err
 	}
-	res, err := tui.Run(s.ctx, repo.Config, repo, tui.Options{Version: s.version, CanCD: canCD(s.legacy), Notice: notice.take()}, opts...)
-	// Zellij keeps one kitty keyboard flag per screen rather than a stack, so
-	// the TUI's flag can survive onto the main screen and the shell then gets
-	// Ctrl+L as ESC[108;5u. Reset both keyboard protocols back on the shell's screen.
-	_, _ = io.WriteString(out, ansi.ResetModifyOtherKeys+ansi.PopKittyKeyboard(1))
-	if err != nil {
-		return failWithNotice(err)
-	}
-	if res.Note != "" {
-		fmt.Fprintln(os.Stderr, res.Note)
-	}
-	if res.CD != "" {
-		return s.cd(res.CD)
-	}
-	return 0
+	return tui.Run(s.ctx, repo.Config, repo, options, opts...)
 }
 
 // resolvePath implements the protocol of the pre-2.0 wrapper: print a

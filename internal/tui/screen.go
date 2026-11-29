@@ -218,5 +218,7 @@ var (
 	_ statusProvider = (*runScreen)(nil)
 	_ initializer    = (*sweepScreen)(nil)
 	_ initializer    = (*scaleScreen)(nil)
+	_ initializer    = (*pickerScreen)(nil)
+	_ initializer    = (*setupScreen)(nil)
 	_ interrupter    = (*runScreen)(nil)
 )

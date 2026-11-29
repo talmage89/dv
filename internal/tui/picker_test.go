@@ -1,0 +1,263 @@
+package tui
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/talmage89/dv/internal/config"
+	"github.com/talmage89/dv/internal/testrepo"
+	"github.com/talmage89/dv/keymap"
+)
+
+// newTestPicker opens the picker as dv does from start, at 132 columns,
+// with the contexts counted.
+func newTestPicker(t *testing.T, start config.Location) *App {
+	t.Helper()
+	a, err := newPickerApp(context.Background(), start, Options{Version: "test", CanCD: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.cancel)
+	a.Update(tea.WindowSizeMsg{Width: 132, Height: 36})
+	countContextsNow(t, a)
+	return a
+}
+
+// countContextsNow counts the picker's contexts and hands it the counts.
+func countContextsNow(t *testing.T, a *App) {
+	t.Helper()
+	a.Update(mustFind[contextsCountedMsg](t, a.stack[0].(*pickerScreen).init(a)))
+}
+
+// reloadPicker hands the picker the list reload reads, then its counts.
+func reloadPicker(t *testing.T, a *App, reload tea.Cmd) {
+	t.Helper()
+	_, count := a.Update(mustFind[contextsLoadedMsg](t, reload))
+	a.Update(mustFind[contextsCountedMsg](t, count))
+}
+
+// twoContexts builds the contexts my-project, opened before, and docs-site,
+// opened last, under ~/code, and a clone ~/code/api-gateway that is not a
+// context, and changes into that clone. It returns my-project and the clone.
+func twoContexts(t *testing.T) (project, unregistered *testrepo.Repo) {
+	t.Helper()
+	home := testrepo.Isolate(t)
+	code := filepath.Join(home, "code")
+	project = testrepo.BuildClone(t, code, "my-project", 2)
+	project.Register("my-project")
+	project.Checkout(1, "me/feature")
+	docs := testrepo.BuildClone(t, code, "docs-site", 1)
+	docs.Register("docs-site")
+	for _, opened := range []*testrepo.Repo{project, docs} {
+		if err := opened.Context.MarkOpened(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unregistered = testrepo.BuildClone(t, code, "api-gateway", 0)
+	t.Chdir(unregistered.Main)
+	return project, unregistered
+}
+
+// selectedLine returns the screen's selected row, trimmed.
+func selectedLine(t *testing.T, screen string) string {
+	t.Helper()
+	for _, line := range strings.Split(screen, "\n") {
+		if trimmed := strings.TrimSpace(line); strings.HasPrefix(trimmed, "›") {
+			return trimmed
+		}
+	}
+	t.Fatalf("no row is selected:\n%s", screen)
+	return ""
+}
+
+// lineWith returns the screen's first line holding text, trimmed.
+func lineWith(t *testing.T, screen, text string) string {
+	t.Helper()
+	for _, line := range strings.Split(screen, "\n") {
+		if strings.Contains(line, text) {
+			return strings.TrimSpace(line)
+		}
+	}
+	t.Fatalf("no line holds %q:\n%s", text, screen)
+	return ""
+}
+
+func TestPickerListsContextsMostRecentlyOpenedFirst(t *testing.T) {
+	twoContexts(t)
+	a := newTestPicker(t, config.Elsewhere{})
+	screen := assertFrame(t, a)
+
+	docs, project := strings.Index(screen, "docs-site "), strings.Index(screen, "my-project ")
+	if docs < 0 || project < 0 || docs > project {
+		t.Fatalf("docs-site, opened last, should come first:\n%s", screen)
+	}
+	if got := lineWith(t, screen, "my-project "); got != "my-project     ~/code/my-project-worktrees   1 checked out · 1 free     now" {
+		t.Errorf("my-project's row = %q", got)
+	}
+	if got := lineWith(t, screen, "dv  ›"); !strings.HasPrefix(got, "dv  ›  contexts   ") || !strings.HasSuffix(got, "   2 contexts") {
+		t.Errorf("header = %q", got)
+	}
+	for _, want := range []string{"contexts, most recently opened first", "+ clone a repository from a URL", "+ set up a clone already on disk", "esc quit"} {
+		if !strings.Contains(screen, want) {
+			t.Errorf("the picker does not say %q:\n%s", want, screen)
+		}
+	}
+	if strings.Contains(screen, "not a context yet") {
+		t.Errorf("outside every clone, the picker offers to set up a clone:\n%s", screen)
+	}
+	if want := "main clone ~/code/docs-site  ·  template beside  ·  base origin/main"; !strings.Contains(screen, want) {
+		t.Errorf("the selected context's detail does not say %q:\n%s", want, screen)
+	}
+	if want := "dv opens docs-site from ~/code/docs-site, or anywhere under ~/code/docs-site-worktrees."; !strings.Contains(screen, want) {
+		t.Errorf("the selected context's detail does not say %q:\n%s", want, screen)
+	}
+}
+
+// The counts come from the background, so the list shows before them.
+func TestPickerCountsInTheBackground(t *testing.T) {
+	twoContexts(t)
+	a, err := newPickerApp(context.Background(), config.Elsewhere{}, Options{Version: "test", CanCD: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.cancel)
+	a.Update(tea.WindowSizeMsg{Width: 132, Height: 36})
+	counting := a.stack[0].(*pickerScreen).init(a)
+	if screen := assertFrame(t, a); strings.Contains(screen, "checked out") || !strings.Contains(screen, "checking worktrees") {
+		t.Fatalf("before the counts come, the picker should list the contexts and say it is checking:\n%s", screen)
+	}
+	a.Update(mustFind[contextsCountedMsg](t, counting))
+	if screen := assertFrame(t, a); !strings.Contains(screen, "1 checked out · 1 free") || strings.Contains(screen, "checking worktrees") {
+		t.Fatalf("the counts did not show:\n%s", screen)
+	}
+}
+
+func TestPickerOffersToSetUpTheCloneDvStartedIn(t *testing.T) {
+	_, unregistered := twoContexts(t)
+	a := newTestPicker(t, config.InRepository{Main: unregistered.Main})
+	screen := assertFrame(t, a)
+	first := selectedLine(t, screen)
+	if first != "›  + set up ~/code/api-gateway as a context   not a context yet" {
+		t.Fatalf("the first row, selected, should offer set-up; it is %q:\n%s", first, screen)
+	}
+	for _, want := range []string{"This directory is a git clone that dv does not manage yet.", "Enter shows the directories as they will be before anything changes."} {
+		if !strings.Contains(screen, want) {
+			t.Errorf("the detail does not say %q:\n%s", want, screen)
+		}
+	}
+	press(a, keys.Key(keymap.PickerOpen))
+	if setup, ok := a.top().(*setupScreen); !ok || setup.start != setupHere || setup.place != unregistered.Main {
+		t.Fatalf("enter opened %#v, want the set-up screen for the clone", a.top())
+	}
+}
+
+func TestPickerOpensTheChosenContext(t *testing.T) {
+	project, _ := twoContexts(t)
+	a := newTestPicker(t, config.Elsewhere{})
+	press(a, "down")
+	cmd := press(a, keys.Key(keymap.PickerOpen))
+	if _, quits := find[tea.QuitMsg](cmd); !quits {
+		t.Fatal("opening a context did not end the picker")
+	}
+	res := a.result()
+	if res.Exit != ExitOpen || res.Context.Name() != project.Context.Name() {
+		t.Fatalf("result = %+v, want my-project opened", res)
+	}
+}
+
+// Opened from a context's home screen, the picker starts on that context
+// and esc goes back to it; started outside every context, esc quits.
+func TestPickerEscGoesBackToHomeOrQuits(t *testing.T) {
+	project, _ := twoContexts(t)
+	a := newTestPicker(t, config.InContext{Context: project.Context})
+	screen := assertFrame(t, a)
+	if got := selectedLine(t, screen); !strings.HasPrefix(got, "›  my-project") {
+		t.Fatalf("the picker should start on the context it came from; the selected row is %q", got)
+	}
+	if !strings.Contains(screen, "esc back") {
+		t.Fatalf("hints should offer going back:\n%s", screen)
+	}
+	press(a, keys.Key(keymap.PickerBack))
+	if res := a.result(); res.Exit != ExitOpen || res.Context.Name() != "my-project" {
+		t.Fatalf("esc from home ended with %+v, want my-project's home again", res)
+	}
+
+	outside := newTestPicker(t, config.Elsewhere{})
+	cmd := press(outside, keys.Key(keymap.PickerBack))
+	if _, quits := find[tea.QuitMsg](cmd); !quits || outside.result().Exit != ExitQuit {
+		t.Fatalf("esc outside every context should quit; it ended with %+v", outside.result())
+	}
+}
+
+func TestForgettingAContextAsksAndLeavesItsDirectories(t *testing.T) {
+	project, _ := twoContexts(t)
+	a := newTestPicker(t, config.InContext{Context: project.Context})
+
+	press(a, keys.Key(keymap.PickerForget))
+	prompt := assertFrame(t, a)
+	if !strings.Contains(prompt, "Its clone and worktrees stay where they are") {
+		t.Fatalf("the prompt should say the directories stay:\n%s", prompt)
+	}
+	press(a, keys.Key(keymap.ModalNo))
+	if _, found, _ := config.Lookup("my-project"); !found {
+		t.Fatal("cancelling the prompt forgot the context")
+	}
+
+	press(a, keys.Key(keymap.PickerForget))
+	cmd := press(a, keys.Key(keymap.ModalYes))
+	reloadPicker(t, a, finishAction(t, a, cmd))
+
+	if _, found, _ := config.Lookup("my-project"); found {
+		t.Fatal("the context is still registered")
+	}
+	for _, kept := range []string{project.Main, project.Slot(1), project.Slot(2)} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Errorf("forgetting removed %s: %v", kept, err)
+		}
+	}
+	screen := assertFrame(t, a)
+	if strings.Contains(screen, "my-project ") || !strings.Contains(screen, "Forgot my-project. Its clone and worktrees are still on disk.") {
+		t.Fatalf("after forgetting:\n%s", screen)
+	}
+	// The context the picker came from is gone, so esc quits.
+	if !strings.Contains(screen, "esc quit") {
+		t.Fatalf("with its context forgotten, esc should quit:\n%s", screen)
+	}
+}
+
+func TestPickerFitsEveryWidth(t *testing.T) {
+	_, unregistered := twoContexts(t)
+	a := newTestPicker(t, config.InRepository{Main: unregistered.Main})
+	for _, size := range [][2]int{{60, 24}, {80, 24}, {100, 30}, {132, 36}, {180, 40}} {
+		a.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		for range 5 {
+			assertFrame(t, a)
+			press(a, "down")
+		}
+		press(a, "up", "up", "up", "up", "up")
+	}
+	a.Update(tea.WindowSizeMsg{Width: 60, Height: 24})
+	if screen := assertFrame(t, a); strings.Contains(screen, "~/code/my-project-worktrees") {
+		t.Errorf("at 60 columns the pool column should give way:\n%s", screen)
+	}
+}
+
+// Quitting after a set-up moved the clone out from under the shell ends
+// in the clone's new place; opening a context carries that along.
+func TestAQuitAfterSetUpChangesIntoTheMovedClone(t *testing.T) {
+	project, _ := twoContexts(t)
+	a := newTestPicker(t, config.Elsewhere{})
+	a.changeInto = "/moved/clone"
+	if res := a.result(); res.Exit != ExitCD || res.CD != "/moved/clone" {
+		t.Fatalf("quitting ended with %+v", res)
+	}
+	openContext(a, project.Context)
+	if res := a.result(); res.Exit != ExitOpen || res.ChangeInto != "/moved/clone" {
+		t.Fatalf("opening a context ended with %+v", res)
+	}
+}
