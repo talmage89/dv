@@ -397,10 +397,20 @@ func TestARepeatedKeyNeverActsOnTheRowThatTookItsPlace(t *testing.T) {
 	if hints := stripANSI(renderHints(a.hints(), 100)); strings.Contains(hints, "detach") {
 		t.Fatalf("hints offer to detach the displaced row: %q", hints)
 	}
+	frame := resize(t, a, 132, 36)
+	if strings.Contains(frame, "›") || strings.Contains(frame, "commits ·") || !strings.Contains(frame, first.name+" is no longer listed. Move to choose a branch.") {
+		t.Fatalf("until the cursor moves, no row should be drawn as selected, nor previewed:\n%s", frame)
+	}
+	if _, wanted := homeOf(a).wantedPreview(a); wanted {
+		t.Fatal("the displaced row's preview is read as if it were selected")
+	}
 	finishAction(t, a, detaching)
 	press(a, "k", "j")
 	if selected, _ := homeOf(a).selected(a); selected.name != neighbor {
 		t.Fatalf("selected %s, want %s", selected.name, neighbor)
+	}
+	if frame := assertFrame(t, a); !strings.Contains(frame, "›") {
+		t.Fatalf("once the cursor moved, its row should be drawn as selected:\n%s", frame)
 	}
 	if press(a, "d") == nil {
 		t.Fatalf("d on a row the cursor moved to did nothing; toast %+v", a.toast)

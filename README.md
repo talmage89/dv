@@ -354,7 +354,8 @@ occupant's sessions are not attributed to it.
 the moment you press the key, and git finishes the work in the background.
 Several actions can run together. If one fails, its row goes back where it was
 and the message line says why. dv changes into a worktree only once git has
-finished checking the branch out there.
+finished checking the branch out there. When an action takes the selected row
+off the list, no row is selected, so no key acts on a neighbor, until you move.
 
 **Detach, park and remove.** Detach frees the worktree by moving it to the base
 ref, detached, and keeps the branch, so a session running there keeps a valid

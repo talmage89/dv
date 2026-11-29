@@ -28,6 +28,9 @@ func (h *homeScreen) previewLines(a *App, rows []row, w, ht int, twoColumns bool
 	if h.jumping {
 		return limitLines(jumpPreview(a), ht)
 	}
+	if h.displacedFrom != "" {
+		return limitLines(h.displacedNote("", w), ht)
+	}
 	if h.cursor >= len(rows) {
 		return nil
 	}

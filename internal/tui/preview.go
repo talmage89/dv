@@ -186,7 +186,7 @@ func (h *homeScreen) wantedPreview(a *App) (previewKey, bool) {
 	}
 	shown := shownSectionsOf(a.cfg)
 	selected, ok := h.selected(a)
-	if !ok || selected.branch == nil || !shown.readGit() {
+	if !ok || h.displacedFrom != "" || selected.branch == nil || !shown.readGit() {
 		return previewKey{}, false
 	}
 	branch := selected.branch
