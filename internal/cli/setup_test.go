@@ -212,6 +212,24 @@ func TestCtxPicksTheContext(t *testing.T) {
 	}
 }
 
+// A context whose main clone is gone, named by --ctx or by a path in its
+// pool directory, says so, where dv expected the clone, and how to forget
+// the context.
+func TestCtxOnAContextWhoseCloneIsMissingSaysSo(t *testing.T) {
+	r := testrepo.New(t, 1)
+	t.Chdir(r.Dir)
+	if err := os.Rename(r.Main, r.Main+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	want := "dv: app cannot open: its main clone is missing from " + tildify(r.Main) +
+		". Put the clone back there, or forget the context with dv contexts forget app, which leaves its directories as they are\n"
+	for _, args := range [][]string{{"--ctx", "app", "ls"}, {"--ctx", r.Root, "ls"}} {
+		if code, _, stderr := run(t, args...); code != 1 || stderr != want {
+			t.Fatalf("dv %s: exit %d, stderr %q, want %q", strings.Join(args, " "), code, stderr, want)
+		}
+	}
+}
+
 func TestContextsListsAndForgets(t *testing.T) {
 	r := testrepo.New(t, 2)
 	r.Checkout(1, "me/one")

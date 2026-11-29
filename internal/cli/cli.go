@@ -259,10 +259,18 @@ func (s *session) withRepo(fn func(*pool.Repo) int) int {
 	return fn(repo)
 }
 
-// open opens a context's repository and records that it was opened.
+// open opens a context's repository and records that it was opened. A
+// main clone that is gone is said plainly, with where dv expected it and
+// how to recover.
 func (s *session) open(dvContext config.Context) (*pool.Repo, error) {
 	repo, err := pool.Open(s.ctx, dvContext)
-	if err != nil {
+	var missing *pool.CloneMissingError
+	switch {
+	case errors.As(err, &missing):
+		name := dvContext.Name()
+		return nil, fmt.Errorf("%s cannot open: its main clone is missing from %s. Put the clone back there, or forget the context with dv contexts forget %s, which leaves its directories as they are",
+			name, tildify(missing.Main), name)
+	case err != nil:
 		return nil, err
 	}
 	// Recency only orders the contexts dv lists, so failing to record it is

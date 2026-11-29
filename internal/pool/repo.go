@@ -6,7 +6,9 @@ package pool
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,7 +42,10 @@ func Open(ctx context.Context, dvContext config.Context) (*Repo, error) {
 	if main == "" {
 		return nil, fmt.Errorf("context %s names no main clone; set it with `dv config main <path>`", dvContext.Name())
 	}
-	if _, err := os.Stat(main); err != nil {
+	switch _, err := os.Stat(main); {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, &CloneMissingError{Main: main}
+	case err != nil:
 		return nil, fmt.Errorf("context %s: main clone %s: %w", dvContext.Name(), main, err)
 	}
 	common, err := gitx.Run(ctx, main, "rev-parse", "--path-format=absolute", "--git-common-dir")

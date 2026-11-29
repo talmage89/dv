@@ -321,12 +321,22 @@ type WorktreeCounts struct {
 // should be.
 var ErrCloneMissing = errors.New("main clone missing")
 
-// CheckMainClone returns ErrCloneMissing, saying where dv expected the
-// clone, when nothing is where the registration places the context's main
-// clone.
+// CloneMissingError is ErrCloneMissing with where dv expected the clone.
+type CloneMissingError struct {
+	Main string
+}
+
+func (missing *CloneMissingError) Error() string {
+	return ErrCloneMissing.Error() + " at " + missing.Main
+}
+
+func (missing *CloneMissingError) Is(target error) bool { return target == ErrCloneMissing }
+
+// CheckMainClone returns a CloneMissingError when nothing is where the
+// registration places the context's main clone.
 func CheckMainClone(registration config.Registration) error {
 	if _, err := os.Stat(registration.Main); errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("%w at %s", ErrCloneMissing, registration.Main)
+		return &CloneMissingError{Main: registration.Main}
 	}
 	return nil
 }

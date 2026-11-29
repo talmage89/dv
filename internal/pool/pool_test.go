@@ -1017,7 +1017,8 @@ func TestOpenExplainsAMissingClone(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := Open(context.Background(), f.context)
-	if err == nil || !strings.Contains(err.Error(), "context app: main clone "+f.main) {
+	var missing *CloneMissingError
+	if !errors.As(err, &missing) || missing.Main != f.main || !errors.Is(err, ErrCloneMissing) || err.Error() != "main clone missing at "+f.main {
 		t.Fatalf("opening a context whose clone moved gave %v", err)
 	}
 }
