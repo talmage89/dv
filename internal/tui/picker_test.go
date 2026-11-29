@@ -298,3 +298,19 @@ func TestRunPickerEndsWithTheChoice(t *testing.T) {
 		t.Fatalf("q ended with %+v, want a quit", res)
 	}
 }
+
+// On a narrow terminal the picker leaves out what does not fit whole rather
+// than cutting it off: the note on the set-up row, and the base in the
+// detail line.
+func TestThePickerLeavesOutWhatDoesNotFitWhole(t *testing.T) {
+	_, clone := twoContexts(t)
+	a := newTestPicker(t, config.InRepository{Main: clone.Main})
+	a.Update(tea.WindowSizeMsg{Width: 60, Height: 24})
+	if got := lineWith(t, assertFrame(t, a), "+ set up"); got != "›  + set up ~/code/api-gateway as a context" {
+		t.Errorf("at 60 columns the set-up row = %q", got)
+	}
+	press(a, "down")
+	if got := lineWith(t, assertFrame(t, a), "main clone"); got != "main clone ~/code/docs-site  ·  template beside" {
+		t.Errorf("at 60 columns the detail line = %q", got)
+	}
+}

@@ -21,7 +21,7 @@ const (
 func (p *pickerScreen) view(a *App, w, h int) string {
 	inner := w - 4
 	settings := tildify(p.settingsIn, a.home)
-	body := []string{spread(stMuted.Render("contexts, most recently opened first"), stMuted.Render(settings), inner), ""}
+	body := []string{spreadOrLeft(stMuted.Render("contexts, most recently opened first"), stMuted.Render(settings), inner), ""}
 	if p.loadErr != nil {
 		body = append(body, wrap(stErr.Render(p.loadErr.Error()), inner)...)
 		body = append(body, "")
@@ -48,7 +48,7 @@ func (p *pickerScreen) view(a *App, w, h int) string {
 		if i == p.cursor {
 			marker = selMarker()
 		}
-		body = append(body, truncate(marker+"  "+p.rowText(a, listed, i == p.cursor, nameWidth, poolWidth, showPool), inner))
+		body = append(body, truncate(marker+"  "+p.rowText(a, listed, i == p.cursor, nameWidth, poolWidth, showPool, inner-pickerRowLead), inner))
 	}
 
 	body = append(body, "")
@@ -64,15 +64,20 @@ func (p *pickerScreen) view(a *App, w, h int) string {
 	return panel("", body, w, h, true)
 }
 
-// rowText is a row after its marker.
-func (p *pickerScreen) rowText(a *App, row pickerRow, selected bool, nameWidth, poolWidth int, showPool bool) string {
+// rowText is a row after its marker, w cells at most.
+func (p *pickerScreen) rowText(a *App, row pickerRow, selected bool, nameWidth, poolWidth int, showPool bool, w int) string {
 	emphasize := func(text string) string { return text }
 	if selected {
 		emphasize = rainbow
 	}
 	switch row.kind {
 	case rowSetUpHere:
-		return stMuted.Render("+ ") + emphasize("set up "+tildify(p.unregistered, a.home)+" as a context") + stMuted.Render("   not a context yet")
+		offer := stMuted.Render("+ ") + emphasize("set up "+tildify(p.unregistered, a.home)+" as a context")
+		// The note goes whole or not at all.
+		if note := stMuted.Render("   not a context yet"); width(offer)+width(note) <= w {
+			offer += note
+		}
+		return offer
 	case rowCloneURL:
 		return stMuted.Render("+ ") + emphasize("clone a repository from a URL")
 	case rowSetUpOnDisk:
@@ -147,12 +152,13 @@ func (p *pickerScreen) detail(a *App, row pickerRow, w int) []string {
 		}
 		registration := row.listed.registration
 		details := p.details[row.name()]
+		// The template and the base each go whole or not at all.
 		about := stMuted.Render("main clone ") + tildify(registration.Main, a.home)
-		if details.templateName != "" {
-			about += stMuted.Render("  ·  template ") + details.templateName
-		}
-		if details.base != "" {
-			about += stMuted.Render("  ·  base ") + details.base
+		for _, part := range [][2]string{{"template", details.templateName}, {"base", details.base}} {
+			name, value := part[0], part[1]
+			if more := stMuted.Render("  ·  "+name+" ") + value; value != "" && width(about)+width(more) <= w {
+				about += more
+			}
 		}
 		lines = append(lines, truncate(about, w))
 		add(stMuted.Render("dv opens " + row.name() + " " + opensFrom(registration.OpensFrom(), a.home) + "."))
