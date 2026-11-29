@@ -64,7 +64,8 @@ func (s *session) listContexts() int {
 }
 
 // contextRow is one context's row of the list: its name, its pool
-// directory, its counts from git worktree list, and when it was last opened.
+// directory, its counts, free worktrees by the rule the home screen counts
+// by, and when it was last opened.
 func contextRow(ctx context.Context, listed config.Context, lastOpened string) []string {
 	if lastOpened == "" {
 		lastOpened = "never opened"
@@ -74,7 +75,7 @@ func contextRow(ctx context.Context, listed config.Context, lastOpened string) [
 		return []string{listed.Name(), err.Error()}
 	}
 	counted, err := pool.CountWorktrees(ctx, registration)
-	counts := fmt.Sprintf("%d checked out · %d free", counted.CheckedOut, counted.Free)
+	counts := fmt.Sprintf("%d checked out · %d free", counted.CheckedOut, pool.CountFree(ctx, counted.Detached))
 	switch {
 	case errors.Is(err, pool.ErrCloneMissing):
 		counts = "main clone missing at " + tildify(registration.Main)

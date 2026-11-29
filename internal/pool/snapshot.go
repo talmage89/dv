@@ -310,11 +310,12 @@ func baseName(p string) string {
 	return p
 }
 
-// WorktreeCounts are how many of a context's worktrees hold a branch, and
-// how many pooled ones are free, as git worktree list shows them.
+// WorktreeCounts are how many of a context's worktrees hold a branch, as
+// git worktree list shows them, and which pooled ones hold none, of which
+// CountFree finds the free ones.
 type WorktreeCounts struct {
-	CheckedOut int // linked worktrees holding a branch, pooled or not
-	Free       int // pooled worktrees at no branch
+	CheckedOut int      // linked worktrees holding a branch, pooled or not
+	Detached   []string // pooled worktrees at no branch, present on disk
 }
 
 // ErrCloneMissing is finding no directory where a context's main clone
@@ -364,8 +365,27 @@ func CountWorktrees(ctx context.Context, registration config.Registration) (Work
 		case worktree.Branch != "":
 			counts.CheckedOut++
 		case slotNumber(worktree.Path, root, rootReal, registration.Prefix) >= 0:
-			counts.Free++
+			counts.Detached = append(counts.Detached, worktree.Path)
 		}
 	}
 	return counts, nil
+}
+
+// CountFree counts the free worktrees among detached, pooled worktrees at
+// no branch, by the rule the home screen counts them by: clean by git
+// status, with no agent session running. A worktree whose status cannot be
+// read is not free.
+func CountFree(ctx context.Context, detached []string) int {
+	sessions := Sessions(ctx, detached)
+	var mutex sync.Mutex
+	free := 0
+	StatusAll(ctx, detached, func(path string, status Status) {
+		if status.Err != "" || status.Dirty || len(sessions[path]) > 0 {
+			return
+		}
+		mutex.Lock()
+		defer mutex.Unlock()
+		free++
+	})
+	return free
 }

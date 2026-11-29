@@ -55,10 +55,14 @@ type pickerScreen struct {
 	// start is where dv stood when the picker opened: in the open context,
 	// when it opened over that context's home screen, so going back returns
 	// there; in a clone that is not a context yet; or elsewhere.
-	start      config.Location
-	contexts   []listedContext
-	details    map[string]contextDetails // by context name, read in the background
-	settingsIn string                    // the settings directory, for the list's heading
+	start    config.Location
+	contexts []listedContext
+	details  map[string]contextDetails // by context name, read in the background
+	// free counts each context's free worktrees by name, read in the
+	// background once its details are; a context missing from it shows its
+	// checked-out count alone.
+	free       map[string]int
+	settingsIn string // the settings directory, for the list's heading
 	// unregistered is the clone dv started in while it is not a context, which
 	// the picker offers to set up first.
 	unregistered string
@@ -85,7 +89,8 @@ type listedContext struct {
 }
 
 // contextDetails are what the picker reads about a context in the
-// background: its counts from git worktree list, and its detail line.
+// background: its counts from git worktree list, and its detail line. Its
+// free worktrees come after, from CountFree.
 type contextDetails struct {
 	counts       pool.WorktreeCounts
 	countErr     error  // pool.ErrCloneMissing when the main clone is gone
@@ -111,6 +116,14 @@ type contextsCountedMsg struct {
 	picker  *pickerScreen // the picker that asked
 	details map[string]contextDetails
 	asked   int // which count of the contexts it is
+}
+
+// contextsFreeCountedMsg is each context's free worktrees by name, for the
+// count of the contexts asked numbers.
+type contextsFreeCountedMsg struct {
+	picker *pickerScreen // the picker that asked
+	free   map[string]int
+	asked  int
 }
 
 // loadContexts reads the contexts in the order config.Contexts gives them,
@@ -187,6 +200,27 @@ func readDetails(ctx context.Context, listed listedContext, templates []config.T
 		read.base = settings.String(config.KeyBase)
 	}
 	return read
+}
+
+// countFree counts each context's free worktrees by the rule the home
+// screen counts by, all at once, from the details read before.
+func countFree(ctx context.Context, details map[string]contextDetails) map[string]int {
+	free := make(map[string]int, len(details))
+	var mutex sync.Mutex
+	var reads sync.WaitGroup
+	for name, read := range details {
+		if read.countErr != nil {
+			continue
+		}
+		reads.Go(func() {
+			count := pool.CountFree(ctx, read.counts.Detached)
+			mutex.Lock()
+			defer mutex.Unlock()
+			free[name] = count
+		})
+	}
+	reads.Wait()
+	return free
 }
 
 // take shows a fresh read of the list, keeping the cursor on its row.
@@ -327,8 +361,19 @@ func (p *pickerScreen) update(a *App, msg tea.Msg) tea.Cmd {
 		return p.count(a)
 	case contextsCountedMsg:
 		p.counting--
+		if msg.asked != p.countsAsked {
+			return nil
+		}
+		p.details = msg.details
+		p.counting++
+		ctx, details := a.ctx, msg.details
+		return func() tea.Msg {
+			return contextsFreeCountedMsg{picker: p, free: countFree(ctx, details), asked: msg.asked}
+		}
+	case contextsFreeCountedMsg:
+		p.counting--
 		if msg.asked == p.countsAsked {
-			p.details = msg.details
+			p.free = msg.free
 		}
 		return nil
 	case tea.KeyPressMsg:

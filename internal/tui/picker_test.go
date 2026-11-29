@@ -51,21 +51,28 @@ func newTestPickerFromHome(t *testing.T, project *testrepo.Repo) *App {
 	}
 	t.Cleanup(a.cancel)
 	a.Update(tea.WindowSizeMsg{Width: 132, Height: 36})
-	a.Update(mustFind[contextsCountedMsg](t, press(a, keys.Key(keymap.HomeContexts))))
+	takeCounts(t, a, press(a, keys.Key(keymap.HomeContexts)))
 	return a
+}
+
+// takeCounts hands the picker the counts cmd reads, then its free counts.
+func takeCounts(t *testing.T, a *App, cmd tea.Cmd) {
+	t.Helper()
+	_, free := a.Update(mustFind[contextsCountedMsg](t, cmd))
+	a.Update(mustFind[contextsFreeCountedMsg](t, free))
 }
 
 // countContextsNow counts the picker's contexts and hands it the counts.
 func countContextsNow(t *testing.T, a *App) {
 	t.Helper()
-	a.Update(mustFind[contextsCountedMsg](t, a.stack[a.pickerAt()].(*pickerScreen).init(a)))
+	takeCounts(t, a, a.stack[a.pickerAt()].(*pickerScreen).init(a))
 }
 
 // reloadPicker hands the picker the list reload reads, then its counts.
 func reloadPicker(t *testing.T, a *App, reload tea.Cmd) {
 	t.Helper()
 	_, count := a.Update(mustFind[contextsLoadedMsg](t, reload))
-	a.Update(mustFind[contextsCountedMsg](t, count))
+	takeCounts(t, a, count)
 }
 
 // twoContexts builds the contexts my-project, opened before, and docs-site,
@@ -201,9 +208,12 @@ func TestThePickerStartsAsHomeDoes(t *testing.T) {
 	}
 }
 
-// The counts come from the background, so the list shows before them.
+// The counts come from the background, so the list shows before them: the
+// checked-out counts first, from git worktree list, then the free ones, by
+// the home screen's rule, which counts no worktree with changes.
 func TestPickerCountsInTheBackground(t *testing.T) {
-	twoContexts(t)
+	project, _ := twoContexts(t)
+	project.Write(project.Slot(2), "untracked.txt", "a change\n")
 	a, err := newPickerApp(context.Background(), config.Elsewhere{}, Options{Version: "test", CanCD: true})
 	if err != nil {
 		t.Fatal(err)
@@ -214,9 +224,14 @@ func TestPickerCountsInTheBackground(t *testing.T) {
 	if screen := assertFrame(t, a); strings.Contains(screen, "checked out") || !strings.Contains(screen, "checking worktrees") {
 		t.Fatalf("before the counts come, the picker should list the contexts and say it is checking:\n%s", screen)
 	}
-	a.Update(mustFind[contextsCountedMsg](t, counting))
-	if screen := assertFrame(t, a); !strings.Contains(screen, "1 checked out · 1 free") || strings.Contains(screen, "checking worktrees") {
-		t.Fatalf("the counts did not show:\n%s", screen)
+	_, countingFree := a.Update(mustFind[contextsCountedMsg](t, counting))
+	if screen := assertFrame(t, a); !strings.Contains(lineWith(t, screen, "my-project "), "1 checked out  ") || strings.Contains(screen, "free") || !strings.Contains(screen, "checking worktrees") {
+		t.Fatalf("before the free counts come, the picker should show the checked-out counts alone:\n%s", screen)
+	}
+	a.Update(mustFind[contextsFreeCountedMsg](t, countingFree))
+	screen := assertFrame(t, a)
+	if !strings.Contains(lineWith(t, screen, "my-project "), "1 checked out · 0 free") || !strings.Contains(lineWith(t, screen, "docs-site "), "0 checked out · 1 free") || strings.Contains(screen, "checking worktrees") {
+		t.Fatalf("the counts did not show, or counted a worktree with changes as free:\n%s", screen)
 	}
 }
 

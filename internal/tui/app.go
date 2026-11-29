@@ -605,6 +605,8 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, msg.picker.update(a, msg)
 	case contextsCountedMsg:
 		return a, msg.picker.update(a, msg)
+	case contextsFreeCountedMsg:
+		return a, msg.picker.update(a, msg)
 	case contextMsg:
 		if msg.opened != a.contextsOpened {
 			return a, nil // from a context since closed

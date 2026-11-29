@@ -117,9 +117,10 @@ func (p *pickerScreen) poolOf(a *App, row pickerRow) string {
 	return tildify(row.listed.registration.Root, a.home)
 }
 
-// countsOf is a context's counts as git worktree list gives them, in the
-// longest form that leaves a gap before the age in room cells: the counts
-// shorten as the home screen's do, and go whole or not at all.
+// countsOf is a context's counts, in the longest form that leaves a gap
+// before the age in room cells: the counts shorten as the home screen's do,
+// and go whole or not at all. Until its free worktrees are counted, it
+// shows the checked-out count alone.
 func (p *pickerScreen) countsOf(row pickerRow, room int) string {
 	const gap = 1
 	details, counted := p.details[row.name()]
@@ -132,11 +133,15 @@ func (p *pickerScreen) countsOf(row pickerRow, room int) string {
 	case details.countErr != nil:
 		return stErr.Render(details.countErr.Error())
 	default:
-		counts := details.counts
-		forms = []string{
-			stMuted.Render(fmt.Sprintf("%d checked out · %d free", counts.CheckedOut, counts.Free)),
-			stMuted.Render(fmt.Sprintf("%d out · %d free", counts.CheckedOut, counts.Free)),
-			stMuted.Render(fmt.Sprintf("%d free", counts.Free)),
+		checkedOut := details.counts.CheckedOut
+		free, freeCounted := p.free[row.name()]
+		forms = []string{stMuted.Render(fmt.Sprintf("%d checked out", checkedOut)), stMuted.Render(fmt.Sprintf("%d out", checkedOut))}
+		if freeCounted {
+			forms = []string{
+				stMuted.Render(fmt.Sprintf("%d checked out · %d free", checkedOut, free)),
+				stMuted.Render(fmt.Sprintf("%d out · %d free", checkedOut, free)),
+				stMuted.Render(fmt.Sprintf("%d free", free)),
+			}
 		}
 	}
 	for _, form := range forms {

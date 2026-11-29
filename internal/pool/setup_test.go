@@ -455,7 +455,7 @@ func TestCountWorktrees(t *testing.T) {
 	r.Checkout(1, "me/one")
 	r.Git(r.Main, "worktree", "add", "-q", "-b", "me/outside", filepath.Join(r.Dir, "outside"), "origin/main")
 	counts, err := CountWorktrees(context.Background(), config.Beside(r.Main))
-	if err != nil || counts != (WorktreeCounts{CheckedOut: 2, Free: 2}) {
+	if err != nil || counts.CheckedOut != 2 || !slices.Equal(counts.Detached, []string{r.Slot(2), r.Slot(3)}) {
 		t.Fatalf("counts %+v, %v", counts, err)
 	}
 
@@ -463,6 +463,17 @@ func TestCountWorktrees(t *testing.T) {
 	moved.Main = filepath.Join(r.Dir, "moved-away")
 	if _, err := CountWorktrees(context.Background(), moved); !errors.Is(err, ErrCloneMissing) {
 		t.Fatalf("counting a context whose clone is gone: %v, want ErrCloneMissing", err)
+	}
+}
+
+// Of the detached worktrees, CountFree counts those free by the home
+// screen's rule: clean, with no agent session running.
+func TestCountFreeCountsCleanWorktreesWithNoSession(t *testing.T) {
+	r := cloneToSetUp(t, 3)
+	r.Write(r.Slot(1), "untracked.txt", "a change\n")
+	r.ClaudeAgents(`[{"pid": 1, "cwd": "` + r.Slot(2) + `", "kind": "interactive", "status": "busy"}]`)
+	if free := CountFree(context.Background(), []string{r.Slot(1), r.Slot(2), r.Slot(3)}); free != 1 {
+		t.Fatalf("free = %d, want 1: dev-1 has a change and dev-2 a session", free)
 	}
 }
 
