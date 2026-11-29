@@ -880,16 +880,45 @@ func (s *Setup) moveBack(ctx context.Context, cause error) error {
 	ctx = context.WithoutCancel(ctx)
 	clone := s.plan.Source.(ExistingClone).Path
 	if err := os.Rename(s.plan.Main, clone); err != nil {
-		return &Remains{Failure: cause, Left: fmt.Sprintf("moving the clone back failed too (%v), so it is at %s; run git worktree repair there", err, s.plan.Main)}
+		left := fmt.Sprintf("moving the clone back failed too (%v), so it is at %s, and the context is not registered", err, s.plan.Main)
+		if worktrees := s.otherWorktrees(func(move Move) string { return move.To }); len(worktrees) > 0 {
+			left += "; to reconnect every one of its worktrees there, run " + repairCommand(s.plan.Main, worktrees)
+		}
+		return &Remains{Failure: cause, Left: left}
 	}
 	s.moved = false
 	s.removeCreated()
 	worktrees := s.otherWorktrees(func(move Move) string { return move.From })
 	if err := reconnect(ctx, clone, worktrees); err != nil {
-		return &Remains{Failure: cause, Left: fmt.Sprintf("dv moved the clone back to %s, but then %v; run git worktree repair there, naming %s",
-			clone, err, strings.Join(worktrees, " "))}
+		return &Remains{Failure: cause, Left: fmt.Sprintf("dv moved the clone back to %s, but then %v; to reconnect every one of its worktrees, run %s",
+			clone, err, repairCommand(clone, worktrees))}
 	}
 	return fmt.Errorf("%w. dv moved the clone back to %s, and nothing else changed", cause, clone)
+}
+
+// repairCommand is the git command that reconnects the clone at main with
+// each of worktrees, written as a shell reads it.
+func repairCommand(main string, worktrees []string) string {
+	words := []string{"git", "-C", shellWord(main), "worktree", "repair"}
+	for _, worktree := range worktrees {
+		words = append(words, shellWord(worktree))
+	}
+	return strings.Join(words, " ")
+}
+
+// shellWord is path as one shell word: a backslash before each character a
+// shell reads specially, rather than quotes, so a front end that shortens
+// the home directory to ~ leaves a word the shell still expands.
+func shellWord(path string) string {
+	var word strings.Builder
+	for _, character := range path {
+		plain := unicode.IsLetter(character) || unicode.IsDigit(character) || strings.ContainsRune("/._-+,:@%=~", character)
+		if !plain {
+			word.WriteByte('\\')
+		}
+		word.WriteRune(character)
+	}
+	return word.String()
 }
 
 func (s *Setup) register(ctx context.Context) error {

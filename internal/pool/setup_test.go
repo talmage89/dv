@@ -803,3 +803,69 @@ func TestConfirmingTheWorktreesIncludesTheirSubmodules(t *testing.T) {
 		t.Fatalf("reconnect: %v", err)
 	}
 }
+
+// gitFailingRepairAfterMove puts a git first on the PATH whose git worktree
+// repair in moved fails after making a directory where the clone was, at
+// clone, so moving the clone back fails too; every other git call is the
+// real git's.
+func gitFailingRepairAfterMove(t *testing.T, moved, clone string) {
+	t.Helper()
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	script := "#!/bin/sh\ncase \"$*\" in *\"worktree repair\"*) if [ \"$(pwd -P)\" = '" + moved + "' ]; then mkdir -p '" + clone + "' && echo x > '" + clone + "/notes.txt'; echo 'fatal: repair refused' >&2; exit 128; fi;; esac\nexec '" + realGit + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// When moving the clone back fails too, set-up says where the clone is,
+// that the context is not registered, and the one command that reconnects
+// every worktree, relative ones and those whose paths need quoting
+// included. Running exactly that command reconnects them all.
+func TestAFailedMoveBackGivesTheCommandThatReconnectsEveryWorktree(t *testing.T) {
+	r := cloneToSetUp(t, 0)
+	inside, outside := relativeWorktrees(t, r)
+	spaced := filepath.Join(r.Dir, "my notes")
+	r.Git(r.Main, "worktree", "add", "-q", "--detach", spaced, "origin/main")
+	plan := readyPlan(t, nestedRequest(r.Main))
+	setup, err := plan.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitFailingRepairAfterMove(t, plan.Main, r.Main)
+
+	err = setup.Run(context.Background(), func(SetupStep) {})
+	movedInside := filepath.Join(plan.Main, ".worktrees", "fix")
+	command := "git -C " + plan.Main + " worktree repair " + movedInside + " " + outside + " " + strings.ReplaceAll(spaced, " ", "\\ ")
+	want := "so it is at " + plan.Main + ", and the context is not registered; to reconnect every one of its worktrees there, run " + command
+	if err == nil || !strings.HasSuffix(err.Error(), want) {
+		t.Fatalf("run: %v\nwant it to end: %s", err, want)
+	}
+	if exists(inside) {
+		t.Fatalf("%s is still there", inside)
+	}
+
+	repair := exec.Command("sh", "-c", command)
+	repair.Env = append(os.Environ(), "PATH="+strings.SplitN(os.Getenv("PATH"), string(os.PathListSeparator), 2)[1])
+	if out, err := repair.CombinedOutput(); err != nil {
+		t.Fatalf("the recovery: %v: %s", err, out)
+	}
+	assertConnected(t, r, plan.Main, movedInside, outside, spaced)
+}
+
+func TestShellWordsReadBackAsThePath(t *testing.T) {
+	for _, path := range []string{"/code/app", "/code/my notes", "/code/it's", "/code/a$b`c\"d", "/code/(x)&y;z|w", "~/code/app"} {
+		out, err := exec.Command("sh", "-c", "printf %s "+shellWord(path)).Output()
+		want := path
+		if strings.HasPrefix(path, "~/") {
+			want = os.Getenv("HOME") + path[1:]
+		}
+		if err != nil || string(out) != want {
+			t.Errorf("shellWord(%q) = %q, which reads back as %q (%v)", path, shellWord(path), out, err)
+		}
+	}
+}
