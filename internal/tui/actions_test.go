@@ -832,3 +832,30 @@ func TestAMessageKeepsItsLineOverTheActivity(t *testing.T) {
 		t.Fatalf("status line = %q, want the activity once the message is gone", line)
 	}
 }
+
+// A failure of several lines, as git's output makes one, takes one row of
+// the message line, joined, so the frame never shifts; dv prints it whole
+// when it exits.
+func TestAFailureOfSeveralLinesKeepsTheFrame(t *testing.T) {
+	testrepo.New(t, 1)
+	a := newTestApp(t)
+	resize(t, a, 132, 36)
+	failure := "remove me/work: hook refused the delete\nfatal: in 'prepared' phase, update aborted by the reference-transaction hook\n"
+	finishAction(t, a, a.runOp(action{label: "removing me/work", steps: []step{{
+		row:  "me/work",
+		verb: "removing",
+		work: func(context.Context) opResult { return opResult{err: errors.New(failure)} },
+	}}}))
+
+	frame := lines(assertFrame(t, a))
+	want := "remove me/work: hook refused the delete; fatal: in 'prepared' phase, update aborted by the reference-transaction hook"
+	if message := strings.TrimSpace(frame[len(frame)-2]); message != want {
+		t.Fatalf("the message line reads %q, want %q", message, want)
+	}
+	if hints := frame[len(frame)-1]; !strings.Contains(hints, "? help") {
+		t.Fatalf("the hint row moved: %q", hints)
+	}
+	if note := a.result().Note; !strings.Contains(note, failure) {
+		t.Fatalf("on exit dv prints %q, want the failure whole", note)
+	}
+}

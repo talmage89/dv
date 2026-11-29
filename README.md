@@ -433,7 +433,8 @@ suffix and reports the rest.
 and says what dv waits for. `ctrl+c` then cancels that work, and another
 `ctrl+c` closes the interface without waiting. A cancelled action says what it
 left behind, and failures that arrive after the interface closes print on the
-terminal.
+terminal. A message of several lines, such as a failure with git's output,
+shows joined on one line, and dv prints it whole when it exits.
 
 **Startup** draws from local state at once. Dirty markers come from the last
 run's cache and refresh in the background, along with sessions and a fetch.

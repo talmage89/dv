@@ -159,6 +159,11 @@ type App struct {
 	// unseenFailures came while the interface waited to quit or after it
 	// closed, so dv prints them when it exits.
 	unseenFailures []error
+	// joinedMessages are messages of several lines, such as a failure with
+	// git's output, which the message line showed joined into one; dv
+	// prints them whole when it exits, as the line may have been too narrow
+	// for them.
+	joinedMessages []string
 	// heldFailures came while opening another context waited for actions,
 	// whose message line the leaving status covers, so the next context's
 	// screen shows them; were the interface to close first, dv prints them
@@ -858,9 +863,29 @@ func (a *App) leavingStatus() string {
 }
 
 // notify shows a transient message in the status line, on the screen on
-// top now.
+// top now. The line is one row of the frame, so a message of several lines
+// shows joined into one, and dv prints it whole when it exits.
 func (a *App) notify(lvl level, text string) {
-	a.toast = &toast{text: text, level: lvl, until: time.Now().Add(5 * time.Second), on: a.top()}
+	line := joinLines(text)
+	if line != text && !slices.Contains(a.joinedMessages, text) {
+		a.joinedMessages = append(a.joinedMessages, text)
+	}
+	a.toast = &toast{text: line, level: lvl, until: time.Now().Add(5 * time.Second), on: a.top()}
+}
+
+// joinLines is text on one line: its lines that hold anything, joined with
+// semicolons.
+func joinLines(text string) string {
+	if !strings.ContainsAny(text, "\r\n") {
+		return text
+	}
+	var lines []string
+	for _, line := range strings.FieldsFunc(text, func(r rune) bool { return r == '\n' || r == '\r' }) {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			lines = append(lines, trimmed)
+		}
+	}
+	return strings.Join(lines, "; ")
 }
 
 // message is the message the status line shows: the latest, while the
@@ -933,7 +958,8 @@ func (a *App) reportStillRunning() {
 }
 
 // exitNoteLines is what dv prints on stderr once the screen clears: what the
-// interface had to say on the way out, then the failures nobody saw.
+// interface had to say on the way out, the failures nobody saw, then each
+// message the message line showed joined into one line, whole.
 func (a *App) exitNoteLines() string {
 	var lines []string
 	if a.exitNote != "" {
@@ -941,6 +967,11 @@ func (a *App) exitNoteLines() string {
 	}
 	for _, failure := range a.unseenFailures {
 		lines = append(lines, failure.Error())
+	}
+	for _, message := range a.joinedMessages {
+		if !slices.Contains(lines, message) {
+			lines = append(lines, message)
+		}
 	}
 	return strings.Join(lines, "\n")
 }
