@@ -222,7 +222,7 @@ func planTree(plan pool.SetupPlan, w int, home string, room int) []string {
 	}
 	type node struct {
 		name     string
-		note     string
+		notes    []string // what the tree says of it, longest first
 		children []*node
 	}
 	const (
@@ -258,18 +258,28 @@ func planTree(plan pool.SetupPlan, w int, home string, room int) []string {
 		} else if directory.Role == pool.RoleClone {
 			name = stBold.Render(name)
 		}
-		child := &node{name: name, note: treeNote(plan, directory, newSeen == 1, home)}
+		child := &node{name: name, notes: treeNotes(plan, directory, newSeen == 1, home)}
 		parent.children = append(parent.children, child)
 		byPath[directory.Path] = child
 	}
 	if pooled, ok := byPath[plan.Root]; ok && collapsed {
 		last := filepath.Base(added[len(added)-1])
 		hidden := len(added) - newShownOfMany
-		pooled.children = append(pooled.children, &node{name: "…", note: stMuted.Render(strconv.Itoa(hidden) + " more, to " + last)})
+		pooled.children = append(pooled.children, &node{name: "…", notes: []string{
+			stMuted.Render(strconv.Itoa(hidden) + " more, to " + last),
+			stMuted.Render(strconv.Itoa(hidden) + " more"),
+		}})
 	}
-	top.children = append(top.children, &node{name: "…", note: stMuted.Render("everything else in " + tildify(plan.Base, home) + " stays as it is")})
+	top.children = append(top.children, &node{name: "…", notes: []string{
+		stMuted.Render("everything else in " + tildify(plan.Base, home) + " stays as it is"),
+		stMuted.Render("everything else stays as it is"),
+		stMuted.Render("the rest stays"),
+	}})
 
-	type row struct{ left, note string }
+	type row struct {
+		left  string
+		notes []string
+	}
 	var rows []row
 	var walk func(parent *node, indent string)
 	walk = func(parent *node, indent string) {
@@ -278,7 +288,7 @@ func planTree(plan pool.SetupPlan, w int, home string, room int) []string {
 			if i == len(parent.children)-1 {
 				branch, below = "└─ ", "   "
 			}
-			rows = append(rows, row{left: stMuted.Render(indent+branch) + child.name, note: child.note})
+			rows = append(rows, row{left: stMuted.Render(indent+branch) + child.name, notes: child.notes})
 			walk(child, indent+below)
 		}
 	}
@@ -291,48 +301,61 @@ func planTree(plan pool.SetupPlan, w int, home string, room int) []string {
 	column := min(widest+noteGap, max(noteColumnMin, w/2))
 	lines := []string{truncate(stBold.Render(tildify(plan.Base, home)+"/"), w)}
 	for _, row := range rows {
-		lines = append(lines, truncate(pad(row.left, column)+row.note, w))
+		lines = append(lines, truncate(pad(row.left, column)+fitting(row.notes, w-column), w))
 	}
 	return lines
 }
 
-// treeNote says what set-up does to one of the plan's directories. firstNew
-// is true for the first new worktree, which names the ref the new
-// worktrees are detached at.
-func treeNote(plan pool.SetupPlan, directory pool.PlannedDirectory, firstNew bool, home string) string {
+// fitting is the first of forms, longest first, that fits in w cells, or
+// none: a note that keeps its meaning or says nothing, never one cut short.
+func fitting(forms []string, w int) string {
+	for _, form := range forms {
+		if width(form) <= w {
+			return form
+		}
+	}
+	return ""
+}
+
+// treeNotes say what set-up does to one of the plan's directories, from
+// the longest form to the shortest, each whole. firstNew is true for the
+// first new worktree, which names the ref the new worktrees are detached
+// at.
+func treeNotes(plan pool.SetupPlan, directory pool.PlannedDirectory, firstNew bool, home string) []string {
 	isNew := func(rest string) string { return stAdd.Render("new") + stMuted.Render(rest) }
 	switch directory.Role {
 	case pool.RoleClone:
 		switch source := plan.Source.(type) {
 		case pool.NewClone:
-			return isNew(" clone of " + source.URL)
+			return []string{isNew(" clone of " + source.URL), isNew(" clone")}
 		case pool.ExistingClone:
 			if plan.Moved() {
-				return stWarn.Render("the clone, moved from " + tildify(source.Path, home))
+				from := tildify(source.Path, home)
+				return []string{stWarn.Render("the clone, moved from " + from), stWarn.Render("moved from " + from), stWarn.Render("the clone, moved"), stWarn.Render("moved")}
 			}
 		}
-		return stMuted.Render("the clone, where it is now")
+		return []string{stMuted.Render("the clone, where it is now"), stMuted.Render("the clone")}
 	case pool.RolePool:
 		switch {
 		case directory.Exists && plan.Recognized:
-			return stMuted.Render("the pool directory, as it is")
+			return []string{stMuted.Render("the pool directory, as it is"), stMuted.Render("the pool, as it is"), stMuted.Render("as it is")}
 		case directory.Exists:
-			return stErr.Render("already exists")
+			return []string{stErr.Render("already exists"), stErr.Render("exists")}
 		}
-		return isNew(" · the pool directory")
+		return []string{isNew(" · the pool directory"), isNew(" · the pool"), isNew("")}
 	case pool.RoleWorktree:
 		switch {
 		case directory.Exists:
-			return stMuted.Render("worktree, as it is")
+			return []string{stMuted.Render("worktree, as it is"), stMuted.Render("as it is")}
 		case firstNew && plan.BaseRef != "":
-			return isNew(" worktree, detached at " + plan.BaseRef)
+			return []string{isNew(" worktree, detached at " + plan.BaseRef), isNew(", detached at " + plan.BaseRef), isNew(" worktree"), isNew("")}
 		}
-		return isNew(" worktree")
+		return []string{isNew(" worktree"), isNew("")}
 	}
 	if directory.Exists {
-		return ""
+		return nil
 	}
-	return isNew("")
+	return []string{isNew("")}
 }
 
 func (s *setupScreen) hints(a *App) []hint {

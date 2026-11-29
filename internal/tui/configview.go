@@ -109,7 +109,14 @@ func (s *configScreen) value(a *App, row configRow, selected bool, w int) string
 		if selected {
 			size = stMuted.Render("‹ ") + stBold.Render(size) + stMuted.Render(" ›")
 		}
-		return size + "    " + s.poolSizeNote(a)
+		// The note keeps a wide gap from the size, and a narrower one when that
+		// lets it say more.
+		const wideGap, narrowGap = 4, 2
+		note := s.poolSizeNote(a, w-width(size)-wideGap)
+		if narrowed := s.poolSizeNote(a, w-width(size)-narrowGap); width(narrowed) > width(note) {
+			return size + strings.Repeat(" ", narrowGap) + narrowed
+		}
+		return size + strings.Repeat(" ", wideGap) + note
 	case rowJumpPlace:
 		return placeTarget(a.cfg.JumpPlaces()[row.place].Target)
 	case rowAddJumpPlace:

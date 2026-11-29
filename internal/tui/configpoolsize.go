@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -148,13 +149,27 @@ func resizePool(a *App, plan pool.ScalePlan) action {
 	}
 }
 
-// poolSizeNote is what the pool size row says beside the size: the resize
-// at work, what enter would add or remove, or how the pool's worktrees are
-// used.
-func (s *configScreen) poolSizeNote(a *App) string {
+// poolSizeNote is what the pool size row says beside the size, w cells at
+// most: the resize at work, what enter would add or remove, or how the
+// pool's worktrees are used. Where the long form does not fit, a shorter
+// one says the same, so the note always names what enter changes rather
+// than stopping mid-word.
+func (s *configScreen) poolSizeNote(a *App, w int) string {
 	if label, busy := s.resizing(a); busy {
-		return a.spinner.View() + " " + stMuted.Render(label)
+		return truncate(a.spinner.View()+" "+stMuted.Render(label), w)
 	}
+	forms := s.poolSizeNoteForms(a)
+	for _, form := range forms {
+		if width(form) <= w {
+			return stMuted.Render(form)
+		}
+	}
+	return stMuted.Render(truncate(forms[len(forms)-1], w))
+}
+
+// poolSizeNoteForms are the ways the pool size row's note can say what it
+// says, longest first.
+func (s *configScreen) poolSizeNoteForms(a *App) []string {
 	// Removing more than this many, the note counts them rather than naming
 	// them.
 	const removalsNamed = 2
@@ -162,23 +177,43 @@ func (s *configScreen) poolSizeNote(a *App) string {
 	apply := keys.Key(keymap.ConfigEdit)
 	switch {
 	case len(plan.Add) == 1:
-		return stMuted.Render(apply + " adds " + plan.Add[0].Name)
+		added := plan.Add[0].Name
+		return []string{apply + " adds " + added, "adds " + added, "+" + added}
 	case len(plan.Add) > 1:
-		return stMuted.Render(apply + " adds " + plan.Add[0].Name + " to " + plan.Add[len(plan.Add)-1].Name)
+		first, last := plan.Add[0], plan.Add[len(plan.Add)-1]
+		added := first.Name + " to " + last.Name
+		return []string{apply + " adds " + added, "adds " + added, "+" + added, "+" + slotRange(first, last)}
 	case len(plan.Remove) > 0 && len(plan.Remove) <= removalsNamed:
 		removed := slices.SortedFunc(slices.Values(plan.Remove), func(first, second pool.Slot) int { return first.Num - second.Num })
 		var names []string
 		for _, slot := range removed {
 			names = append(names, slot.Name)
 		}
-		return stMuted.Render(apply + " removes " + strings.Join(names, " and "))
+		listed := strings.Join(names, " and ")
+		forms := []string{apply + " removes " + listed, "removes " + listed, "−" + strings.Join(names, ", ")}
+		if len(removed) == 2 {
+			forms = append(forms, "−"+slotRange(removed[0], removed[1]))
+		}
+		return forms
 	case len(plan.Remove) > removalsNamed:
-		return stMuted.Render(apply + " removes " + plural(len(plan.Remove), "free worktree", "free worktrees"))
+		count := len(plan.Remove)
+		return []string{apply + " removes " + plural(count, "free worktree", "free worktrees"), "removes " + strconv.Itoa(count) + " free", "−" + strconv.Itoa(count) + " free"}
 	}
 	free, known := a.freeCount()
-	counts := fmt.Sprintf("%d checked out · %d free", len(a.snap.CheckedOut()), free)
+	checkedOut := len(a.snap.CheckedOut())
 	if !known {
-		counts = fmt.Sprintf("%d checked out · counting free…", len(a.snap.CheckedOut()))
+		return []string{fmt.Sprintf("%d checked out · counting free…", checkedOut), fmt.Sprintf("%d out · counting…", checkedOut)}
 	}
-	return stMuted.Render(counts)
+	return []string{fmt.Sprintf("%d checked out · %d free", checkedOut, free), fmt.Sprintf("%d out · %d free", checkedOut, free), fmt.Sprintf("%d free", free)}
+}
+
+// slotRange names two worktrees as one short range, such as dev-4–6, when
+// the second's name is the first's with another number, and otherwise
+// both, joined by a comma.
+func slotRange(first, last pool.Slot) string {
+	prefix := strings.TrimSuffix(first.Name, strconv.Itoa(first.Num))
+	if last.Name == prefix+strconv.Itoa(last.Num) {
+		return first.Name + "–" + strconv.Itoa(last.Num)
+	}
+	return first.Name + "," + last.Name
 }

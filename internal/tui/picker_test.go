@@ -366,3 +366,17 @@ func TestThePickerLeavesOutWhatDoesNotFitWhole(t *testing.T) {
 		t.Errorf("at 60 columns the detail line = %q", got)
 	}
 }
+
+// Narrow, the picker's counts shorten as the home screen's do, and never
+// stop mid-word.
+func TestThePickerShortensItsCountsWhenNarrow(t *testing.T) {
+	twoContexts(t)
+	a := newTestPicker(t, config.Elsewhere{})
+	for columns, want := range map[int]string{60: "my-project 1 checked out · 1 free now", 44: "my-project 1 out · 1 free now", 40: "my-project 1 free now"} {
+		a.Update(tea.WindowSizeMsg{Width: columns, Height: 24})
+		row := strings.Join(strings.Fields(lineWith(t, assertFrame(t, a), "my-project")), " ")
+		if row != want {
+			t.Errorf("at %d columns my-project's row = %q, want %q", columns, row, want)
+		}
+	}
+}

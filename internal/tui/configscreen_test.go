@@ -419,3 +419,35 @@ func TestConfigFitsEveryWidth(t *testing.T) {
 		s.moveTo(a, 0)
 	}
 }
+
+// However narrow, the pool size row names what enter would add or remove,
+// in a shorter form rather than one cut short.
+func TestThePoolSizeRowNamesWhatEnterChangesWhenNarrow(t *testing.T) {
+	testrepo.New(t, 3)
+	a, _ := openConfig(t)
+	runToRest(a, a.refreshStatuses(nil))
+	type preview struct {
+		keys  []string
+		names []string // each must show, as itself or as a range's end
+	}
+	previews := []preview{
+		{[]string{"right"}, []string{"dev-4"}},
+		{[]string{"right"}, []string{"dev-4", "5"}},
+		{[]string{"left", "left", "left"}, []string{"dev-3"}},
+		{[]string{"left"}, []string{"dev-2", "3"}},
+		{[]string{"left"}, []string{"3 free"}},
+		{[]string{"right", "right", "right"}, []string{"3 free"}},
+	}
+	for _, columns := range []int{40, 44, 50, 60, 80} {
+		a.Update(tea.WindowSizeMsg{Width: columns, Height: 40})
+		for _, want := range previews {
+			press(a, want.keys...)
+			row := lineWith(t, assertFrame(t, a), "› worktrees")
+			for _, name := range want.names {
+				if !strings.Contains(row, name) || strings.Contains(row, "…") {
+					t.Errorf("at %d columns the pool size row = %q, want it to name %q whole", columns, row, name)
+				}
+			}
+		}
+	}
+}

@@ -453,3 +453,28 @@ func TestWrapLongKeepsHyphenatedWordsWhole(t *testing.T) {
 		t.Errorf("a word longer than the line should still break: %q", got)
 	}
 }
+
+// Narrow, the tree's notes take a shorter form that keeps their meaning
+// rather than stop mid-word.
+func TestSetUpTreeNotesStayWholeWhenNarrow(t *testing.T) {
+	a, _ := openSetUpHere(t)
+	typeAndPlan(t, a, "services")
+	for _, columns := range []int{40, 44, 50, 60} {
+		a.Update(tea.WindowSizeMsg{Width: columns, Height: 30})
+		screen := assertFrame(t, a)
+		if !strings.Contains(screen, "the clone, moved") && !strings.Contains(screen, "moved from ~/code/api-gateway") {
+			t.Errorf("at %d columns the tree does not say the clone moves:\n%s", columns, screen)
+		}
+		inTree := false
+		for _, line := range strings.Split(screen, "\n") {
+			line = strings.TrimSpace(line)
+			inTree = inTree || line == "~/code/"
+			if inTree && strings.HasSuffix(line, "…") {
+				t.Errorf("at %d columns a tree note is cut: %q", columns, line)
+			}
+			if strings.HasPrefix(line, "└─") {
+				inTree = false
+			}
+		}
+	}
+}

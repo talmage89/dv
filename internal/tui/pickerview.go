@@ -101,7 +101,9 @@ func (p *pickerScreen) rowText(a *App, row pickerRow, selected bool, nameWidth, 
 			opened = "never"
 		}
 	}
-	return text + pad(p.countsOf(row), pickerCountsWidth) + stMuted.Render(fmt.Sprintf("%*s", pickerAgeWidth, opened))
+	age := stMuted.Render(fmt.Sprintf("%*s", pickerAgeWidth, opened))
+	room := w - width(text) - width(age)
+	return text + pad(p.countsOf(row, room), max(min(pickerCountsWidth, room), 0)) + age
 }
 
 // poolOf is the pool directory a context or set-up row shows.
@@ -115,18 +117,34 @@ func (p *pickerScreen) poolOf(a *App, row pickerRow) string {
 	return tildify(row.listed.registration.Root, a.home)
 }
 
-// countsOf is a context's counts as git worktree list gives them.
-func (p *pickerScreen) countsOf(row pickerRow) string {
+// countsOf is a context's counts as git worktree list gives them, in the
+// longest form that leaves a gap before the age in room cells: the counts
+// shorten as the home screen's do, and go whole or not at all.
+func (p *pickerScreen) countsOf(row pickerRow, room int) string {
+	const gap = 1
 	details, counted := p.details[row.name()]
+	var forms []string
 	switch {
 	case !counted:
 		return ""
 	case errors.Is(details.countErr, pool.ErrCloneMissing):
-		return stWarn.Render("main clone missing")
+		forms = []string{stWarn.Render("main clone missing"), stWarn.Render("clone missing")}
 	case details.countErr != nil:
 		return stErr.Render(details.countErr.Error())
+	default:
+		counts := details.counts
+		forms = []string{
+			stMuted.Render(fmt.Sprintf("%d checked out · %d free", counts.CheckedOut, counts.Free)),
+			stMuted.Render(fmt.Sprintf("%d out · %d free", counts.CheckedOut, counts.Free)),
+			stMuted.Render(fmt.Sprintf("%d free", counts.Free)),
+		}
 	}
-	return stMuted.Render(fmt.Sprintf("%d checked out · %d free", details.counts.CheckedOut, details.counts.Free))
+	for _, form := range forms {
+		if width(form)+gap <= room {
+			return form
+		}
+	}
+	return ""
 }
 
 // detail is what the lines under the list say about the selected row.
