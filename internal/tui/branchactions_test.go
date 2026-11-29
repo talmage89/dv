@@ -294,6 +294,68 @@ func TestRemoveAtOnceNeverLosesACommitTheSnapshotMissed(t *testing.T) {
 	}
 }
 
+// A detach takes its row off the list at once, and the row below takes the
+// selection. A second D, pressed out of habit or as a repeat, must not
+// detach that neighbor, which the person never chose; once the cursor
+// moves, the row under it is chosen.
+func TestARepeatedKeyNeverActsOnTheRowThatTookItsPlace(t *testing.T) {
+	r := testrepo.New(t, 2)
+	r.Checkout(1, "me/a")
+	r.Checkout(2, "me/b")
+	a := newTestApp(t)
+	press(a, "esc")
+	first, _ := homeOf(a).selected(a)
+	neighbor := map[string]string{"me/a": "me/b", "me/b": "me/a"}[first.name]
+
+	detaching := press(a, "d")
+	press(a, "d")
+	if verb, busy := a.rowVerb(neighbor); busy {
+		t.Fatalf("the second d is %s %s, the row that took %s's place", verb, neighbor, first.name)
+	}
+	if a.toast == nil || !strings.Contains(a.toast.text, first.name+" is no longer listed") {
+		t.Fatalf("toast = %+v, want the second d refused", a.toast)
+	}
+	if hints := stripANSI(renderHints(a.hints(), 100)); strings.Contains(hints, "detach") {
+		t.Fatalf("hints offer to detach the displaced row: %q", hints)
+	}
+	finishAction(t, a, detaching)
+	press(a, "k", "j")
+	if selected, _ := homeOf(a).selected(a); selected.name != neighbor {
+		t.Fatalf("selected %s, want %s", selected.name, neighbor)
+	}
+	if press(a, "d") == nil {
+		t.Fatalf("d on a row the cursor moved to did nothing; toast %+v", a.toast)
+	}
+}
+
+// When the action that took the selected row away fails, the row comes back
+// and the selection with it.
+func TestTheSelectionReturnsToARowWhoseActionFailed(t *testing.T) {
+	r := testrepo.New(t, 2)
+	r.Checkout(1, "me/a")
+	r.Checkout(2, "me/b")
+	r.Git(r.Slot(1), "push", "-q", "-u", "origin", "me/a")
+	r.Git(r.Slot(2), "push", "-q", "-u", "origin", "me/b")
+	a := newTestApp(t)
+	press(a, "esc")
+	a.replaceSnapshot(mustSnapshot(t, a))
+	first, _ := homeOf(a).selected(a)
+	slot := map[string]string{"me/a": r.Slot(1), "me/b": r.Slot(2)}[first.name]
+	r.Write(slot, "new.txt", "new\n")
+	r.Git(slot, "add", "-A")
+	r.Git(slot, "commit", "-qm", "only here")
+
+	removing := press(a, "r")
+	press(a, "r")
+	if a.working() != 1 {
+		t.Fatalf("%d actions work, want only the first remove", a.working())
+	}
+	finishAction(t, a, removing)
+	if selected, _ := homeOf(a).selected(a); selected.name != first.name || homeOf(a).displacedFrom != "" {
+		t.Fatalf("selected %s, displaced from %q; want the selection back on %s", selected.name, homeOf(a).displacedFrom, first.name)
+	}
+}
+
 func mustSnapshot(t *testing.T, a *App) *pool.Snapshot {
 	t.Helper()
 	snap, err := a.repo.Snapshot(a.ctx)

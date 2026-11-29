@@ -42,7 +42,13 @@ type homeScreen struct {
 	focus        homeFocus
 	cursor       int
 	selectedName string // the selected branch, kept across refreshes
-	offset       int    // first visible list line
+	// displacedFrom is the selected branch while it is gone from the list,
+	// as when an action on it took its row away. The row that took its
+	// place is not one the person chose, so actions on a branch refuse it
+	// until the cursor moves. If the branch comes back, as when the action
+	// failed, the selection goes back to it.
+	displacedFrom string
+	offset        int // first visible list line
 	// jumping is jump mode: the hint row lists the jump places, and one more
 	// key goes to one.
 	jumping bool
@@ -153,13 +159,26 @@ func (h *homeScreen) selected(a *App) (row, bool) {
 }
 
 // syncCursor keeps the selection on the same branch when the list changes.
+// When that branch is gone, the selection falls on the row now at the
+// cursor, which is displaced until the branch comes back or the cursor
+// moves.
 func (h *homeScreen) syncCursor(rows []row) {
+	rowOf := func(name string) int {
+		return slices.IndexFunc(rows, func(listed row) bool { return listed.name == name })
+	}
+	if h.displacedFrom != "" {
+		if back := rowOf(h.displacedFrom); back >= 0 {
+			h.cursor, h.selectedName, h.displacedFrom = back, h.displacedFrom, ""
+			return
+		}
+	}
 	if h.selectedName != "" {
-		for i, listed := range rows {
-			if listed.name == h.selectedName {
-				h.cursor = i
-				return
-			}
+		if listed := rowOf(h.selectedName); listed >= 0 {
+			h.cursor = listed
+			return
+		}
+		if h.displacedFrom == "" {
+			h.displacedFrom = h.selectedName
 		}
 	}
 	h.cursor = min(max(h.cursor, 0), max(len(rows)-1, 0))
@@ -176,6 +195,20 @@ func (h *homeScreen) move(a *App, delta int) {
 	h.syncCursor(rows)
 	h.cursor = min(max(h.cursor+delta, 0), len(rows)-1)
 	h.selectedName = rows[h.cursor].name
+	h.displacedFrom = ""
+}
+
+// chosen is the selected row for an action on a branch. A row displaced
+// into the selection is not one the person chose, so a second press of a
+// key whose action took the first branch's row away never acts on its
+// neighbor: chosen refuses it, saying so, until the cursor moves.
+func (h *homeScreen) chosen(a *App) (row, bool) {
+	selected, ok := h.selected(a)
+	if ok && h.displacedFrom != "" {
+		a.notify(levelNote, h.displacedFrom+" is no longer listed; move to choose another branch")
+		return row{}, false
+	}
+	return selected, ok
 }
 
 func (h *homeScreen) update(a *App, msg tea.Msg) tea.Cmd {
@@ -212,6 +245,7 @@ func (h *homeScreen) paste(msg tea.PasteMsg) tea.Cmd {
 
 func (h *homeScreen) resetSelection() {
 	h.selectedName = ""
+	h.displacedFrom = ""
 	h.cursor = 0
 	h.offset = 0
 }
@@ -350,7 +384,7 @@ func (h *homeScreen) newBranchSeed(a *App) string {
 }
 
 func (h *homeScreen) activate(a *App) tea.Cmd {
-	selected, ok := h.selected(a)
+	selected, ok := h.chosen(a)
 	if !ok {
 		return nil
 	}
@@ -372,7 +406,7 @@ func (h *homeScreen) activate(a *App) tea.Cmd {
 // park parks the selected branch, freeing its worktree, or unparks it when
 // it is parked. A branch that is not checked out is only marked.
 func (h *homeScreen) park(a *App) tea.Cmd {
-	selected, ok := h.selected(a)
+	selected, ok := h.chosen(a)
 	if !ok || selected.kind == rowRemote {
 		return nil
 	}
@@ -384,7 +418,7 @@ func (h *homeScreen) park(a *App) tea.Cmd {
 
 // detach frees the selected branch's worktree, keeping the branch.
 func (h *homeScreen) detach(a *App) tea.Cmd {
-	selected, ok := h.selected(a)
+	selected, ok := h.chosen(a)
 	if !ok || selected.kind != rowCheckedOut {
 		return nil
 	}
@@ -393,7 +427,7 @@ func (h *homeScreen) detach(a *App) tea.Cmd {
 
 // remove deletes the selected branch, freeing its worktree first.
 func (h *homeScreen) remove(a *App) tea.Cmd {
-	selected, ok := h.selected(a)
+	selected, ok := h.chosen(a)
 	if !ok || selected.kind == rowRemote {
 		return nil
 	}
@@ -401,7 +435,7 @@ func (h *homeScreen) remove(a *App) tea.Cmd {
 }
 
 func (h *homeScreen) copy(a *App) tea.Cmd {
-	selected, ok := h.selected(a)
+	selected, ok := h.chosen(a)
 	if !ok {
 		return nil
 	}
@@ -477,7 +511,7 @@ func (h *homeScreen) hints(a *App) []hint {
 		add(keymap.HomeNew, "new", rankNew)
 	}
 	add(keymap.HomeJump, "jump", rankJump)
-	if selected, ok := h.selected(a); ok {
+	if selected, ok := h.selected(a); ok && h.displacedFrom == "" {
 		switch selected.kind {
 		case rowCheckedOut:
 			add(keymap.HomePark, "park", rankPark)
