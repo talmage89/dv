@@ -290,9 +290,12 @@ func TestDiscardingKeepsWhatALetterCaseMatchMakesTracked(t *testing.T) {
 			if got, _ := os.ReadFile(filepath.Join(f.slot(1), test.tracked)); string(got) != "the base's copy\n" {
 				t.Errorf("%s = %q, want the base's copy", test.tracked, got)
 			}
-			// With core.ignorecase off, git itself misreads the worktree.
+			// With core.ignorecase off, git itself misreads the worktree. The
+			// untracked cache dv recorded while it was off would answer for
+			// the directory, as it was then, whenever its date allows, so
+			// git reads the files themselves.
 			f.git(f.main, "config", "core.ignorecase", "true")
-			if status := f.git(f.slot(1), "status", "--porcelain"); status != "" {
+			if status := f.git(f.slot(1), "-c", "core.untrackedCache=false", "status", "--porcelain"); status != "" {
 				t.Errorf("dev-1 is not clean after the discard:\n%s", status)
 			}
 		})
