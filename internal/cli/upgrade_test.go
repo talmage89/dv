@@ -342,7 +342,7 @@ func TestEveryCommandWorksInACloneWithASeparateGitDirectory(t *testing.T) {
 			t.Fatalf("dv config palette in %s: exit %d, stderr %q", dir, code, stderr)
 		}
 	}
-	if code, stderr := run(app.Main, "ls"); code != 1 || !strings.Contains(stderr, "not in a context: "+app.Main+" is a clone dv does not manage yet") {
+	if code, stderr := run(app.Main, "ls"); code != 1 || !strings.Contains(stderr, "not in a context: "+tildify(app.Main)+" is a clone dv does not manage yet") {
 		t.Fatalf("dv ls in the clone: exit %d, stderr %q", code, stderr)
 	}
 
@@ -360,7 +360,7 @@ func TestConfigRepoExplainsContexts(t *testing.T) {
 	for _, args := range [][]string{{"config", "repo"}, {"config", "repo", "/somewhere"}, {"repo"}} {
 		var code int
 		out := captureStderr(t, func() { code = Main(context.Background(), args, "test") })
-		if code != 2 || !strings.Contains(out, "dv finds the context from where you stand") || !strings.Contains(out, "Run dv inside a clone") {
+		if code != 2 || !strings.Contains(out, "dv finds the context from where you stand") || !strings.Contains(out, "Run dv init inside a clone") {
 			t.Errorf("dv %s: exit %d, stderr %q", strings.Join(args, " "), code, out)
 		}
 	}

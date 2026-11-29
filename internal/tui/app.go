@@ -39,7 +39,13 @@ type Options struct {
 type Result struct {
 	Exit Exit   // how the interface ended
 	CD   string // with ExitCD, the directory the shell should change into
-	Note string // what happened, and failures no screen showed, for stderr after the screen clears
+	// Context is, with ExitOpen, the context whose home screen opens next.
+	Context config.Context
+	// ChangeInto is, with ExitOpen, where the shell changes into once dv
+	// ends, unless a later screen opens a worktree: set-up moved the clone
+	// out from under the shell, or cloned a new one. Empty when it stays.
+	ChangeInto string
+	Note       string // what happened, and failures no screen showed, for stderr after the screen clears
 }
 
 // Exit is how the interface ended, which tells the command line what to do
@@ -54,6 +60,9 @@ const (
 	// ExitPicker asks the command line to open the context picker, as the
 	// home screen's contexts key does.
 	ExitPicker
+	// ExitOpen asks the command line to open Result.Context's home screen,
+	// as choosing a context in the picker does.
+	ExitOpen
 )
 
 // Run starts the TUI and blocks until it exits. Asked to quit while actions
@@ -67,25 +76,52 @@ func Run(ctx context.Context, cfg *config.Config, repo *pool.Repo, opts Options,
 	if err != nil {
 		return Result{}, err
 	}
-	defer app.cancel()
-	p := tea.NewProgram(app, append([]tea.ProgramOption{tea.WithContext(ctx), tea.WithFilter(app.holdQuit)}, progOpts...)...)
-	_, err = p.Run()
+	return app.run(progOpts)
+}
+
+// run runs the interface until it exits, as Run describes.
+func (a *App) run(progOpts []tea.ProgramOption) (Result, error) {
+	defer a.cancel()
+	p := tea.NewProgram(a, append([]tea.ProgramOption{tea.WithContext(a.ctx), tea.WithFilter(a.holdQuit)}, progOpts...)...)
+	_, err := p.Run()
+	return a.closed(err)
+}
+
+// closed is how the interface ended once its program has, err being why the
+// program failed: it waits for actions' work still going, then takes what
+// that work reported after the interface closed.
+func (a *App) closed(err error) (Result, error) {
 	if err != nil {
 		// The interface ended without waiting for its actions, as on a signal.
-		app.cancelActions()
+		a.cancelActions()
 	}
-	if app.closedEarly {
-		app.reportStillRunning()
+	if a.closedEarly {
+		a.reportStillRunning()
 	}
 	// An action's git work must end rather than die with the process. With
 	// the terminal back to normal, ctrl+c ends dv without waiting.
-	app.running.Wait()
-	app.noteLateFailures()
+	a.running.Wait()
+	a.noteLateResults()
 	if err != nil {
-		return Result{}, errors.Join(append([]error{err}, app.unseenFailures...)...)
+		return Result{}, errors.Join(append([]error{err}, a.unseenFailures...)...)
 	}
-	app.repo.SaveCache(pool.Cache{Statuses: app.observed.statuses, Sessions: app.sessions})
-	return Result{Exit: app.exit, CD: app.cdTarget, Note: app.exitNoteLines()}, nil
+	if a.inContext() {
+		a.repo.SaveCache(pool.Cache{Statuses: a.observed.statuses, Sessions: a.sessions})
+	}
+	return a.result(), nil
+}
+
+// result is how the interface ended. Quitting while a set-up still has the
+// shell change directory ends in that directory.
+func (a *App) result() Result {
+	res := Result{Exit: a.exit, CD: a.cdTarget, Note: a.exitNoteLines()}
+	switch {
+	case a.exit == ExitOpen:
+		res.Context, res.ChangeInto = a.opened, a.changeInto
+	case a.exit == ExitQuit && a.changeInto != "":
+		res.Exit, res.CD = ExitCD, a.changeInto
+	}
+	return res
 }
 
 // App is the root model. Screens hold a pointer to it and read shared state
@@ -142,6 +178,11 @@ type App struct {
 	exit     Exit
 	cdTarget string
 	exitNote string
+	// opened is the context the picker chose, with ExitOpen.
+	opened config.Context
+	// changeInto is where a set-up the picker ran has the shell change into
+	// once dv ends, from its steps' results.
+	changeInto string
 	// quitting is set once a request to quit is held for actions still
 	// working, cancelling once ctrl+c has cancelled them, and closedEarly
 	// once a further ctrl+c has closed the interface without waiting for
@@ -159,38 +200,51 @@ type App struct {
 	darkBackground bool
 }
 
+// newApp is the interface open on repo's context, on its home screen.
 func newApp(ctx context.Context, cfg *config.Config, repo *pool.Repo, opts Options) (*App, error) {
 	snap, err := repo.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
 	cache := repo.LoadCache()
-	ctx, cancel := context.WithCancel(ctx)
-	home, _ := os.UserHomeDir()
-	a := &App{
-		ctx:      ctx,
-		cancel:   cancel,
-		opts:     opts,
-		cfg:      cfg,
-		repo:     repo,
-		home:     home,
-		now:      time.Now,
-		fresh:    map[string]bool{},
-		sessions: cache.Sessions,
-		agents:   agentRuntimeInstalled(),
-		spinner:  spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(plain)),
-
-		darkBackground: true,
-	}
+	a := newAppShowing(ctx, cfg, opts, newHome())
+	a.repo = repo
+	a.fresh = map[string]bool{}
+	a.sessions = cache.Sessions
+	a.agents = agentRuntimeInstalled()
 	a.observed.snap, a.observed.statuses, a.observed.passes = snap, cache.Statuses, map[string]int{}
 	a.reshow()
 	a.pruneCache()
-	a.stack = []screen{newHome()}
+	return a, nil
+}
+
+// newAppShowing is the interface with root as its only screen, open on no
+// context until the caller gives it a repository.
+func newAppShowing(ctx context.Context, cfg *config.Config, opts Options, root screen) *App {
+	ctx, cancel := context.WithCancel(ctx)
+	home, _ := os.UserHomeDir()
+	a := &App{
+		ctx:     ctx,
+		cancel:  cancel,
+		opts:    opts,
+		cfg:     cfg,
+		home:    home,
+		now:     time.Now,
+		stack:   []screen{root},
+		spinner: spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(plain)),
+
+		darkBackground: true,
+	}
 	if len(opts.Notice) > 0 {
 		a.stack = append(a.stack, &noticeScreen{lines: opts.Notice})
 	}
-	return a, nil
+	return a
 }
+
+// inContext reports whether the interface is open on a context, whose pool
+// it reads, watches and syncs. Outside every context, where the picker
+// runs, repo is nil and there is no pool.
+func (a *App) inContext() bool { return a.repo != nil }
 
 // agentRuntimeInstalled reports whether any registered agent runtime is
 // installed on this machine.
@@ -222,15 +276,30 @@ func (a *App) pruneCache() {
 }
 
 func (a *App) Init() tea.Cmd {
-	return tea.Batch(
-		a.loadSessions(),
-		a.refreshStatuses(nil),
-		a.maybeFetch(false),
-		a.syncCmd(pool.SyncAuto),
-		tick(1),
-		a.startAnimation(),
-		tea.RequestBackgroundColor,
-	)
+	cmds := []tea.Cmd{a.watchPool(), tick(1), a.startAnimation(), tea.RequestBackgroundColor}
+	if root, ok := a.stack[0].(initializer); ok {
+		cmds = append(cmds, root.init(a))
+	}
+	return tea.Batch(cmds...)
+}
+
+// watchPool starts the background work that brings an open context's pool
+// up to date: its sessions, its statuses, a fetch when origin is stale, and
+// syncing .env and .claude. Outside every context it does nothing.
+func (a *App) watchPool() tea.Cmd {
+	if !a.inContext() {
+		return nil
+	}
+	return tea.Batch(a.loadSessions(), a.refreshStatuses(nil), a.maybeFetch(false), a.syncCmd(pool.SyncAuto))
+}
+
+// rereadPool reads an open context's worktrees and sessions again. Outside
+// every context it does nothing.
+func (a *App) rereadPool() tea.Cmd {
+	if !a.inContext() {
+		return nil
+	}
+	return tea.Batch(a.reloadSnapshot(), a.loadSessions())
 }
 
 // animFrame paces the selection gradient: smooth enough to read as motion,
@@ -308,7 +377,7 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		cmds := []tea.Cmd{tick(msg.n + 1)}
 		if msg.n%5 == 0 {
-			cmds = append(cmds, a.reloadSnapshot(), a.loadSessions())
+			cmds = append(cmds, a.rereadPool())
 		}
 		return a, tea.Batch(cmds...)
 	case animMsg:
@@ -331,9 +400,8 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// stale. Multiplexers report focus on every pane switch, so the
 		// expensive status pass is throttled.
 		a.blurred = false
-		cmds := []tea.Cmd{a.reloadSnapshot(), a.loadSessions()}
-		cmds = append(cmds, a.startAnimation())
-		if time.Since(a.lastStatusPass) > 30*time.Second {
+		cmds := []tea.Cmd{a.rereadPool(), a.startAnimation()}
+		if a.inContext() && time.Since(a.lastStatusPass) > 30*time.Second {
 			cmds = append(cmds, a.refreshStatuses(nil))
 		}
 		return a, tea.Batch(cmds...)
@@ -367,7 +435,10 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case syncDoneMsg:
 		a.syncing = false
 		a.issues = msg.report.Issues
-		if msg.force && len(msg.report.Issues) == 0 {
+		switch {
+		case msg.suffixEdited:
+			a.notify(envSuffixSynced(msg.report))
+		case msg.force && len(msg.report.Issues) == 0:
 			a.notify(levelInfo, fmt.Sprintf("Synced (%s)", plural(len(msg.report.Changes), "change", "changes")))
 		}
 	case stepDoneMsg:
@@ -377,6 +448,12 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case commitsCountedMsg:
 		msg.prompt.counted(msg.count, msg.err)
 		return a, nil
+	case configSavedMsg:
+		return a, a.takeSettings(msg)
+	case contextsLoadedMsg, contextsCountedMsg:
+		// They belong to the picker, the root screen outside every context,
+		// which takes them even under the set-up screen.
+		return a, a.stack[0].update(a, msg)
 	case quitHeldMsg:
 		a.quitting, a.modal = true, nil
 		return a, nil
@@ -424,7 +501,10 @@ func (a *App) View() tea.View {
 	var v tea.View
 	v.AltScreen = true
 	v.ReportFocus = true
-	v.WindowTitle = "dv · " + a.repo.Name()
+	v.WindowTitle = "dv"
+	if a.inContext() {
+		v.WindowTitle += " · " + a.repo.Name()
+	}
 	if a.w == 0 || a.h == 0 {
 		return v
 	}
@@ -477,6 +557,9 @@ func (a *App) hints() []hint {
 // renderHeader is a breadcrumb (dv, the context, the current screen) with
 // the pool's counts on the right, shortened to fit.
 func (a *App) renderHeader(w int) string {
+	if !a.inContext() {
+		return a.renderPickerHeader(w)
+	}
 	title := stBold.Render("dv") + "  " + a.repo.Name()
 	if t, ok := a.top().(titled); ok && t.title() != "" {
 		title += stMuted.Render("  ›  ") + t.title()
@@ -556,7 +639,10 @@ func (a *App) renderStatus(w int) string {
 	case a.syncing:
 		right = append(right, a.spinner.View()+" syncing")
 	}
-	shows := stMuted.Render(", " + keys.Key(keymap.HomeLog) + " shows")
+	shows := ""
+	if a.inContext() { // the log screen, which lists them, opens from home
+		shows = stMuted.Render(", " + keys.Key(keymap.HomeLog) + " shows")
+	}
 	switch {
 	case len(a.issues) > 0:
 		right = append(right, stWarn.Render(plural(len(a.issues), "sync issue", "sync issues"))+shows)
@@ -830,6 +916,9 @@ func (a *App) maybeFetch(force bool) tea.Cmd {
 type syncDoneMsg struct {
 	report pool.SyncReport
 	force  bool
+	// suffixEdited is true for the sync after an env suffix edit, which says
+	// how it went.
+	suffixEdited bool
 }
 
 // syncCmd syncs .env and .claude across main and every pool slot.
@@ -876,8 +965,9 @@ type action struct {
 
 // step is one change an action makes to the pool.
 type step struct {
-	// row is the branch whose row the verb marks; empty for a change to the
-	// pool as a whole.
+	// row is the row the verb marks: a branch on the home screen, a context
+	// in the picker, or the pool size in config; empty for a change no row
+	// shows. Two actions never work on one row at once.
 	row string
 	// verb marks the row until the step's work finishes, such as "parking".
 	verb string
@@ -888,6 +978,12 @@ type step struct {
 	// independent lets the steps after this one run when it fails, as each
 	// branch of a sweep stands alone. Any other failed step ends the action.
 	independent bool
+	// runsAfterCancel runs the step even once the action was cancelled, as
+	// long as the steps before it succeeded, handing its work the cancelled
+	// context: for work that must end itself, putting back or saying what
+	// the steps before it began, rather than stop between steps. Its failure
+	// is its own account of the cancel, and shows as it is.
+	runsAfterCancel bool
 	// work does the git work in the background. It must not touch the App.
 	work func(ctx context.Context) opResult
 	// after runs once the step's work has finished.
@@ -903,6 +999,11 @@ type opResult struct {
 	err     error
 	cd      string   // open this directory (quits the TUI)
 	touched []string // worktrees whose status should be recomputed
+	// changeInto is where the shell changes into once dv ends, failed or
+	// not, as after a set-up registered a clone it moved; unlike cd, it
+	// leaves the interface open, and holds even when the interface closed
+	// before the step finished.
+	changeInto string
 }
 
 // message is what the message line says about a step that succeeded.
@@ -926,7 +1027,8 @@ type runningAction struct {
 	results []opResult // of the steps that ran, in order
 	ended   bool       // every step ran, or one that the rest depend on failed
 	// cancel ends the context every git call of the action's work runs
-	// under, interrupting the step at work; the steps after it do not run.
+	// under, interrupting the step at work; the steps after it do not run,
+	// unless they run after a cancel.
 	cancel context.CancelFunc
 	// reported is every result the work has reported, including those that
 	// came after the interface closed, which results never sees.
@@ -1010,14 +1112,14 @@ func (a *App) runOp(requested action) tea.Cmd {
 		defer cancel()
 		for i, planned := range requested.steps {
 			res := planned.work(ctx)
-			if res.err != nil && errors.Is(ctx.Err(), context.Canceled) {
+			if res.err != nil && errors.Is(ctx.Err(), context.Canceled) && !planned.runsAfterCancel {
 				res.err = cancelled(requested.label, planned, res.err)
 			}
 			reported.add(res)
 			finalStep := i == len(requested.steps)-1
 			endsAction := res.err != nil && !planned.independent
-			cancelled := ctx.Err() != nil
-			last := finalStep || endsAction || cancelled
+			stopsForCancel := ctx.Err() != nil && (finalStep || !requested.steps[i+1].runsAfterCancel)
+			last := finalStep || endsAction || stopsForCancel
 			finished <- stepDoneMsg{actionID: id, stepIndex: i, res: res, last: last}
 			if last {
 				return
@@ -1062,8 +1164,11 @@ func (a *App) stepDone(msg stepDoneMsg) tea.Cmd {
 	ran, res := &running.steps[msg.stepIndex], msg.res
 	ran.finished = true
 	running.results = append(running.results, res)
+	if res.changeInto != "" {
+		a.changeInto = res.changeInto
+	}
 
-	cmds := []tea.Cmd{a.loadSessions(), a.reloadSnapshot()}
+	cmds := []tea.Cmd{a.rereadPool()}
 	// The predicted and touched worktrees are read again after a failure as
 	// well, so the next attempt does not decide from the status that let this
 	// one start.
@@ -1115,14 +1220,18 @@ func (a *App) cancelActions() {
 	}
 }
 
-// noteLateFailures adds the failures that actions' work reported after the
-// interface closed, which no screen showed, to those dv prints on exit. It
-// runs once the work has ended.
-func (a *App) noteLateFailures() {
+// noteLateResults takes what actions' work reported after the interface
+// closed: the failures, which no screen showed, join those dv prints on
+// exit, and where a step has the shell change into still holds. It runs
+// once the work has ended.
+func (a *App) noteLateResults() {
 	for _, running := range a.actions {
 		for _, res := range running.reported.since(len(running.results)) {
 			if res.err != nil {
 				a.unseenFailures = append(a.unseenFailures, res.err)
+			}
+			if res.changeInto != "" {
+				a.changeInto = res.changeInto
 			}
 		}
 	}

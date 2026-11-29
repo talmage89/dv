@@ -14,36 +14,164 @@ import (
 	"github.com/talmage89/dv/keymap"
 )
 
-// configScreen edits dv's settings, stored in the settings directory: each
-// one in the file its scope names. Its first row is the pool size, which
-// opens the scale screen; the settings follow it.
+// configScreen edits dv's settings, one section per settings file: this
+// context's, then those for all contexts, each row saying where its value
+// comes from. Its first row is the pool size, which previews the worktrees
+// a new size adds or removes before enter applies it.
 type configScreen struct {
-	cursor  int
+	cursor int
+	offset int // the first body line shown
+	// editing is true while the selected row's value is typed into input.
 	editing bool
 	input   textinput.Model
-	err     string
+	// adjusting is true once the pool size row's target moved away from the
+	// pool's size; target is that size.
+	adjusting bool
+	target    int
+	templates []string // the template names the template row offers
+	envSuffix string   // the env suffix as last read
 }
 
-func newConfigScreen() *configScreen {
-	in := textinput.New()
-	in.Prompt = ""
-	st := textinput.DefaultStyles(true)
-	st.Focused.Text = stBold
-	in.SetStyles(st)
-	return &configScreen{input: in}
+func newConfigScreen(a *App) *configScreen {
+	input := textinput.New()
+	input.Prompt = ""
+	styles := textinput.DefaultStyles(true)
+	styles.Focused.Text = stBold
+	styles.Focused.Placeholder = stMuted
+	input.SetStyles(styles)
+	s := &configScreen{input: input}
+	templates, _, _ := config.Templates()
+	for _, template := range templates {
+		s.templates = append(s.templates, template.Name)
+	}
+	s.envSuffix, _, _ = a.repo.Context.EnvSuffix()
+	return s
 }
 
-// firstSettingRow is the row of config.Specs[0]; the pool size row is above
-// it.
-const firstSettingRow = 1
+// init reads again, in the background, the statuses the pool size preview
+// decides which worktrees are free by.
+func (s *configScreen) init(a *App) tea.Cmd {
+	var stale []string
+	for _, slot := range a.snap.Slots {
+		if slot.Detached() && !slot.Missing && !a.fresh[slot.Path] {
+			stale = append(stale, slot.Path)
+		}
+	}
+	return a.refreshStatuses(stale)
+}
 
-// onPoolSize reports whether the cursor is on the pool size row.
-func (s *configScreen) onPoolSize() bool { return s.cursor < firstSettingRow }
+// configRowKind is what a config row shows and edits.
+type configRowKind int
 
-func (s *configScreen) spec() config.Spec { return config.Specs[s.cursor-firstSettingRow] }
+const (
+	rowPoolSize       configRowKind = iota // the number of pooled worktrees
+	rowSetting                             // one setting's value
+	rowJumpPlace                           // one of the jump places
+	rowAddJumpPlace                        // a new jump place
+	rowPreviewSection                      // one preview section, on or off
+	rowEnvSuffix                           // the env suffix file
+)
+
+type configRow struct {
+	kind  configRowKind
+	scope config.Scope // the section the row is in
+	group string
+	label string
+	// key is the setting the row edits: its own with rowSetting, KeyJump
+	// with the jump place rows, and KeyPreviewSections with
+	// rowPreviewSection.
+	key     config.Key
+	place   int    // with rowJumpPlace, its index among the places
+	section string // with rowPreviewSection
+}
+
+// jumpPlaceForm is what a jump place's line holds.
+const jumpPlaceForm = "a key, a label, and main, base or a ref"
+
+// settingLabels are the config screen's short names for the settings it
+// shows in a row of their own.
+var settingLabels = map[config.Key]string{
+	config.KeyMain:          "main clone",
+	config.KeyRoot:          "root",
+	config.KeyPrefix:        "prefix",
+	config.KeyBase:          "base",
+	config.KeySyncEnv:       "syncEnv",
+	config.KeyEnvSource:     "env source",
+	config.KeySyncClaude:    "syncClaude",
+	config.KeyUser:          "user",
+	config.KeyEmails:        "emails",
+	config.KeyPreviewLayout: "layout",
+	config.KeyPalette:       "palette",
+	config.KeyTemplate:      "template",
+	config.KeyRunJobs:       "parallelism",
+}
+
+// rows are the screen's rows in order, grouped as the settings belong
+// together.
+func (s *configScreen) rows(a *App) []configRow {
+	setting := func(scope config.Scope, group string, key config.Key) configRow {
+		return configRow{kind: rowSetting, scope: scope, group: group, label: settingLabels[key], key: key}
+	}
+	own, shared := config.ScopeContext, config.ScopeShared
+	rows := []configRow{
+		{kind: rowPoolSize, scope: own, group: "pool", label: "worktrees"},
+		setting(own, "pool", config.KeyMain),
+		setting(own, "pool", config.KeyRoot),
+		setting(own, "pool", config.KeyPrefix),
+		setting(own, "branches", config.KeyBase),
+	}
+	for i, place := range a.cfg.JumpPlaces() {
+		rows = append(rows, configRow{kind: rowJumpPlace, scope: own, group: "jump", label: place.Key + "  " + place.Label, key: config.KeyJump, place: i})
+	}
+	rows = append(rows,
+		configRow{kind: rowAddJumpPlace, scope: own, group: "jump", label: "add", key: config.KeyJump},
+		setting(own, "sync", config.KeySyncEnv),
+		setting(own, "sync", config.KeyEnvSource),
+		configRow{kind: rowEnvSuffix, scope: own, group: "sync", label: "env suffix"},
+		setting(own, "sync", config.KeySyncClaude),
+		setting(shared, "you", config.KeyUser),
+		setting(shared, "you", config.KeyEmails),
+		setting(shared, "preview", config.KeyPreviewLayout),
+	)
+	for _, section := range config.PreviewSections {
+		rows = append(rows, configRow{kind: rowPreviewSection, scope: shared, group: "preview", label: section, key: config.KeyPreviewSections, section: section})
+	}
+	return append(rows,
+		setting(shared, "look", config.KeyPalette),
+		setting(shared, "new contexts", config.KeyTemplate),
+		setting(shared, "exec", config.KeyRunJobs),
+	)
+}
+
+func (s *configScreen) selected(a *App) configRow {
+	rows := s.rows(a)
+	s.cursor = min(max(s.cursor, 0), len(rows)-1)
+	return rows[s.cursor]
+}
+
+// spec is the spec of the setting a row edits.
+func (row configRow) spec() config.Spec {
+	spec, _ := config.SpecFor(row.key)
+	return spec
+}
+
+// editsCommand reports whether the row is the command section's, whose
+// enter edits the preview command.
+func (row configRow) editsCommand() bool {
+	return row.kind == rowPreviewSection && row.section == "command"
+}
+
+// cycles reports whether a setting's row steps through options, or turns on
+// and off, rather than taking a typed value.
+func (row configRow) cycles() bool {
+	kind := row.spec().Kind
+	return kind == config.KindBool || kind == config.KindChoice || row.key == config.KeyTemplate
+}
 
 func (s *configScreen) update(a *App, msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
+	case envSuffixEditedMsg:
+		return s.envSuffixEdited(a, msg)
 	case tea.PasteMsg:
 		if s.editing {
 			text, _, _ := strings.Cut(strings.TrimSpace(msg.Content), "\n")
@@ -54,91 +182,9 @@ func (s *configScreen) update(a *App, msg tea.Msg) tea.Cmd {
 		}
 	case tea.KeyPressMsg:
 		if s.editing {
-			switch k := msg.String(); {
-			case keys.Is(k, keymap.TextCancel):
-				s.editing = false
-				s.err = ""
-				return nil
-			case keys.Is(k, keymap.TextSubmit):
-				return s.save(a, s.input.Value())
-			}
-			var cmd tea.Cmd
-			s.input, cmd = s.input.Update(msg)
-			return cmd
+			return s.editKey(a, msg)
 		}
-		k := msg.String()
-		switch {
-		case keys.Is(k, keymap.ListHelp):
-			a.openHelp()
-			return nil
-		case keys.Is(k, keymap.ListBack):
-			a.pop()
-			return nil
-		case keys.Is(k, keymap.ListUp):
-			s.cursor = max(s.cursor-1, 0)
-			s.err = ""
-			return nil
-		case keys.Is(k, keymap.ListDown):
-			lastRow := firstSettingRow + len(config.Specs) - 1
-			s.cursor = min(s.cursor+1, lastRow)
-			s.err = ""
-			return nil
-		case s.onPoolSize():
-			if keys.Is(k, keymap.ConfigEdit) {
-				return a.push(newScale(a))
-			}
-			return nil
-		}
-
-		spec := s.spec()
-		setting := a.cfg.Get(spec.Key)
-		switch {
-		case keys.Is(k, keymap.ConfigEdit), keys.Is(k, keymap.ListToggle):
-			if setting.Source == config.SourceEnv {
-				s.err = "Set by $" + setting.EnvVar + " in your environment; change it there."
-				return nil
-			}
-			switch spec.Kind {
-			case config.KindBool:
-				return s.save(a, strconv.FormatBool(!a.cfg.Bool(spec.Key)))
-			case config.KindChoice:
-				return s.save(a, cycle(spec.Options, setting.Value, 1))
-			case config.KindPlaces:
-				s.err = "Set jump places with dv config " + string(spec.Key) + ", one place per line."
-				return nil
-			}
-			if !keys.Is(k, keymap.ConfigEdit) {
-				return nil
-			}
-			s.editing = true
-			s.err = ""
-			s.input.SetValue(setting.Value)
-			s.input.CursorEnd()
-			return s.input.Focus()
-		case keys.Is(k, keymap.ConfigPrev), keys.Is(k, keymap.ConfigNext):
-			if spec.Kind != config.KindChoice || setting.Source == config.SourceEnv {
-				return nil
-			}
-			step := 1
-			if keys.Is(k, keymap.ConfigPrev) {
-				step = -1
-			}
-			return s.save(a, cycle(spec.Options, setting.Value, step))
-		case keys.Is(k, keymap.ConfigReset):
-			file, stored, err := s.storedIn(a, setting.Source)
-			if err != nil {
-				s.err = err.Error()
-				return nil
-			}
-			if !stored {
-				return nil
-			}
-			if err := config.Unset(a.ctx, file, spec.Key); err != nil {
-				s.err = err.Error()
-				return nil
-			}
-			return s.reload(a, "Reset "+spec.Label+" to its default")
-		}
+		return s.key(a, msg.String())
 	}
 	if s.editing {
 		var cmd tea.Cmd
@@ -148,196 +194,240 @@ func (s *configScreen) update(a *App, msg tea.Msg) tea.Cmd {
 	return nil
 }
 
-// save writes the row's setting to the file its shown value came from, so
-// editing a context's override changes the override; a value no file holds
-// goes to the file the setting's scope names.
-func (s *configScreen) save(a *App, value string) tea.Cmd {
-	spec := s.spec()
-	file, stored, err := s.storedIn(a, a.cfg.Get(spec.Key).Source)
-	if err == nil && !stored {
-		file, err = a.repo.Context.FileFor(spec.Key)
+func (s *configScreen) editKey(a *App, msg tea.KeyPressMsg) tea.Cmd {
+	switch k := msg.String(); {
+	case keys.Is(k, keymap.TextCancel):
+		s.editing = false
+		return nil
+	case keys.Is(k, keymap.TextSubmit):
+		s.editing = false
+		return s.submitEdit(a, s.selected(a), s.input.Value())
 	}
-	if err != nil {
-		s.err = err.Error()
+	var cmd tea.Cmd
+	s.input, cmd = s.input.Update(msg)
+	return cmd
+}
+
+func (s *configScreen) key(a *App, k string) tea.Cmd {
+	rows := s.rows(a)
+	switch {
+	case keys.Is(k, keymap.ListHelp):
+		a.openHelp()
+		return nil
+	case keys.Is(k, keymap.ListBack):
+		a.pop()
+		return nil
+	case keys.Is(k, keymap.ListUp):
+		s.moveTo(a, s.cursor-1)
+		return nil
+	case keys.Is(k, keymap.ListDown):
+		s.moveTo(a, min(s.cursor+1, len(rows)-1))
 		return nil
 	}
-	if err := config.Set(a.ctx, file, spec.Key, value); err != nil {
-		s.err = err.Error()
+
+	row := s.selected(a)
+	switch {
+	case keys.Is(k, keymap.ConfigPrev):
+		return s.change(a, row, -1)
+	case keys.Is(k, keymap.ConfigNext):
+		return s.change(a, row, 1)
+	case keys.Is(k, keymap.ListToggle):
+		turnsOnAndOff := row.kind == rowPreviewSection || row.kind == rowSetting && row.spec().Kind == config.KindBool
+		if turnsOnAndOff {
+			return s.change(a, row, 1)
+		}
+	case keys.Is(k, keymap.ConfigEdit):
+		return s.edit(a, row)
+	case keys.Is(k, keymap.ConfigReset):
+		return s.reset(a, row)
+	}
+	return nil
+}
+
+// moveTo moves the cursor to a row, leaving the pool size as it is when
+// the cursor leaves that row.
+func (s *configScreen) moveTo(a *App, row int) {
+	s.cursor = max(row, 0)
+	if s.selected(a).kind != rowPoolSize {
+		s.adjusting = false
+	}
+}
+
+// change steps a row's value: the pool size's target, an option, or on
+// and off.
+func (s *configScreen) change(a *App, row configRow, step int) tea.Cmd {
+	switch row.kind {
+	case rowPoolSize:
+		s.adjustPoolSize(a, step)
+		return nil
+	case rowPreviewSection:
+		return s.toggleSection(a, row)
+	case rowSetting:
+		return s.changeSetting(a, row, step)
+	}
+	return nil
+}
+
+// changeSetting steps a setting's value to the next option or turns it on
+// or off, unless its environment variable sets it.
+func (s *configScreen) changeSetting(a *App, row configRow, step int) tea.Cmd {
+	if s.setByEnvironment(a, row.key) {
 		return nil
 	}
-	s.editing = false
-	return s.reload(a, "Saved "+spec.Label)
-}
-
-// storedIn returns the settings file a value with this source was read
-// from, and false for a value no file holds.
-func (s *configScreen) storedIn(a *App, source config.Source) (config.File, bool, error) {
-	switch source {
-	case config.SourceContext:
-		return a.repo.Context.File(), true, nil
-	case config.SourceShared:
-		file, err := config.SharedFile()
-		return file, err == nil, err
-	default:
-		return config.File{}, false, nil
-	}
-}
-
-// reload reopens the repo with the saved settings so they take effect
-// immediately.
-func (s *configScreen) reload(a *App, toast string) tea.Cmd {
-	repo, err := pool.Open(a.ctx, a.repo.Context)
-	if err != nil {
-		s.err = "Saved, but the repo no longer opens: " + err.Error()
-		return nil
-	}
-	snap, err := repo.Snapshot(a.ctx)
-	if err != nil {
-		s.err = err.Error()
-		return nil
-	}
-	a.cfg, a.repo = repo.Config, repo
-	a.replaceSnapshot(snap)
-	a.notify(levelInfo, toast)
-	return tea.Batch(a.loadSessions(), a.refreshStatuses(nil), a.startAnimation())
-}
-
-func (s *configScreen) view(a *App, w, h int) string {
-	inner := w - 4
-	const labelW = 20
-	body := []string{s.poolSizeRow(a, labelW, inner)}
-	for i, spec := range config.Specs {
-		v := a.cfg.Get(spec.Key)
-		selected := firstSettingRow+i == s.cursor
-		bar := "  "
-		label := pad(strings.ToLower(spec.Label), labelW)
-		if selected {
-			bar = selMarker() + " "
-			label = rainbow(label)
-		}
-		if selected && s.editing {
-			body = append(body, bar+label+s.input.View())
-			continue
-		}
-		src := stMuted.Render(v.SourceLabel())
-		if v.Source == config.SourceEnv {
-			src = stWarn.Render(v.SourceLabel())
-		}
-		body = append(body, bar+label+spread(s.value(a, spec, v), src, inner-labelW-2))
-	}
-	body = append(body, "")
-	indent := strings.Repeat(" ", labelW+2)
-	help := "How many worktrees the pool keeps. " + keys.Key(keymap.ConfigEdit) + " shows the worktrees a new size adds or removes before anything changes."
-	if !s.onPoolSize() {
-		spec := s.spec()
-		help = spec.Help
-		if spec.EnvVar != "" {
-			help += " $" + spec.EnvVar + " overrides it."
-		}
-	}
-	for _, l := range wrap(help, inner-labelW-2) {
-		body = append(body, indent+stMuted.Render(l))
-	}
-	if s.err != "" {
-		body = append(body, "")
-		for _, l := range wrap(s.err, inner-labelW-2) {
-			body = append(body, indent+stErr.Render(l))
-		}
-	}
-	body = append(body, "")
-	integration := "shell integration installed"
-	if !a.opts.CanCD {
-		integration = stWarn.Render("shell integration not installed") + stMuted.Render(", run dv install")
-	}
-	if shared, err := config.SharedFile(); err == nil {
-		body = append(body, indent+stMuted.Render("settings live in "+tildify(shared.Path, a.home)+" and "+tildify(a.repo.Context.File().Path, a.home)))
-	}
-	body = append(body, indent+stMuted.Render("env suffix: "+tildify(a.repo.Context.EnvSuffixPath(), a.home)))
-	body = append(body, indent+stMuted.Render(integration+" · dv "+a.opts.Version))
-	return panel("", body, w, h, true)
-}
-
-// poolSizeRow is the first row: how many worktrees the pool keeps.
-func (s *configScreen) poolSizeRow(a *App, labelW, inner int) string {
-	bar, label := "  ", pad("worktrees", labelW)
-	if s.onPoolSize() {
-		bar, label = selMarker()+" ", rainbow(label)
-	}
-	free, _ := a.freeCount()
-	value := strconv.Itoa(len(a.snap.Slots)) + stMuted.Render(fmt.Sprintf("   %d checked out · %d free", len(a.snap.CheckedOut()), free))
-	return bar + label + truncate(value, inner-labelW-2)
-}
-
-// value renders a setting's current value for its row.
-func (s *configScreen) value(a *App, spec config.Spec, v config.Value) string {
+	spec, value := row.spec(), a.cfg.String(row.key)
 	switch {
 	case spec.Kind == config.KindBool:
-		if a.cfg.Bool(spec.Key) {
-			return "on"
-		}
-		return stMuted.Render("off")
-	case spec.Kind == config.KindPlaces:
-		var places []string
-		for _, place := range a.cfg.JumpPlaces() {
-			places = append(places, place.Key+" "+place.Label)
-		}
-		return strings.Join(places, " · ")
+		return s.save(a, row.key, strconv.FormatBool(!a.cfg.Bool(row.key)))
 	case spec.Kind == config.KindChoice:
-		var parts []string
-		for _, o := range spec.Options {
-			if o == v.Value {
-				parts = append(parts, o)
-			} else {
-				parts = append(parts, stMuted.Render(o))
-			}
-		}
-		return strings.Join(parts, "   ")
-	case v.Value == "":
-		return stMuted.Render("none")
-	case spec.Kind == config.KindPath:
-		return tildify(v.Value, a.home)
+		return s.save(a, row.key, cycle(spec.Options, value, step))
+	case row.key == config.KeyTemplate && len(s.templates) > 0:
+		return s.save(a, row.key, cycle(s.templates, value, step))
 	}
-	return v.Value
+	return nil
 }
-
-func (s *configScreen) hints(a *App) []hint {
-	if s.editing {
-		return []hint{{keys.Key(keymap.TextSubmit), "save"}, {keys.Key(keymap.TextCancel), "cancel"}}
-	}
-	move := hint{keys.Pair(keymap.ListUp, keymap.ListDown), "move"}
-	reset := hint{keys.Key(keymap.ConfigReset), "reset"}
-	back := hint{keys.Key(keymap.ListBack), "back"}
-	if s.onPoolSize() {
-		return []hint{move, {keys.Key(keymap.ConfigEdit), "change"}, back}
-	}
-	switch s.spec().Kind {
-	case config.KindBool:
-		return []hint{move, {keys.Key(keymap.ListToggle), "toggle"}, reset, back}
-	case config.KindChoice:
-		return []hint{move, {keys.Pair(keymap.ConfigPrev, keymap.ConfigNext), "choose"}, reset, back}
-	case config.KindPlaces:
-		return []hint{move, reset, back}
-	}
-	return []hint{move, {keys.Key(keymap.ConfigEdit), "edit"}, reset, back}
-}
-
-func (s *configScreen) help() []helpSection {
-	return []helpSection{{"Config", []hint{
-		{keys.Keys(keymap.ListUp), "move up"},
-		{keys.Keys(keymap.ListDown), "move down"},
-		{keys.Keys(keymap.ConfigEdit), "edit (toggles on/off settings; on worktrees, changes the pool size)"},
-		{keys.Keys(keymap.ListToggle), "toggle an on/off setting"},
-		{keys.Keys(keymap.ConfigPrev) + " / " + keys.Keys(keymap.ConfigNext), "choose an option"},
-		{keys.Keys(keymap.ConfigReset), "reset (removes it from the file it came from)"},
-		{keys.Keys(keymap.TextSubmit) + " / " + keys.Keys(keymap.TextCancel), "save / cancel an edit"},
-		{keys.Keys(keymap.ListBack), "back"},
-	}}}
-}
-
-func (s *configScreen) title() string { return "config" }
 
 // cycle returns the option step places after current, wrapping around.
 func cycle(options []string, current string, step int) string {
 	i := slices.Index(options, current)
 	return options[((i+step)%len(options)+len(options))%len(options)]
+}
+
+// edit is enter on a row: it applies the pool size, toggles on and off,
+// opens the env suffix in the editor, or types a new value in place.
+func (s *configScreen) edit(a *App, row configRow) tea.Cmd {
+	switch row.kind {
+	case rowPoolSize:
+		return s.applyPoolSize(a)
+	case rowEnvSuffix:
+		return s.editEnvSuffix(a)
+	case rowJumpPlace:
+		return s.startEditing(a.cfg.JumpPlaces()[row.place].String(), "")
+	case rowAddJumpPlace:
+		return s.startEditing("", jumpPlaceForm)
+	case rowPreviewSection:
+		if !row.editsCommand() {
+			return s.toggleSection(a, row)
+		}
+		if s.setByEnvironment(a, config.KeyPreviewCommand) {
+			return nil
+		}
+		return s.startEditing(a.cfg.String(config.KeyPreviewCommand), "")
+	}
+
+	if row.key == config.KeyMain {
+		a.notify(levelInfo, "The main clone is where the clone is on disk, so it cannot change here.")
+		return nil
+	}
+	if s.setByEnvironment(a, row.key) {
+		return nil
+	}
+	if row.cycles() {
+		return s.changeSetting(a, row, 1)
+	}
+	value := a.cfg.String(row.key)
+	if row.spec().Kind == config.KindPath {
+		// Shown as the row shows it; dv expands ~ when it saves a path.
+		value = tildify(value, a.home)
+	}
+	return s.startEditing(value, "")
+}
+
+func (s *configScreen) startEditing(value, placeholder string) tea.Cmd {
+	s.editing = true
+	s.input.Placeholder = placeholder
+	s.input.SetValue(value)
+	s.input.CursorEnd()
+	return s.input.Focus()
+}
+
+// submitEdit saves what was typed into a row.
+func (s *configScreen) submitEdit(a *App, row configRow, typed string) tea.Cmd {
+	switch row.kind {
+	case rowJumpPlace:
+		places := placeLines(a.cfg.JumpPlaces())
+		places[row.place] = typed
+		return s.saveJumpPlaces(a, places, "Saved the jump place")
+	case rowAddJumpPlace:
+		return s.saveJumpPlaces(a, append(placeLines(a.cfg.JumpPlaces()), typed), "Added the jump place")
+	case rowPreviewSection:
+		return s.save(a, config.KeyPreviewCommand, typed)
+	}
+	return s.save(a, row.key, typed)
+}
+
+// --- the env suffix ----------------------------------------------------------
+
+// envSuffixEditedMsg is the editor closing on the env suffix.
+type envSuffixEditedMsg struct {
+	edit   config.EnvSuffixEdit
+	editor string
+	err    error
+}
+
+// editEnvSuffix suspends the interface and opens the env suffix in the
+// editor; the interface comes back when the editor closes. It waits for a
+// running sync to end first: a sync that read the suffix once the editor
+// saved it would rewrite, by its date, a .env edited by hand.
+func (s *configScreen) editEnvSuffix(a *App) tea.Cmd {
+	if a.syncing {
+		a.notify(levelWarn, "A sync is running. Edit the env suffix once it ends.")
+		return nil
+	}
+	suffixEdit, err := a.repo.Context.BeginEnvSuffixEdit()
+	if err != nil {
+		a.notify(levelError, err.Error())
+		return nil
+	}
+	edit, editor := a.repo.Context.EditEnvSuffix(a.ctx)
+	return tea.ExecProcess(edit, func(err error) tea.Msg { return envSuffixEditedMsg{edit: suffixEdit, editor: editor, err: err} })
+}
+
+// envSuffixEdited syncs every worktree's .env once the editor changed the
+// env suffix, when syncEnv is on, rewriting only those that hold what dv
+// wrote with the suffix before. No other sync runs meanwhile: the editor
+// opens only while none does, and the interface waits for the editor.
+func (s *configScreen) envSuffixEdited(a *App, msg envSuffixEditedMsg) tea.Cmd {
+	path := tildify(a.repo.Context.EnvSuffixPath(), a.home)
+	after, changed, err := msg.edit.Finish()
+	if err != nil {
+		a.notify(levelError, err.Error())
+		return nil
+	}
+	s.envSuffix = after
+	savedLevel, saved := levelInfo, "Saved the env suffix"
+	switch {
+	case msg.err != nil && !changed:
+		a.notify(levelError, fmt.Sprintf("%s did not finish (%v), so dv synced nothing; the env suffix is %s", msg.editor, msg.err, path))
+		return nil
+	case msg.err != nil:
+		savedLevel, saved = levelWarn, fmt.Sprintf("%s did not finish (%v), but it saved the env suffix", msg.editor, msg.err)
+	case !changed:
+		a.notify(levelInfo, "The env suffix is unchanged.")
+		return nil
+	}
+	if !a.cfg.Bool(config.KeySyncEnv) {
+		a.notify(savedLevel, saved+". syncEnv is off, so no .env changed.")
+		return nil
+	}
+	a.notify(savedLevel, saved+"; syncing every worktree's .env with what it saved")
+	a.syncing = true
+	repo, paths, before := a.repo, a.syncTargets(), msg.edit.Before
+	return func() tea.Msg {
+		return syncDoneMsg{report: repo.SyncEnvAfterSuffixEdit(paths, before), suffixEdited: true}
+	}
+}
+
+// envSuffixSynced says how syncing the .env files after an env suffix edit
+// went: the .env files dv rewrote, and each it left because it holds
+// something dv did not write.
+func envSuffixSynced(report pool.SyncReport) (level, string) {
+	said := "Saved the env suffix and rewrote " + plural(len(report.Changes), ".env file", ".env files")
+	if len(report.Issues) == 0 {
+		return levelInfo, said + "."
+	}
+	var issues []string
+	for _, issue := range report.Issues {
+		issues = append(issues, issue.String())
+	}
+	return levelWarn, said + "; " + strings.Join(issues, "; ")
 }

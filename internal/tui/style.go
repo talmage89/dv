@@ -15,9 +15,9 @@ import (
 // The palette is deliberately minimal: the terminal's default foreground for
 // content, gray for secondary text and borders, and color only where it
 // carries meaning (red for uncommitted changes and errors, yellow for
-// warnings, and in the preview green and red for lines added and removed and
-// yellow for commit hashes, as git colors them). Colors are ANSI indices so
-// they follow the terminal's theme.
+// warnings, green for what set-up adds, and in the preview green and red for
+// lines added and removed and yellow for commit hashes, as git colors them).
+// Colors are ANSI indices so they follow the terminal's theme.
 var (
 	colMuted = lipgloss.Color("8")
 	colWarn  = lipgloss.Color("3")
@@ -387,6 +387,14 @@ func tildify(p, home string) string {
 		return "~" + p[len(home):]
 	}
 	return p
+}
+
+// tildifyWithin shortens every path under home in text to start with ~.
+func tildifyWithin(text, home string) string {
+	if home == "" {
+		return text
+	}
+	return strings.ReplaceAll(text, home+"/", "~/")
 }
 
 // wrap breaks s into lines of at most w cells, between words where it can

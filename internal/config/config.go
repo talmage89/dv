@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // Source says where a resolved value came from.
@@ -59,6 +60,16 @@ type Config struct {
 	values     map[Key]Value // each setting's value from its environment variable or a file
 	shared     map[Key]Value // the shared file's values
 	overridden map[Key]bool  // shared settings the context's own file sets
+	defaults   *defaults     // each default worked out once, since some run git
+}
+
+// defaults remembers each setting's default once it is worked out. A
+// screen redraws many times a second, and the defaults of base and emails
+// run git, so working them out on every read would make each keypress wait
+// on git. The settings are loaded again whenever they change.
+type defaults struct {
+	mutex  sync.Mutex
+	values map[Key]string
 }
 
 // Load resolves every setting as it applies inside the context. Environment
@@ -97,7 +108,12 @@ func readShared(ctx context.Context) (map[string][]string, error) {
 // stored resolves each setting from the files alone: a context's own file,
 // else, for a shared setting, the shared file.
 func stored(shared, own map[string][]string) *Config {
-	settings := &Config{values: map[Key]Value{}, shared: map[Key]Value{}, overridden: map[Key]bool{}}
+	settings := &Config{
+		values:     map[Key]Value{},
+		shared:     map[Key]Value{},
+		overridden: map[Key]bool{},
+		defaults:   &defaults{values: map[Key]string{}},
+	}
 	for _, spec := range Specs {
 		name := strings.ToLower(string(spec.Key))
 		isShared := spec.Scope == ScopeShared
@@ -151,7 +167,7 @@ func storedValue(spec Spec, lines []string) (string, bool) {
 	case spec.Kind == KindPlaces:
 		return strings.Join(nonEmpty, "\n"), true
 	case spec.Kind == KindPath:
-		return expandHome(nonEmpty[len(nonEmpty)-1]), true
+		return ExpandHome(nonEmpty[len(nonEmpty)-1]), true
 	default:
 		return nonEmpty[len(nonEmpty)-1], true
 	}
@@ -182,10 +198,20 @@ func (c *Config) Overridden(key Key) bool { return c.overridden[key] }
 
 func (c *Config) defaultValue(key Key) Value {
 	spec, _ := SpecFor(key)
-	if spec.Default != nil {
-		return Value{Value: spec.Default(c), Source: SourceDefault}
+	if spec.Default == nil {
+		return Value{Source: SourceDefault}
 	}
-	return Value{Source: SourceDefault}
+	c.defaults.mutex.Lock()
+	value, known := c.defaults.values[key]
+	c.defaults.mutex.Unlock()
+	if !known {
+		// Worked out unlocked, since one default may read another.
+		value = spec.Default(c)
+		c.defaults.mutex.Lock()
+		c.defaults.values[key] = value
+		c.defaults.mutex.Unlock()
+	}
+	return Value{Value: value, Source: SourceDefault}
 }
 
 // String is shorthand for Get(key).Value.
@@ -399,6 +425,11 @@ func (s Spec) normalize(ctx context.Context, value string) ([]string, error) {
 	case KindPath:
 		return s.normalizePath(ctx, value)
 	}
+	if s.Key == KeyTemplate {
+		if _, err := LookupTemplate(value); err != nil {
+			return nil, err
+		}
+	}
 	if s.Key == KeyPrefix && strings.ContainsRune(value, filepath.Separator) {
 		return nil, fmt.Errorf("prefix names directories inside the root, so it cannot contain %c", filepath.Separator)
 	}
@@ -406,7 +437,7 @@ func (s Spec) normalize(ctx context.Context, value string) ([]string, error) {
 }
 
 func (s Spec) normalizePath(ctx context.Context, value string) ([]string, error) {
-	path, err := filepath.Abs(expandHome(value))
+	path, err := filepath.Abs(ExpandHome(value))
 	if err != nil {
 		return nil, err
 	}
@@ -441,7 +472,9 @@ func parseList(spec Spec, value string) (chosen, unknown []string) {
 
 func joinList(options []string) string { return strings.Join(options, ", ") }
 
-func expandHome(p string) string {
+// ExpandHome expands a leading ~ in a path the user typed to their home
+// directory.
+func ExpandHome(p string) string {
 	if p == "~" || strings.HasPrefix(p, "~/") {
 		if home, err := os.UserHomeDir(); err == nil {
 			return filepath.Join(home, strings.TrimPrefix(p, "~"))

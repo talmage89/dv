@@ -2,12 +2,18 @@ package pool
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/talmage89/dv/internal/config"
 	"github.com/talmage89/dv/internal/gitx"
 )
 
@@ -302,4 +308,64 @@ func baseName(p string) string {
 		return p[i+1:]
 	}
 	return p
+}
+
+// WorktreeCounts are how many of a context's worktrees hold a branch, and
+// how many pooled ones are free, as git worktree list shows them.
+type WorktreeCounts struct {
+	CheckedOut int // linked worktrees holding a branch, pooled or not
+	Free       int // pooled worktrees at no branch
+}
+
+// ErrCloneMissing is finding no directory where a context's main clone
+// should be.
+var ErrCloneMissing = errors.New("main clone missing")
+
+// CloneMissingError is ErrCloneMissing with where dv expected the clone.
+type CloneMissingError struct {
+	Main string
+}
+
+func (missing *CloneMissingError) Error() string {
+	return ErrCloneMissing.Error() + " at " + missing.Main
+}
+
+func (missing *CloneMissingError) Is(target error) bool { return target == ErrCloneMissing }
+
+// CheckMainClone returns a CloneMissingError when nothing is where the
+// registration places the context's main clone.
+func CheckMainClone(registration config.Registration) error {
+	if _, err := os.Stat(registration.Main); errors.Is(err, fs.ErrNotExist) {
+		return &CloneMissingError{Main: registration.Main}
+	}
+	return nil
+}
+
+// CountWorktrees counts the worktrees of the context a registration places,
+// reading only git worktree list, so listing contexts never opens one. A
+// main clone that is gone is ErrCloneMissing.
+func CountWorktrees(ctx context.Context, registration config.Registration) (WorktreeCounts, error) {
+	if err := CheckMainClone(registration); err != nil {
+		return WorktreeCounts{}, err
+	}
+	out, err := gitx.Run(ctx, registration.Main, "worktree", "list", "--porcelain")
+	if err != nil {
+		return WorktreeCounts{}, fmt.Errorf("read the worktrees of %s: %s", registration.Main, gitx.Message(err))
+	}
+	root := filepath.Clean(registration.Root)
+	rootReal := realPath(root)
+	var counts WorktreeCounts
+	for i, worktree := range gitx.ParseWorktrees(out) {
+		mainOrGone := i == 0 || worktree.Prunable
+		if mainOrGone {
+			continue
+		}
+		switch {
+		case worktree.Branch != "":
+			counts.CheckedOut++
+		case slotNumber(worktree.Path, root, rootReal, registration.Prefix) >= 0:
+			counts.Free++
+		}
+	}
+	return counts, nil
 }

@@ -1,11 +1,13 @@
 package config
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -72,6 +74,60 @@ func (c Context) EnvSuffix() (text string, changed time.Time, err error) {
 	}
 	data, err := os.ReadFile(path)
 	return string(data), info.ModTime(), err
+}
+
+// EditEnvSuffix is the command that opens the env suffix itself, not a
+// copy, in the user's editor: $EDITOR, else $VISUAL, else vi, run by the
+// shell so an editor with its own arguments, such as "code --wait", works.
+// It returns the editor's name too, for messages.
+func (c Context) EditEnvSuffix(ctx context.Context) (edit *exec.Cmd, editor string) {
+	editor = cmp.Or(os.Getenv("EDITOR"), os.Getenv("VISUAL"), "vi")
+	return exec.CommandContext(ctx, "sh", "-c", editor+` "$1"`, "dv", c.EnvSuffixPath()), editor
+}
+
+// EnvSuffixEdit is the env suffix as it stood before an editor opened on
+// it, from BeginEnvSuffixEdit.
+type EnvSuffixEdit struct {
+	dvContext Context
+	// Before is the suffix's text before the edit.
+	Before        string
+	beforeChanged time.Time
+}
+
+// BeginEnvSuffixEdit records the env suffix as it stands, before an editor
+// opens on it.
+func (c Context) BeginEnvSuffixEdit() (EnvSuffixEdit, error) {
+	before, beforeChanged, err := c.EnvSuffix()
+	if err != nil {
+		return EnvSuffixEdit{}, err
+	}
+	return EnvSuffixEdit{dvContext: c, Before: before, beforeChanged: beforeChanged}, nil
+}
+
+// Finish reads the env suffix once the editor has closed, and reports
+// whether its text changed. An editor that saved the text unchanged leaves
+// the file's modification time as it was before, so sync, which weighs that
+// time against each .env, never takes saving for a change. A file the
+// editor created empty is dated at the Unix epoch, as never changed.
+func (edit EnvSuffixEdit) Finish() (after string, changed bool, err error) {
+	after, afterChanged, err := edit.dvContext.EnvSuffix()
+	if err != nil {
+		return "", false, err
+	}
+	if after != edit.Before {
+		return after, true, nil
+	}
+	if afterChanged.IsZero() || afterChanged.Equal(edit.beforeChanged) {
+		return after, false, nil
+	}
+	restored := edit.beforeChanged
+	if restored.IsZero() {
+		restored = olderEnvLineTime
+	}
+	if err := os.Chtimes(edit.dvContext.EnvSuffixPath(), time.Time{}, restored); err != nil {
+		return after, false, fmt.Errorf("put back the env suffix's modification time: %w", err)
+	}
+	return after, false, nil
 }
 
 // SetEnvSuffix replaces the env suffix with text in one rename. An empty text
@@ -188,6 +244,16 @@ func Beside(main string) Registration {
 	return Registration{Name: ContextName(main), Main: main, Root: besideRoot(main), Prefix: defaultPrefix}
 }
 
+// OpensFrom are the places dv opens the context from, as resolution finds
+// it: the clone, unless its pool directory holds it, and then anywhere
+// under the pool directory, always last.
+func (r Registration) OpensFrom() []string {
+	if strings.HasPrefix(r.Main, r.Root+string(filepath.Separator)) {
+		return []string{r.Root}
+	}
+	return []string{r.Main, r.Root}
+}
+
 // ContextName is the name a context for the clone at clone takes: the
 // clone's directory name without its leading dots, so a hidden clone such as
 // ~/.dotfiles becomes the context dotfiles.
@@ -289,7 +355,7 @@ func (r Registration) planned(ctx context.Context) (Registration, error) {
 	if strings.TrimSpace(r.Main) == "" {
 		return Registration{}, fmt.Errorf("the context %s needs its main clone", r.Name)
 	}
-	main, err := filepath.Abs(expandHome(strings.TrimSpace(r.Main)))
+	main, err := filepath.Abs(ExpandHome(strings.TrimSpace(r.Main)))
 	if err != nil {
 		return Registration{}, err
 	}
@@ -324,7 +390,7 @@ func (r Registration) LaidOut(ctx context.Context) bool {
 // pooledIn reports whether at least one of worktrees sits directly in root,
 // named prefix and a number as a pool names them.
 func pooledIn(worktrees []gitx.Worktree, root, prefix string) bool {
-	rootInfo, err := os.Stat(expandHome(root))
+	rootInfo, err := os.Stat(ExpandHome(root))
 	if err != nil {
 		return false
 	}
@@ -438,6 +504,23 @@ func (existing registrations) refuseUnreadable(refused string) error {
 // refuses.
 const refusedRegistration = "dv registers no context"
 
+// NameTakenError refuses a context a name another context already has.
+type NameTakenError struct{ Name string }
+
+func (taken *NameTakenError) Error() string {
+	return fmt.Sprintf("a context named %s already exists; forget it first to use the name here", taken.Name)
+}
+
+// RootTakenError refuses a pool directory another context already uses.
+type RootTakenError struct {
+	Context string // the context that uses it
+	Root    string
+}
+
+func (taken *RootTakenError) Error() string {
+	return fmt.Sprintf("the context %s already uses %s as its pool directory; pick another directory, or forget %s first", taken.Context, taken.Root, taken.Context)
+}
+
 // refuseTakenName refuses a name some context already has, even one whose
 // settings file cannot be read.
 func refuseTakenName(name string) error {
@@ -446,7 +529,7 @@ func refuseTakenName(name string) error {
 		return err
 	}
 	if taken {
-		return fmt.Errorf("a context named %s already exists; choose another name", name)
+		return &NameTakenError{Name: name}
 	}
 	return nil
 }
@@ -460,7 +543,7 @@ func (existing registrations) refuseRepository(ctx context.Context, main string)
 	}
 	for _, other := range existing.readable {
 		if other.holdsRepository(ctx, repository) {
-			return fmt.Errorf("%s is already registered as the context %s", main, other.Name)
+			return fmt.Errorf("%s is already registered as the context %s; open it as %s, or forget %s first", main, other.Name, other.Name, other.Name)
 		}
 	}
 	return nil
@@ -471,7 +554,7 @@ func (existing registrations) refuseRepository(ctx context.Context, main string)
 func (existing registrations) refuseRoot(root string) error {
 	for _, other := range existing.readable {
 		if sameDirectory(other.Root, root) {
-			return fmt.Errorf("the context %s already uses %s as its pool directory", other.Name, root)
+			return &RootTakenError{Context: other.Name, Root: root}
 		}
 	}
 	return nil

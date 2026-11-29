@@ -376,3 +376,61 @@ func TestEnvSuffixClearsAbandonedStagedFiles(t *testing.T) {
 		t.Fatalf("a staged file still on its way was removed: %v", err)
 	}
 }
+
+// dv opens a context from anywhere under its pool directory, and from its
+// clone as well when the pool directory does not hold it.
+func TestARegistrationOpensFromItsClone(t *testing.T) {
+	nested := config.Registration{Main: "/code/services/api", Root: "/code/services"}
+	if got := nested.OpensFrom(); !slices.Equal(got, []string{"/code/services"}) {
+		t.Errorf("nested opens from %q", got)
+	}
+	beside := config.Registration{Main: "/code/api", Root: "/code/api-worktrees"}
+	if got := beside.OpensFrom(); !slices.Equal(got, []string{"/code/api", "/code/api-worktrees"}) {
+		t.Errorf("beside opens from %q", got)
+	}
+}
+
+// Finishing an edit tells whether the env suffix changed, and an editor that
+// saved it unchanged leaves its date as it was before the edit, or, for a
+// file the editor created empty, as never changed.
+func TestFinishingAnEnvSuffixEditKeepsTheDateOfAnUnchangedSuffix(t *testing.T) {
+	r := testrepo.New(t, 0)
+	path := r.Context.EnvSuffixPath()
+	dated := func() time.Time {
+		t.Helper()
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.ModTime()
+	}
+	edit := func(text string) (after string, changed bool) {
+		t.Helper()
+		started, err := r.Context.BeginEnvSuffixEdit()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Context.SetEnvSuffix(text); err != nil {
+			t.Fatal(err)
+		}
+		after, changed, err = started.Finish()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return after, changed
+	}
+
+	if after, changed := edit(""); after != "" || changed || !dated().Equal(time.Unix(0, 0)) {
+		t.Fatalf("a suffix created empty: %q, changed %v, dated %v", after, changed, dated())
+	}
+	if after, changed := edit("PORT={name}\n"); after != "PORT={name}\n" || !changed {
+		t.Fatalf("a changed suffix: %q, changed %v", after, changed)
+	}
+	dayAgo := time.Now().Add(-24 * time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(path, dayAgo, dayAgo); err != nil {
+		t.Fatal(err)
+	}
+	if after, changed := edit("PORT={name}\n"); after != "PORT={name}\n" || changed || !dated().Equal(dayAgo) {
+		t.Fatalf("a suffix saved unchanged: %q, changed %v, dated %v, want %v", after, changed, dated(), dayAgo)
+	}
+}

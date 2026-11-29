@@ -376,7 +376,7 @@ func (h *homeScreen) run(a *App, action keymap.Action) tea.Cmd {
 	case keymap.HomeContexts:
 		return a.openPicker()
 	case keymap.HomeConfig:
-		return a.push(newConfigScreen())
+		return a.push(newConfigScreen(a))
 	case keymap.HomeLog:
 		return a.push(newLogScreen(a))
 	case keymap.HomeFetch:

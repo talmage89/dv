@@ -3,6 +3,7 @@ package config
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -179,6 +180,35 @@ func TestDefaultsDeriveFromTheMainClone(t *testing.T) {
 	want := []JumpPlace{{"e", "empty", JumpToBase}, {"m", "main", JumpToMain}}
 	if got := settings.JumpPlaces(); !slices.Equal(got, want) {
 		t.Errorf("jump places = %+v", got)
+	}
+}
+
+// A screen reads its settings on every redraw, so a default that runs git
+// is worked out once per load, not on every read.
+func TestADefaultIsWorkedOutOncePerLoad(t *testing.T) {
+	dir := isolate(t)
+	app := unregisteredContext(t, "app")
+	if err := writeValues(context.Background(), app.File().Path, KeyMain, []string{dir}); err != nil {
+		t.Fatal(err)
+	}
+	setEmail := func(email string) {
+		t.Helper()
+		if out, err := exec.Command("git", "config", "--global", "user.email", email).CombinedOutput(); err != nil {
+			t.Fatalf("git config: %v: %s", err, out)
+		}
+	}
+	setEmail("alex@example.com")
+	settings := load(t, app)
+	if got := settings.String(KeyEmails); got != "alex@example.com" {
+		t.Fatalf("emails = %q", got)
+	}
+
+	setEmail("sam@example.com")
+	if got := settings.String(KeyEmails); got != "alex@example.com" {
+		t.Errorf("emails read again = %q, want the value worked out when first read", got)
+	}
+	if got := load(t, app).String(KeyEmails); got != "sam@example.com" {
+		t.Errorf("emails after loading again = %q", got)
 	}
 }
 

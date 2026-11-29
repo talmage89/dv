@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/talmage89/dv/internal/config"
 	"github.com/talmage89/dv/internal/gitx"
@@ -95,9 +96,69 @@ func (r *Repo) Sync(ctx context.Context, worktrees []string, mode SyncMode) Sync
 // edited by hand.
 func (r *Repo) SyncEnv(worktrees []string, mode SyncMode) SyncReport {
 	var rep SyncReport
+	inputs, ok := r.readEnvInputs(&rep)
+	if !ok {
+		return rep
+	}
+	inputsChanged := inputs.sourceChanged
+	if inputs.suffixChanged.After(inputsChanged) {
+		inputsChanged = inputs.suffixChanged
+	}
+	r.writeEnvs(&rep, worktrees, inputs, envRule{
+		replaces: func(dst string, _ []byte, _ string) bool {
+			if mode == SyncForce {
+				return true
+			}
+			info, err := os.Stat(dst)
+			return err != nil || inputsChanged.After(info.ModTime())
+		},
+		kept: ".env was edited after the shared source and the env suffix; force sync to overwrite",
+	})
+	return rep
+}
+
+// SyncEnvAfterSuffixEdit brings the worktrees' .env in line with an env
+// suffix just edited from before. It rewrites only a .env that holds exactly
+// what dv wrote from the shared source and the suffix before the edit, and
+// creates a missing one; any other .env holds something dv did not write, so
+// it is left alone and reported for a force sync. Each .env it leaves is
+// dated now, after the edited suffix, so every auto sync after it keeps
+// reporting that .env rather than rewriting it: only a force sync does.
+func (r *Repo) SyncEnvAfterSuffixEdit(worktrees []string, before string) SyncReport {
+	var rep SyncReport
+	inputs, ok := r.readEnvInputs(&rep)
+	if !ok {
+		return rep
+	}
+	r.writeEnvs(&rep, worktrees, inputs, envRule{
+		replaces: func(_ string, have []byte, name string) bool {
+			return bytes.Equal(have, expectedEnv(inputs.source, []byte(before), name))
+		},
+		keep: func(dst string) error {
+			now := time.Now()
+			return os.Chtimes(dst, now, now)
+		},
+		kept: ".env is not what dv wrote with the env suffix before this edit, so dv left it; force sync to overwrite",
+	})
+	return rep
+}
+
+// envInputs are what a worktree's .env is made from, and when each last
+// changed.
+type envInputs struct {
+	source        []byte
+	sourceChanged time.Time
+	suffix        string
+	suffixChanged time.Time
+}
+
+// readEnvInputs reads the shared source and the env suffix, reporting
+// whatever keeps them from being read. It returns false when .env sync has
+// nothing to do or cannot go on.
+func (r *Repo) readEnvInputs(rep *SyncReport) (envInputs, bool) {
 	srcPath := r.Config.String(config.KeyEnvSource)
 	if srcPath == "" {
-		return rep
+		return envInputs{}, false
 	}
 	srcInfo, err := os.Stat(srcPath)
 	if err != nil {
@@ -106,25 +167,39 @@ func (r *Repo) SyncEnv(worktrees []string, mode SyncMode) SyncReport {
 		} else {
 			rep.issue("", "env", SeverityError, "read %s: %v", srcPath, err)
 		}
-		return rep
+		return envInputs{}, false
 	}
 	src, err := os.ReadFile(srcPath)
 	if err != nil {
 		rep.issue("", "env", SeverityError, "read %s: %v", srcPath, err)
-		return rep
+		return envInputs{}, false
 	}
 	suffix, suffixChanged, err := r.Context.EnvSuffix()
 	if err != nil {
 		rep.issue("", "env", SeverityError, "read the env suffix: %v", err)
-		return rep
+		return envInputs{}, false
 	}
-	inputsChanged := srcInfo.ModTime()
-	if suffixChanged.After(inputsChanged) {
-		inputsChanged = suffixChanged
-	}
+	return envInputs{source: src, sourceChanged: srcInfo.ModTime(), suffix: suffix, suffixChanged: suffixChanged}, true
+}
+
+// envRule decides whether sync replaces a worktree's .env that differs from
+// what the inputs make.
+type envRule struct {
+	// replaces reports whether the .env at dst, holding have, in the worktree
+	// named name, may be replaced.
+	replaces func(dst string, have []byte, name string) bool
+	// keep, when set, is done to the .env at dst once the rule keeps it.
+	keep func(dst string) error
+	// kept is what the report says of a .env the rule keeps.
+	kept string
+}
+
+// writeEnvs writes each worktree's .env as inputs make it: a missing one
+// always, and one that differs when rule allows.
+func (r *Repo) writeEnvs(rep *SyncReport, worktrees []string, inputs envInputs, rule envRule) {
 	for _, wt := range worktrees {
 		name := baseName(wt)
-		want := expectedEnv(src, []byte(suffix), name)
+		want := expectedEnv(inputs.source, []byte(inputs.suffix), name)
 		dst := filepath.Join(wt, ".env")
 		have, err := os.ReadFile(dst)
 		switch {
@@ -134,11 +209,15 @@ func (r *Repo) SyncEnv(worktrees []string, mode SyncMode) SyncReport {
 			continue
 		case bytes.Equal(have, want):
 			continue
-		case mode == SyncAuto:
-			if info, err := os.Stat(dst); err == nil && !inputsChanged.After(info.ModTime()) {
-				rep.issue(name, "env", SeverityWarn, ".env was edited after the shared source and the env suffix; force sync to overwrite")
-				continue
+		case !rule.replaces(dst, have, name):
+			if rule.keep != nil {
+				if err := rule.keep(dst); err != nil {
+					rep.issue(name, "env", SeverityError, ".env is not what dv wrote, so dv left it, but it could not date it to keep the next sync from overwriting it (%v); save what you changed in it before syncing again", err)
+					continue
+				}
 			}
+			rep.issue(name, "env", SeverityWarn, "%s", rule.kept)
+			continue
 		}
 		if err := writeFileAtomic(dst, want, 0o644); err != nil {
 			rep.issue(name, "env", SeverityError, "write .env: %v", err)
@@ -146,7 +225,6 @@ func (r *Repo) SyncEnv(worktrees []string, mode SyncMode) SyncReport {
 		}
 		rep.change("%s: wrote .env", name)
 	}
-	return rep
 }
 
 // expectedEnv is the shared source, then the suffix's lines with {name}

@@ -6,7 +6,9 @@ package pool
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,7 +42,10 @@ func Open(ctx context.Context, dvContext config.Context) (*Repo, error) {
 	if main == "" {
 		return nil, fmt.Errorf("context %s names no main clone; set it with `dv config main <path>`", dvContext.Name())
 	}
-	if _, err := os.Stat(main); err != nil {
+	switch _, err := os.Stat(main); {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, &CloneMissingError{Main: main}
+	case err != nil:
 		return nil, fmt.Errorf("context %s: main clone %s: %w", dvContext.Name(), main, err)
 	}
 	common, err := gitx.Run(ctx, main, "rev-parse", "--path-format=absolute", "--git-common-dir")
@@ -76,11 +81,17 @@ func (r *Repo) Name() string { return r.Context.Name() }
 
 // slotNum parses the slot number from a directory path, or returns -1 if the
 // path is not a pool slot.
-func (r *Repo) slotNum(path string) int {
-	if dir := filepath.Dir(path); dir != r.Root && realPath(dir) != r.rootReal {
+func (r *Repo) slotNum(path string) int { return slotNumber(path, r.Root, r.rootReal, r.Prefix) }
+
+// slotNumber parses the number of the pooled worktree at path, in a pool
+// directory root (rootReal with its symlinks resolved) whose worktrees are
+// named prefix and a number with no leading zero. It returns -1 for a path
+// that is not one.
+func slotNumber(path, root, rootReal, prefix string) int {
+	if dir := filepath.Dir(path); dir != root && realPath(dir) != rootReal {
 		return -1
 	}
-	rest, ok := strings.CutPrefix(filepath.Base(path), r.Prefix)
+	rest, ok := strings.CutPrefix(filepath.Base(path), prefix)
 	if !ok || rest == "" || (len(rest) > 1 && rest[0] == '0') {
 		return -1
 	}
@@ -100,8 +111,12 @@ func (r *Repo) SlotPath(n int) string {
 }
 
 // refExists reports whether ref resolves to a commit.
-func (r *Repo) refExists(ctx context.Context, ref string) bool {
-	_, err := gitx.Run(ctx, r.Main, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
+func (r *Repo) refExists(ctx context.Context, ref string) bool { return refExistsIn(ctx, r.Main, ref) }
+
+// refExistsIn reports whether ref resolves to a commit in the repository at
+// dir.
+func refExistsIn(ctx context.Context, dir, ref string) bool {
+	_, err := gitx.Run(ctx, dir, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
 	return err == nil
 }
 

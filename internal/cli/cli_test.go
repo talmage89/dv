@@ -2,14 +2,17 @@ package cli
 
 import (
 	"context"
+	"flag"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/talmage89/dv/internal/config"
+	"github.com/talmage89/dv/internal/pool"
 	"github.com/talmage89/dv/internal/testrepo"
 )
 
@@ -72,7 +75,7 @@ func TestMainAndNew(t *testing.T) {
 func TestRemovedCommandsExplainThemselves(t *testing.T) {
 	testrepo.New(t, 1)
 	silence(t)
-	for _, args := range [][]string{{"tidy"}, {"init", "3"}, {"3"}, {"branches"}} {
+	for _, args := range [][]string{{"tidy"}, {"3"}, {"branches"}} {
 		if code := Main(context.Background(), args, "test"); code != 2 {
 			t.Errorf("dv %s: exit %d, want 2", strings.Join(args, " "), code)
 		}
@@ -128,10 +131,38 @@ func TestShellInitParses(t *testing.T) {
 }
 
 func TestReorderFlags(t *testing.T) {
-	got := reorder([]string{"me/x", "--base", "origin/dev"})
-	want := []string{"--base", "origin/dev", "me/x"}
-	if strings.Join(got, " ") != strings.Join(want, " ") {
-		t.Fatalf("reorder = %q", got)
+	set := flag.NewFlagSet("test", flag.ContinueOnError)
+	set.String("base", "", "")
+	set.Bool("yes", false, "")
+	for _, test := range []struct{ args, want string }{
+		{"me/x --base origin/dev", "--base origin/dev me/x"},
+		{"dir --yes --base=origin/dev", "--yes --base=origin/dev dir"},
+		{"--yes dir -- --base", "--yes dir --base"},
+	} {
+		if got := strings.Join(reorder(set, strings.Fields(test.args)), " "); got != test.want {
+			t.Errorf("reorder(%s) = %q, want %q", test.args, got, test.want)
+		}
+	}
+}
+
+func TestTakeSelector(t *testing.T) {
+	for _, test := range []struct{ args, selector, rest string }{
+		{"--ctx app ls", "app", "ls"},
+		{"ls --ctx=app", "app", "ls"},
+		{"new me/x --ctx ~/code/app --base y", "~/code/app", "new me/x --base y"},
+		{"exec --ctx app -x dev-1 grep --ctx x", "app", "exec -x dev-1 grep --ctx x"},
+		{"run make --ctx app", "", "run make --ctx app"},
+		{"ls -- --ctx app", "", "ls -- --ctx app"},
+	} {
+		selector, rest, err := takeSelector(strings.Fields(test.args))
+		if err != nil || selector != test.selector || strings.Join(rest, " ") != test.rest {
+			t.Errorf("takeSelector(%s) = %q, %q, %v; want %q, %q", test.args, selector, rest, err, test.selector, test.rest)
+		}
+	}
+	for _, args := range []string{"ls --ctx", "--ctx= ls"} {
+		if _, _, err := takeSelector(strings.Fields(args)); err == nil {
+			t.Errorf("takeSelector(%s) took an empty selector", args)
+		}
 	}
 }
 
@@ -162,7 +193,7 @@ func TestOutsideAContextTheCommandLineNamesTheContexts(t *testing.T) {
 	other := testrepo.Build(t, filepath.Join(r.Dir, "other"), testrepo.Beside, 0)
 	t.Chdir(other.Main)
 	out = captureStderr(t, func() { code = Main(context.Background(), []string{"main"}, "test") })
-	if code != 1 || !strings.Contains(out, other.Main+" is a clone dv does not manage yet") {
+	if want := "dv: not in a context: " + tildify(other.Main) + " is a clone dv does not manage yet. Run dv init to set it up, or pass --ctx with one of: app\n"; code != 1 || out != want {
 		t.Fatalf("in an unregistered clone: exit %d, stderr %q", code, out)
 	}
 
@@ -170,7 +201,7 @@ func TestOutsideAContextTheCommandLineNamesTheContexts(t *testing.T) {
 	t.Chdir(r.Dir)
 	t.Setenv("DEV_REPO", other.Main)
 	out = captureStderr(t, func() { code = Main(context.Background(), []string{"main"}, "test") })
-	if want := "dv: not in a context: $DEV_REPO points into " + other.Main + ", a clone dv does not manage yet. Run dv there to set it up, or set DEV_REPO to one of: app\n"; code != 1 || out != want {
+	if want := "dv: not in a context: $DEV_REPO points into " + tildify(other.Main) + ", a clone dv does not manage yet. Run dv init " + tildify(other.Main) + " to set it up, or pass --ctx with one of: app\n"; code != 1 || out != want {
 		t.Fatalf("with DEV_REPO in an unregistered clone: exit %d, stderr %q, want %q", code, out, want)
 	}
 
@@ -212,7 +243,7 @@ func TestAnUnregisteredCloneInAPoolActsOnNoContext(t *testing.T) {
 	out := captureStderr(t, func() {
 		captureStdout(t, func() { code = Main(context.Background(), []string{"new", "stray-branch"}, "test") })
 	})
-	if code != 1 || !strings.Contains(out, "not in a context: "+stray.Main+" is a clone dv does not manage yet") {
+	if code != 1 || !strings.Contains(out, "not in a context: "+tildify(stray.Main)+" is a clone dv does not manage yet") {
 		t.Fatalf("dv new in a clone inside app's pool: exit %d, stderr %q", code, out)
 	}
 	for _, clone := range []*testrepo.Repo{r, stray} {
@@ -333,7 +364,7 @@ func TestADeletedWorkingDirectoryIsOutsideEveryContext(t *testing.T) {
 
 	var code int
 	out := captureStderr(t, func() { code = Main(ctx, []string{"ls"}, "test") })
-	if want := "dv: not in a context. Run dv inside one, or set DEV_REPO to one of: app\n"; code != 1 || out != want {
+	if want := "dv: not in a context. Run dv inside one, or pass --ctx with one of: app\n"; code != 1 || out != want {
 		t.Fatalf("dv ls: exit %d, stderr %q, want %q", code, out, want)
 	}
 	var stdout string
@@ -381,5 +412,233 @@ func TestDevRepoWorksFromADeletedWorkingDirectory(t *testing.T) {
 	silence(t)
 	if code := Main(context.Background(), []string{"main"}, "test"); code != 0 || readCD(t, cdPath) != r.Main {
 		t.Fatalf("dv main: exit %d, cd %q", code, readCD(t, cdPath))
+	}
+}
+
+// dv exec runs a command in every worktree, and dv run is the same command.
+func TestExecRunsInEveryWorktree(t *testing.T) {
+	r := testrepo.New(t, 2)
+	for _, sub := range []string{"exec", "run"} {
+		code, stdout, stderr := run(t, sub, "-x", "dev-2", "sh", "-c", `echo "$DV_WORKTREE"`)
+		if want := r.Main + "\n" + r.Slot(1) + "\n"; code != 0 || stdout != want {
+			t.Fatalf("dv %s: exit %d, stdout %q, stderr %q, want %q", sub, code, stdout, stderr, want)
+		}
+	}
+	if code, _, _ := run(t, "exec"); code != 2 {
+		t.Fatalf("dv exec without a command: exit %d", code)
+	}
+}
+
+func TestLogListsActionsNewestFirst(t *testing.T) {
+	r := testrepo.New(t, 1)
+	repo, err := pool.Open(context.Background(), r.Context)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, stdout, _ := run(t, "log"); code != 0 || stdout != "dv has recorded no actions in app yet.\n" {
+		t.Fatalf("empty log: exit %d, %q", code, stdout)
+	}
+	first := time.Date(2026, 11, 28, 9, 30, 0, 0, time.Local)
+	for _, action := range []pool.Action{
+		{Time: first, Kind: pool.ActionPark, Branch: "me/one", Commit: "0123456789abcdef", Worktree: r.Slot(1)},
+		{Time: first.Add(time.Hour), Kind: pool.ActionRemove, By: pool.ActionSweep, Branch: "me/two", Commit: "fedcba9876543210", Stash: "abcdef0123456789"},
+	} {
+		if err := repo.RecordAction(action); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, stdout, _ := run(t, "log")
+	want := "2026-11-28 10:30  remove by sweep  me/two  fedcba9         stash abcdef0\n" +
+		"2026-11-28 09:30  park             me/one  0123456  dev-1\n"
+	if code != 0 || stdout != want {
+		t.Fatalf("exit %d, stdout:\n%s\nwant:\n%s", code, stdout, want)
+	}
+}
+
+// dv config shows both scopes, says where each value comes from, and says
+// when this context overrides a setting for all contexts.
+func TestConfigShowsBothScopes(t *testing.T) {
+	r := testrepo.New(t, 1)
+	ctx := context.Background()
+	shared, _ := config.SharedFile()
+	if err := config.Set(ctx, shared, config.KeyPalette, "ember"); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := run(t, "config", "--local", "palette", "mono"); code != 0 {
+		t.Fatalf("--local: exit %d, %s", code, stderr)
+	}
+	if own, _ := os.ReadFile(r.Context.File().Path); !strings.Contains(string(own), "palette = mono") {
+		t.Fatalf("the override is not in the context's file:\n%s", own)
+	}
+	if code, _, _ := run(t, "config", "--local", "prefix", "dev-"); code != 0 {
+		t.Fatalf("--local on a per-context setting: exit %d", code)
+	}
+
+	code, stdout, _ := run(t, "config")
+	for _, want := range []string{
+		"app: ~/config/dv/contexts/app/config\n",
+		"  prefix           dev-  (this context)\n",
+		"  base             origin/main  (default)\n",
+		"  palette          mono  (this context, over all contexts' ember)\n",
+		"  env suffix       0 lines  (dv config env edits ~/config/dv/contexts/app/env)\n",
+		"\nall contexts: ~/config/dv/config\n",
+		"  palette          ember  (all contexts; app overrides it)\n",
+		"  template         nested  (default)\n",
+	} {
+		if code != 0 || !strings.Contains(stdout, want) {
+			t.Errorf("exit %d, stdout lacks %q:\n%s", code, want, stdout)
+		}
+	}
+
+	if code, _, _ := run(t, "config", "--local", "palette", "--unset"); code != 0 {
+		t.Fatalf("--local --unset: exit %d", code)
+	}
+	if code, stdout, _ := run(t, "config", "palette"); code != 0 || stdout != "ember  (all contexts)\n" {
+		t.Fatalf("after removing the override: exit %d, %q", code, stdout)
+	}
+	t.Chdir(r.Dir)
+	if code, _, _ := run(t, "config", "--local", "palette", "mono"); code != 1 {
+		t.Fatalf("--local outside a context: exit %d", code)
+	}
+}
+
+// dv config env opens the env suffix in $EDITOR and syncs every worktree's
+// .env once it changed.
+func TestConfigEnvEditsTheSuffixAndSyncs(t *testing.T) {
+	r := testrepo.New(t, 1)
+	ctx := context.Background()
+	if err := config.Set(ctx, r.Context.File(), config.KeySyncEnv, "true"); err != nil {
+		t.Fatal(err)
+	}
+	r.Write(r.Root, ".env", "SHARED=1\n")
+	editor := filepath.Join(t.TempDir(), "editor")
+	if err := os.WriteFile(editor, []byte("#!/bin/sh\necho 'PORT_{name}=1' >> \"$1\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EDITOR", editor)
+
+	code, stdout, stderr := run(t, "config", "env")
+	if code != 0 {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	suffix, _, _ := r.Context.EnvSuffix()
+	env, _ := os.ReadFile(filepath.Join(r.Slot(1), ".env"))
+	if suffix != "PORT_{name}=1\n" || string(env) != "SHARED=1\nPORT_dev-1=1\n" {
+		t.Fatalf("suffix %q, dev-1's .env %q", suffix, env)
+	}
+
+	t.Setenv("EDITOR", "true")
+	if code, stdout, _ := run(t, "config", "env"); code != 0 || stdout != "The env suffix is unchanged.\n" {
+		t.Fatalf("unchanged: exit %d, %q", code, stdout)
+	}
+	t.Setenv("EDITOR", "false")
+	if code, _, stderr := run(t, "config", "env"); code != 1 || !strings.Contains(stderr, "dv synced nothing") {
+		t.Fatalf("a failing editor: exit %d, %q", code, stderr)
+	}
+}
+
+// dv config env rewrites only the .env files dv wrote, and reports one
+// edited by hand for a force sync rather than overwrite it.
+func TestConfigEnvKeepsAHandEditedEnv(t *testing.T) {
+	r := testrepo.New(t, 2)
+	ctx := context.Background()
+	if err := config.Set(ctx, r.Context.File(), config.KeySyncEnv, "true"); err != nil {
+		t.Fatal(err)
+	}
+	r.Write(r.Root, ".env", "SHARED=1\n")
+	if code, _, stderr := run(t, "sync", "env"); code != 0 {
+		t.Fatalf("dv sync env: exit %d, %q", code, stderr)
+	}
+	handEdited := filepath.Join(r.Slot(2), ".env")
+	r.Write(r.Slot(2), ".env", "SHARED=1\nHAND=1\n")
+	hourAgo := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(handEdited, hourAgo, hourAgo); err != nil {
+		t.Fatal(err)
+	}
+	editor := filepath.Join(t.TempDir(), "editor")
+	if err := os.WriteFile(editor, []byte("#!/bin/sh\necho 'PORT_{name}=1' >> \"$1\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EDITOR", editor)
+
+	code, stdout, stderr := run(t, "config", "env")
+	if code != 1 || !strings.Contains(stdout, "dev-1: wrote .env") || !strings.Contains(stderr, "dev-2 env: .env is not what dv wrote") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if env, _ := os.ReadFile(handEdited); string(env) != "SHARED=1\nHAND=1\n" {
+		t.Fatalf("dev-2's .env = %q", env)
+	}
+
+	// A plain sync after the edit keeps reporting the hand edit.
+	code, stdout, stderr = run(t, "sync")
+	if code != 1 || strings.Contains(stdout, "dev-2: wrote .env") || !strings.Contains(stderr, "dev-2 env: .env was edited after the shared source and the env suffix; force sync to overwrite") {
+		t.Fatalf("dv sync after the edit: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if env, _ := os.ReadFile(handEdited); string(env) != "SHARED=1\nHAND=1\n" {
+		t.Fatalf("after dv sync, dev-2's .env = %q", env)
+	}
+}
+
+// An editor that saves the env suffix without changing it leaves its date
+// as it was, so a .env edited by hand after the suffix last changed stays
+// newer than it, and the next sync keeps it.
+func TestConfigEnvSavedUnchangedKeepsAHandEditedEnv(t *testing.T) {
+	r := testrepo.New(t, 1)
+	ctx := context.Background()
+	if err := config.Set(ctx, r.Context.File(), config.KeySyncEnv, "true"); err != nil {
+		t.Fatal(err)
+	}
+	r.Write(r.Root, ".env", "SHARED=1\n")
+	if err := r.Context.SetEnvSuffix("PORT_{name}=1\n"); err != nil {
+		t.Fatal(err)
+	}
+	dayAgo := time.Now().Add(-24 * time.Hour)
+	for _, path := range []string{filepath.Join(r.Root, ".env"), r.Context.EnvSuffixPath()} {
+		if err := os.Chtimes(path, dayAgo, dayAgo); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code, _, stderr := run(t, "sync", "env"); code != 0 {
+		t.Fatalf("dv sync env: exit %d, %q", code, stderr)
+	}
+	handEdited := filepath.Join(r.Slot(1), ".env")
+	r.Write(r.Slot(1), ".env", "SHARED=1\nPORT_dev-1=1\nHAND=1\n")
+	hourAgo := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(handEdited, hourAgo, hourAgo); err != nil {
+		t.Fatal(err)
+	}
+	editor := filepath.Join(t.TempDir(), "editor")
+	if err := os.WriteFile(editor, []byte("#!/bin/sh\ncat \"$1\" > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EDITOR", editor)
+
+	if code, stdout, _ := run(t, "config", "env"); code != 0 || stdout != "The env suffix is unchanged.\n" {
+		t.Fatalf("an editor that saved unchanged: exit %d, %q", code, stdout)
+	}
+	if info, err := os.Stat(r.Context.EnvSuffixPath()); err != nil || !info.ModTime().Equal(dayAgo) {
+		t.Fatalf("the env suffix's date moved: %v, %v", info.ModTime(), err)
+	}
+	if code, stdout, stderr := run(t, "sync", "env"); code != 1 || strings.Contains(stdout, "wrote") || !strings.Contains(stderr, "dev-1 env: .env was edited after") {
+		t.Fatalf("dv sync env after: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if env, _ := os.ReadFile(handEdited); string(env) != "SHARED=1\nPORT_dev-1=1\nHAND=1\n" {
+		t.Fatalf("dev-1's .env = %q", env)
+	}
+}
+
+func TestTildifyWithinShortensTheHomeDirectoryAndPathsUnderIt(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for text, want := range map[string]string{
+		home + " is not inside a git clone.":       "~ is not inside a git clone.",
+		home + "/code/services already exists.":    "~/code/services already exists.",
+		"from " + home + ", or " + home + "/code.": "from ~, or ~/code.",
+		home + "-other/code is elsewhere":          home + "-other/code is elsewhere",
+		home + ".d/x":                              home + ".d/x",
+	} {
+		if got := tildifyWithin(text); got != want {
+			t.Errorf("tildifyWithin(%q) = %q, want %q", text, got, want)
+		}
 	}
 }
