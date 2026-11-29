@@ -395,6 +395,8 @@ func TestPlanProblems(t *testing.T) {
 		{"no path", func(q *SetupRequest) { q.Source = ExistingClone{} }, FieldSource, ProblemIncomplete, "Enter the path of the clone."},
 		{"no url", func(q *SetupRequest) { q.Source = NewClone{Into: r.Dir} }, FieldSource, ProblemIncomplete, "Enter the URL to clone."},
 		{"not a clone", func(q *SetupRequest) { q.Source = ExistingClone{Path: plain} }, FieldSource, ProblemRefused, plain + " is not inside a git clone."},
+		{"cloning inside a working tree", func(q *SetupRequest) { q.Source = NewClone{URL: "https://example.com/team/web.git", Into: r.Main} }, FieldSource, ProblemRefused,
+			r.Main + " is inside the git working tree " + r.Main + ", so the clone would sit inside that repository. Clone from a directory outside it, such as " + r.Dir + "."},
 		{"no pool name", func(q *SetupRequest) { q.PoolName = " " }, FieldPoolName, ProblemIncomplete, "Name the pool directory"},
 		{"two names", func(q *SetupRequest) { q.PoolName = "a/b" }, FieldPoolName, ProblemRefused, "one directory name"},
 		{"pool is the clone", func(q *SetupRequest) { q.Template, q.PoolName = config.TemplateBeside, "api" }, FieldPoolName, ProblemRefused, "would be the clone"},
@@ -455,7 +457,7 @@ func TestCountWorktrees(t *testing.T) {
 	r.Checkout(1, "me/one")
 	r.Git(r.Main, "worktree", "add", "-q", "-b", "me/outside", filepath.Join(r.Dir, "outside"), "origin/main")
 	counts, err := CountWorktrees(context.Background(), config.Beside(r.Main))
-	if err != nil || counts != (WorktreeCounts{CheckedOut: 2, Free: 2}) {
+	if err != nil || counts.CheckedOut != 2 || !slices.Equal(counts.Detached, []string{r.Slot(2), r.Slot(3)}) {
 		t.Fatalf("counts %+v, %v", counts, err)
 	}
 
@@ -463,6 +465,17 @@ func TestCountWorktrees(t *testing.T) {
 	moved.Main = filepath.Join(r.Dir, "moved-away")
 	if _, err := CountWorktrees(context.Background(), moved); !errors.Is(err, ErrCloneMissing) {
 		t.Fatalf("counting a context whose clone is gone: %v, want ErrCloneMissing", err)
+	}
+}
+
+// Of the detached worktrees, CountFree counts those free by the home
+// screen's rule: clean, with no agent session running.
+func TestCountFreeCountsCleanWorktreesWithNoSession(t *testing.T) {
+	r := cloneToSetUp(t, 3)
+	r.Write(r.Slot(1), "untracked.txt", "a change\n")
+	r.ClaudeAgents(`[{"pid": 1, "cwd": "` + r.Slot(2) + `", "kind": "interactive", "status": "busy"}]`)
+	if free := CountFree(context.Background(), []string{r.Slot(1), r.Slot(2), r.Slot(3)}); free != 1 {
+		t.Fatalf("free = %d, want 1: dev-1 has a change and dev-2 a session", free)
 	}
 }
 

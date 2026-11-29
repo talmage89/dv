@@ -254,6 +254,41 @@ func TestTheLogHasNothingToUndoForACheckout(t *testing.T) {
 	if a.toast == nil || a.toast.text != "Nothing to undo for this entry" || a.working() != 0 {
 		t.Fatalf("toast %+v, %d working", a.toast, a.working())
 	}
+
+	// The message belongs to the log: neither home nor config shows it.
+	press(a, keys.Key(keymap.ListBack))
+	if out := assertFrame(t, a); strings.Contains(out, "Nothing to undo") {
+		t.Fatalf("home shows the log's message:\n%s", out)
+	}
+	press(a, keys.Key(keymap.HomeConfig))
+	if out := assertFrame(t, a); strings.Contains(out, "Nothing to undo") {
+		t.Fatalf("config shows the log's message:\n%s", out)
+	}
+}
+
+// A note on how keys work goes once the person types into the search, and
+// a message from home goes once another screen opens.
+func TestHomesMessagesGoWhenThePersonMovesOn(t *testing.T) {
+	testrepo.New(t, 1)
+	a := newTestApp(t)
+	press(a, "esc", "M")
+	if out := assertFrame(t, a); !strings.Contains(out, "Main and fresh are jump places now") {
+		t.Fatalf("M does not say where main went:\n%s", out)
+	}
+	press(a, keys.Key(keymap.HomeSearch), "x")
+	if out := assertFrame(t, a); strings.Contains(out, "Main and fresh are jump places now") {
+		t.Fatalf("the note on M stayed while the person typed:\n%s", out)
+	}
+
+	a.notify(levelInfo, "Parked me/feature")
+	press(a, "esc", keys.Key(keymap.HomeLog))
+	if out := assertFrame(t, a); strings.Contains(out, "Parked me/feature") {
+		t.Fatalf("the log shows home's message:\n%s", out)
+	}
+	press(a, keys.Key(keymap.ListBack))
+	if out := assertFrame(t, a); strings.Contains(out, "Parked me/feature") {
+		t.Fatalf("home's message came back after another screen opened:\n%s", out)
+	}
 }
 
 // The log keeps sync issues in view, as the screen it replaced did.
@@ -365,5 +400,31 @@ func TestARetriedUndoLogsOnlyWhatItChanged(t *testing.T) {
 	}
 	if out := resize(t, a, 132, 36); !strings.Contains(out, "applied     me/work  stash "+pool.ShortCommit(applied.Stash)+" in dev-1") {
 		t.Fatalf("the log does not show the stash applied:\n%s", out)
+	}
+}
+
+// The log wraps keymap warnings and sync issues rather than cutting them
+// short, so an upgrader reads where every old action went.
+func TestTheLogWrapsWarningsAndIssues(t *testing.T) {
+	testrepo.New(t, 1)
+	a := newTestApp(t)
+	warning := "overrides.conf: home.run is home.exec now, on X; dv read your binding of home.run as home.exec, so change the line to home.exec to keep it"
+	issue := pool.SyncIssue{Worktree: "dev-1", Kind: "env", Severity: pool.SeverityWarn,
+		Message: ".env was edited after the shared source and the env suffix; force sync to overwrite"}
+	before := keys.Warnings
+	keys.Warnings = []string{warning}
+	t.Cleanup(func() { keys.Warnings = before })
+	a.issues = []pool.SyncIssue{issue}
+
+	press(a, keys.Key(keymap.HomeLog))
+	out := resize(t, a, 80, 30)
+	flat := strings.Join(strings.Fields(out), " ")
+	for _, want := range []string{warning, issue.String()} {
+		if !strings.Contains(flat, want) {
+			t.Errorf("the log does not show %q whole:\n%s", want, out)
+		}
+	}
+	if _, footer, _ := strings.Cut(out, "sync issues"); strings.Contains(footer, "…") {
+		t.Errorf("the log cut a warning or an issue short:\n%s", out)
 	}
 }

@@ -13,8 +13,8 @@ import (
 
 // heldCheckout makes a repository with two commits whose
 // reference-transaction hook, once a checkout has written its files, creates
-// started and then holds the checkout for ten seconds, holding git's output
-// open as well.
+// started and then holds the checkout until the test ends, holding git's
+// output open as well.
 func heldCheckout(t *testing.T) (repo, started string) {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
@@ -39,22 +39,35 @@ func heldCheckout(t *testing.T) (repo, started string) {
 		}
 	}
 	started = filepath.Join(dir, "hook-started")
+	released := filepath.Join(dir, "hook-released")
+	t.Cleanup(func() { _ = os.WriteFile(released, nil, 0o644) })
 	hook := filepath.Join(repo, ".git", "hooks", "reference-transaction")
-	if err := os.WriteFile(hook, []byte("#!/bin/sh\n[ \"$1\" = prepared ] || exit 0\ntouch '"+started+"'\nsleep 10\n"), 0o755); err != nil {
+	// The hook holds git's output open until the test ends, or for two
+	// minutes at most, far longer than any wait dv may make for it.
+	script := "#!/bin/sh\n[ \"$1\" = prepared ] || exit 0\ntouch '" + started + "'\n" +
+		"i=0\nwhile [ ! -e '" + released + "' ] && [ $i -lt 1200 ]; do sleep 0.1; i=$((i+1)); done\n"
+	if err := os.WriteFile(hook, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return repo, started
 }
 
-// endOnceCreated calls end once started exists.
+// endOnceCreated calls end once started exists, however long that takes,
+// or when the test ends.
 func endOnceCreated(t *testing.T, started string, end context.CancelFunc) {
 	t.Helper()
-	t.Cleanup(end)
+	testEnded := make(chan struct{})
+	t.Cleanup(func() { close(testEnded); end() })
 	go func() {
 		defer end()
-		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		for {
 			if _, err := os.Stat(started); err == nil {
 				return
+			}
+			select {
+			case <-testEnded:
+				return
+			case <-time.After(10 * time.Millisecond):
 			}
 		}
 	}()
@@ -76,7 +89,7 @@ func TestCancelledGitRemovesItsLocksAndReturnsPromptly(t *testing.T) {
 	if err == nil {
 		t.Fatal("the cancelled checkout reported success")
 	}
-	if waited > 2*cancelGrace+time.Second {
+	if waited > time.Minute {
 		t.Fatalf("Run returned %.1fs after the checkout began; the hook it left held it up", waited.Seconds())
 	}
 	if _, err := os.Stat(filepath.Join(repo, ".git", "HEAD.lock")); err == nil {

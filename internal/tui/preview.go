@@ -110,25 +110,47 @@ func (shown shownSections) readGit() bool {
 	return shown.commits || shown.files || shown.command
 }
 
+// readHistory reports whether the commits or files section is shown, which
+// git's own reads fill, apart from the command's output.
+func (shown shownSections) readHistory() bool { return shown.commits || shown.files }
+
 // previewKey is what one preview's background data depends on: the branch at
 // a commit, where it is checked out, how it stands against the base, and what
-// the settings ask for.
+// the settings ask for. unmeasured is set for a branch the snapshot did not
+// measure against the base, which the preview counts itself.
 type previewKey struct {
 	branch, commit, worktree string
 	baseAhead, baseBehind    int
+	unmeasured               bool
 	sections                 shownSections
 	command                  string
 }
 
-// previewData is what the pool read for one preview key. A section the
-// settings turn off is left empty.
+// previewData is what the pool read for one preview key, each part as it
+// arrives: history from git, and the command's output, which never waits
+// for the other. A part still being read, or one the settings turn off, is
+// nil.
 type previewData struct {
+	history *previewHistory
+	output  *previewOutput
+}
+
+// previewHistory is what git said of the branch's history against the base:
+// how many commits it is ahead, for a branch the snapshot did not measure,
+// and its commits and changed files, as far as the sections shown ask.
+type previewHistory struct {
+	ahead      int
+	aheadErr   error
 	commits    []pool.Commit
 	commitsErr error
 	files      []pool.FileChange
 	filesErr   error
-	output     []string
-	outputErr  error
+}
+
+// previewOutput is what the preview command printed, and why it failed.
+type previewOutput struct {
+	lines []string
+	err   error
 }
 
 // previewState follows the selection: the preview it wants, the reads in
@@ -147,10 +169,12 @@ func newPreviewState() previewState {
 // previewDueMsg says the cursor may have rested: the wait numbered due ended.
 type previewDueMsg struct{ due int }
 
-// previewLoadedMsg carries what the pool read for a preview.
+// previewLoadedMsg carries one part of what the pool read for a preview:
+// its history or its command's output.
 type previewLoadedMsg struct {
-	key  previewKey
-	data *previewData
+	key     previewKey
+	history *previewHistory
+	output  *previewOutput
 }
 
 // wantedPreview is the key of the selected branch's preview, when the
@@ -162,7 +186,7 @@ func (h *homeScreen) wantedPreview(a *App) (previewKey, bool) {
 	}
 	shown := shownSectionsOf(a.cfg)
 	selected, ok := h.selected(a)
-	if !ok || selected.branch == nil || !shown.readGit() {
+	if !ok || h.displacedFrom != "" || selected.branch == nil || !shown.readGit() {
 		return previewKey{}, false
 	}
 	branch := selected.branch
@@ -172,6 +196,7 @@ func (h *homeScreen) wantedPreview(a *App) (previewKey, bool) {
 		worktree:   branch.Worktree,
 		baseAhead:  branch.BaseAhead,
 		baseBehind: branch.BaseBehind,
+		unmeasured: !branch.HasBase,
 		sections:   shown,
 		command:    a.cfg.String(config.KeyPreviewCommand),
 	}, true
@@ -200,50 +225,84 @@ func (h *homeScreen) previewDue(a *App, msg previewDueMsg) tea.Cmd {
 		return nil
 	}
 	h.preview.loading[key] = true
-	return a.bound(loadPreview(a.background, a.repo, key))
+	var reads []tea.Cmd
+	for _, read := range loadPreview(a.background, a.repo, key) {
+		reads = append(reads, a.bound(read))
+	}
+	return tea.Batch(reads...)
 }
 
-// loaded keeps a preview the pool read. A full cache is cleared, all but the
-// wanted preview: once its key is wanted, nothing reads it again until the
-// selection moves.
+// loaded keeps a part of a preview the pool read. The preview stops loading
+// once every part its sections ask for has come. A full cache is cleared,
+// all but the wanted preview: once its key is wanted, nothing reads it again
+// until the selection moves.
 func (state *previewState) loaded(msg previewLoadedMsg) {
-	delete(state.loading, msg.key)
-	if len(state.cache) >= previewCacheSize {
-		wanted, read := state.cache[state.wanted]
-		clear(state.cache)
-		if read {
-			state.cache[state.wanted] = wanted
+	data := state.cache[msg.key]
+	if data == nil {
+		if len(state.cache) >= previewCacheSize {
+			wanted, read := state.cache[state.wanted]
+			clear(state.cache)
+			if read {
+				state.cache[state.wanted] = wanted
+			}
 		}
+		data = &previewData{}
+		state.cache[msg.key] = data
 	}
-	state.cache[msg.key] = msg.data
+	if msg.history != nil {
+		data.history = msg.history
+	}
+	if msg.output != nil {
+		data.output = msg.output
+	}
+	historyRead := !msg.key.sections.readHistory() || data.history != nil
+	outputRead := !msg.key.sections.command || data.output != nil
+	if historyRead && outputRead {
+		delete(state.loading, msg.key)
+	}
 }
 
-// loadPreview reads, in the background, what key's sections need.
-func loadPreview(ctx context.Context, repo *pool.Repo, key previewKey) tea.Cmd {
-	return func() tea.Msg {
-		gitCtx, cancel := context.WithTimeout(ctx, previewGitTimeout)
-		defer cancel()
-		data := &previewData{}
-		var reads sync.WaitGroup
-		if key.sections.commits {
-			reads.Go(func() {
-				data.commits, data.commitsErr = repo.CommitsAhead(gitCtx, key.commit, previewCommitsRead)
-			})
-		}
-		if key.sections.files {
-			reads.Go(func() { data.files, data.filesErr = repo.FilesChanged(gitCtx, key.commit) })
-		}
-		if key.sections.command {
-			reads.Go(func() {
-				commandCtx, cancel := context.WithTimeout(ctx, previewCommandTimeout)
-				defer cancel()
-				output, err := repo.PreviewOutput(commandCtx, key.command, key.worktree, key.branch)
-				data.output, data.outputErr = displayLines(output), err
-			})
-		}
-		reads.Wait()
-		return previewLoadedMsg{key: key, data: data}
+// loadPreview is the background reads of what key's sections need: the
+// history from git and the command's output each report on their own, so a
+// slow command never holds back what git has answered.
+func loadPreview(ctx context.Context, repo *pool.Repo, key previewKey) []tea.Cmd {
+	var parts []tea.Cmd
+	if key.sections.readHistory() {
+		parts = append(parts, func() tea.Msg {
+			return previewLoadedMsg{key: key, history: readHistory(ctx, repo, key)}
+		})
 	}
+	if key.sections.command {
+		parts = append(parts, func() tea.Msg {
+			commandCtx, cancel := context.WithTimeout(ctx, previewCommandTimeout)
+			defer cancel()
+			output, err := repo.PreviewOutput(commandCtx, key.command, key.worktree, key.branch)
+			return previewLoadedMsg{key: key, output: &previewOutput{lines: displayLines(output), err: err}}
+		})
+	}
+	return parts
+}
+
+// readHistory reads what key's commits and files sections need, all at
+// once.
+func readHistory(ctx context.Context, repo *pool.Repo, key previewKey) *previewHistory {
+	gitCtx, cancel := context.WithTimeout(ctx, previewGitTimeout)
+	defer cancel()
+	history := &previewHistory{ahead: key.baseAhead}
+	var reads sync.WaitGroup
+	if key.unmeasured {
+		reads.Go(func() { history.ahead, history.aheadErr = repo.CommitsAheadOfBase(gitCtx, key.commit) })
+	}
+	if key.sections.commits {
+		reads.Go(func() {
+			history.commits, history.commitsErr = repo.CommitsAhead(gitCtx, key.commit, previewCommitsRead)
+		})
+	}
+	if key.sections.files {
+		reads.Go(func() { history.files, history.filesErr = repo.FilesChanged(gitCtx, key.commit) })
+	}
+	reads.Wait()
+	return history
 }
 
 // displayLines splits a command's output into lines to draw, keeping its

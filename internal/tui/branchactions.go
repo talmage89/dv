@@ -391,7 +391,7 @@ func unpark(a *App, branch *pool.Branch) tea.Cmd {
 // worktree; toast says what happened.
 func checkoutWork(repo *pool.Repo, branch, toast string, nearness pool.Nearness) func(ctx context.Context) opResult {
 	return func(ctx context.Context) opResult {
-		res, err := repo.Checkout(ctx, branch, nearness)
+		res, err := repo.Checkout(ctx, branch, func() pool.Nearness { return nearness })
 		if err != nil {
 			return opResult{err: friendly(err)}
 		}

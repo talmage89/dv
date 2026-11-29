@@ -3,10 +3,13 @@ package tui
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -35,7 +38,9 @@ func readPreview(t *testing.T, a *App) {
 	if !ok {
 		t.Fatal("the selection wants no preview")
 	}
-	a.Update(loadPreview(a.ctx, a.repo, key)())
+	for _, read := range loadPreview(a.ctx, a.repo, key) {
+		a.Update(read())
+	}
 }
 
 // goneBranch makes branch track a branch on origin that was then deleted
@@ -239,6 +244,76 @@ func reloadConfig(t *testing.T, r *testrepo.Repo) *config.Config {
 	return cfg
 }
 
+// A local branch that is neither checked out nor parked, which the snapshot
+// does not measure against the base, still previews its commits and files.
+func TestPreviewShowsCommitsAndFilesOfAnIdleBranch(t *testing.T) {
+	r := testrepo.New(t, 1)
+	r.Checkout(1, "me/idle")
+	r.Write(r.Slot(1), "src/idle.go", "one\ntwo\n")
+	r.Git(r.Slot(1), "add", ".")
+	r.Git(r.Slot(1), "commit", "-qm", "feat: idle work")
+	r.Git(r.Slot(1), "checkout", "-q", "--detach", "origin/main")
+	a := newTestApp(t)
+	resize(t, a, 132, 36)
+	typeText(a, "me/idle")
+	if selected, ok := homeOf(a).selected(a); !ok || selected.name != "me/idle" || selected.branch.HasBase {
+		t.Fatalf("selected %+v; want me/idle, unmeasured by the snapshot", selected)
+	}
+	if frame := assertFrame(t, a); !strings.Contains(frame, "  …") || strings.Contains(frame, "not found") {
+		t.Fatalf("before the preview is read, it should say it is pending:\n%s", frame)
+	}
+	readPreview(t, a)
+	frame := assertFrame(t, a)
+	for _, want := range []string{"commits · 1 ahead of main", "feat: idle work", "files · 1 changed against main", "src/idle.go"} {
+		if !strings.Contains(frame, want) {
+			t.Errorf("the preview is missing %q:\n%s", want, frame)
+		}
+	}
+}
+
+// A slow preview command never holds back the commits and files: they come
+// as soon as git answers, and the command's output comes on its own.
+func TestASlowPreviewCommandDoesNotHoldBackTheHistory(t *testing.T) {
+	r := testrepo.New(t, 1)
+	r.Checkout(1, "me/feature")
+	r.Write(r.Slot(1), "src/retry.go", "one\n")
+	r.Git(r.Slot(1), "add", ".")
+	r.Git(r.Slot(1), "commit", "-qm", "feat: retry")
+	release := filepath.Join(t.TempDir(), "release")
+	command := `while [ ! -e '` + release + `' ]; do sleep 0.05; done; echo finished`
+	if err := config.Set(context.Background(), r.Context.File(), config.KeyPreviewCommand, command); err != nil {
+		t.Fatal(err)
+	}
+	a := newTestApp(t)
+	resize(t, a, 132, 36)
+	key, ok := homeOf(a).wantedPreview(a)
+	if !ok {
+		t.Fatal("the selection wants no preview")
+	}
+	arrived := make(chan tea.Msg, 2)
+	for _, read := range loadPreview(a.ctx, a.repo, key) {
+		go func() { arrived <- read() }()
+	}
+
+	select {
+	case first := <-arrived:
+		a.Update(first)
+	case <-time.After(time.Minute):
+		t.Fatal("the history waited for the preview command")
+	}
+	frame := assertFrame(t, a)
+	if !strings.Contains(frame, "feat: retry") || !strings.Contains(frame, "src/retry.go") || strings.Contains(frame, "finished") {
+		t.Fatalf("the history should show while the command runs:\n%s", frame)
+	}
+	if err := os.WriteFile(release, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a.Update(<-arrived)
+	if frame := assertFrame(t, a); !strings.Contains(frame, "finished") || !strings.Contains(frame, "feat: retry") {
+		t.Fatalf("the command's output should join the history:\n%s", frame)
+	}
+}
+
 func TestPreviewShowsCommitsFilesAndTheCommandsOutput(t *testing.T) {
 	r := testrepo.New(t, 2)
 	r.Checkout(1, "me/feature")
@@ -343,12 +418,12 @@ func TestAFullPreviewCacheKeepsTheSelectedPreview(t *testing.T) {
 	if !ok || home.preview.wanted != key {
 		t.Fatal("no preview wanted")
 	}
-	home.preview.loaded(previewLoadedMsg{key: key, data: &previewData{}})
+	home.preview.loaded(previewLoadedMsg{key: key, history: &previewHistory{}})
 	for i := len(home.preview.cache); i < previewCacheSize; i++ {
 		home.preview.cache[previewKey{branch: "other", baseAhead: i}] = &previewData{}
 	}
 
-	home.update(a, previewLoadedMsg{key: previewKey{branch: "left-behind"}, data: &previewData{}})
+	home.update(a, previewLoadedMsg{key: previewKey{branch: "left-behind"}, history: &previewHistory{}})
 	if home.preview.cache[key] == nil {
 		t.Fatal("clearing the full cache dropped the selected branch's preview")
 	}
@@ -685,5 +760,15 @@ func TestHomeSaysItIsEmptyWholeAtEveryWidth(t *testing.T) {
 		if flat := strings.Join(listed, " "); !strings.Contains(flat, want) {
 			t.Errorf("at %d columns the list does not say %q:\n%s", size[0], want, screen)
 		}
+	}
+}
+
+// A help sheet of one section fills the first of its two columns rather
+// than leaving it empty.
+func TestOneHelpSectionFillsTheFirstColumn(t *testing.T) {
+	section := helpSection{"contexts", []hint{{"j", "move down"}, {"k", "move up"}}}
+	first, second := splitSections([]helpSection{section}, 40)
+	if len(first) != 1 || len(second) != 0 {
+		t.Fatalf("one section split into %d and %d", len(first), len(second))
 	}
 }

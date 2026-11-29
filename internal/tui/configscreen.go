@@ -357,17 +357,17 @@ func (s *configScreen) submitEdit(a *App, row configRow, typed string) tea.Cmd {
 
 // --- the env suffix ----------------------------------------------------------
 
-// envSuffixEditedMsg is the editor closing on the env suffix.
+// envSuffixEditedMsg is the editor closing on a draft of the env suffix.
 type envSuffixEditedMsg struct {
-	edit   config.EnvSuffixEdit
+	draft  config.EnvSuffixDraft
 	editor string
 	err    error
 }
 
-// editEnvSuffix suspends the interface and opens the env suffix in the
-// editor; the interface comes back when the editor closes. It waits for a
-// running sync to end first: a sync that read the suffix once the editor
-// saved it would rewrite, by its date, a .env edited by hand.
+// editEnvSuffix suspends the interface and opens a draft of the env suffix
+// in the editor; the interface comes back when the editor closes. It waits
+// for a running sync to end first, so the sync after the edit never runs
+// alongside another.
 func (s *configScreen) editEnvSuffix(a *App) tea.Cmd {
 	if a.syncing {
 		a.notify(levelWarn, "A sync is running. Edit the env suffix once it ends.")
@@ -378,17 +378,23 @@ func (s *configScreen) editEnvSuffix(a *App) tea.Cmd {
 		a.notify(levelError, err.Error())
 		return nil
 	}
-	edit, editor := a.repo.Context.EditEnvSuffix(a.ctx)
-	return tea.ExecProcess(edit, func(err error) tea.Msg { return envSuffixEditedMsg{edit: suffixEdit, editor: editor, err: err} })
+	draft, err := suffixEdit.Draft()
+	if err != nil {
+		a.notify(levelError, err.Error())
+		return nil
+	}
+	edit, editor := draft.Editor(a.ctx)
+	return tea.ExecProcess(edit, func(err error) tea.Msg { return envSuffixEditedMsg{draft: draft, editor: editor, err: err} })
 }
 
-// envSuffixEdited syncs every worktree's .env once the editor changed the
-// env suffix, when syncEnv is on, rewriting only those that hold what dv
-// wrote with the suffix before. No other sync runs meanwhile: the editor
-// opens only while none does, and the interface waits for the editor.
+// envSuffixEdited saves the draft once the editor closed, and when that
+// changed the env suffix and syncEnv is on, syncs every worktree's .env,
+// rewriting only those that hold what dv wrote with the suffix before. No
+// other sync runs meanwhile: the editor opens only while none does, and the
+// interface waits for the editor.
 func (s *configScreen) envSuffixEdited(a *App, msg envSuffixEditedMsg) tea.Cmd {
 	path := tildify(a.repo.Context.EnvSuffixPath(), a.home)
-	after, changed, err := msg.edit.Finish()
+	after, changed, err := msg.draft.Finish()
 	if err != nil {
 		a.notify(levelError, err.Error())
 		return nil
@@ -411,7 +417,7 @@ func (s *configScreen) envSuffixEdited(a *App, msg envSuffixEditedMsg) tea.Cmd {
 	}
 	a.notify(savedLevel, saved+"; syncing every worktree's .env with what it saved")
 	a.syncing = true
-	repo, paths, before := a.repo, a.syncTargets(), msg.edit.Before
+	repo, paths, before := a.repo, a.syncTargets(), msg.draft.Before
 	return func() tea.Msg {
 		return syncDoneMsg{report: repo.SyncEnvAfterSuffixEdit(paths, before), suffixEdited: true}
 	}

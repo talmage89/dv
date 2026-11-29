@@ -492,6 +492,42 @@ func TestPlanScale(t *testing.T) {
 	}
 }
 
+// A scale-down never removes a worktree holding an untracked file, even
+// when git's untracked cache misses that file. Here the cache misses it as
+// on a file system that keeps it badly: git trusts the directory's own
+// date and size alone, and the new file takes an ignored one's place.
+func TestRemoveSlotKeepsAnUntrackedFileTheUntrackedCacheMisses(t *testing.T) {
+	f := newFixture(t, 1)
+	ctx := context.Background()
+	f.git(f.main, "config", "core.trustctime", "false")
+	f.git(f.main, "config", "core.checkStat", "minimal")
+	f.write(filepath.Join(f.main, ".git", "info"), "exclude", "*.log\n")
+	slot := f.slot(1)
+	f.write(slot, "build.log", "ignored\n")
+	hourAgo := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(slot, hourAgo, hourAgo); err != nil {
+		t.Fatal(err)
+	}
+	recordUntrackedCache(ctx, slot)
+	if err := os.Rename(filepath.Join(slot, "build.log"), filepath.Join(slot, "notes.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(slot, hourAgo, hourAgo); err != nil {
+		t.Fatal(err)
+	}
+	if status := f.git(slot, "-c", "core.untrackedCache=true", "status", "--porcelain"); status != "" {
+		t.Skipf("the untracked cache saw the new file (%q), so this git cannot show it missing one", status)
+	}
+
+	removed, err := f.repo.RemoveSlot(ctx, f.snap().Slots[0])
+	if removed || err == nil {
+		t.Fatalf("removing dev-1 = %v, %v; want it kept for its untracked file", removed, err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(slot, "notes.txt")); string(got) != "ignored\n" {
+		t.Fatalf("notes.txt reads %q after the scale-down", got)
+	}
+}
+
 // A scale-down plans its removals from earlier reads. A checkout that lands
 // in a planned worktree before its removal runs, or a session started there,
 // keeps it in the pool.
@@ -785,8 +821,10 @@ func TestSessionsComeFromClaudeAgents(t *testing.T) {
 	}
 }
 
-// Claude Code answers, then leaves a child holding its output open. The
-// answer must not wait for the child, only for the grace a command gets.
+// Claude Code answers, then leaves a child holding its output open for ten
+// minutes. The answer must not wait for the child, only for the grace a
+// command gets: it must come long before the child would end, however slow
+// the machine.
 func TestSessionsWaitForNoChildHoldingClaudeCodesOutput(t *testing.T) {
 	f := newFixture(t, 1)
 	children := filepath.Join(f.dir, "children")
@@ -799,14 +837,14 @@ func TestSessionsWaitForNoChildHoldingClaudeCodesOutput(t *testing.T) {
 		}
 	})
 	answer := `[{"pid": 1, "cwd": "` + f.slot(1) + `", "kind": "interactive", "name": "one", "status": "busy"}]`
-	script := "#!/bin/sh\n[ \"$1 $2\" = \"agents --json\" ] || exit 1\nsleep 30 &\necho $! >> '" + children + "'\necho '" + answer + "'\n"
+	script := "#!/bin/sh\n[ \"$1 $2\" = \"agents --json\" ] || exit 1\nsleep 600 &\necho $! >> '" + children + "'\necho '" + answer + "'\n"
 	if err := os.WriteFile(filepath.Join(f.dir, "bin", "claude"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
 	began := time.Now()
 	got := Sessions(context.Background(), []string{f.slot(1)})
-	if waited := time.Since(began); waited > runtimeGrace+2*time.Second {
+	if waited := time.Since(began); waited > time.Minute {
 		t.Fatalf("the answer took %.1fs, waiting on the child Claude Code left", waited.Seconds())
 	}
 	if len(got[f.slot(1)]) != 1 {

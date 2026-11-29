@@ -276,7 +276,7 @@ func (h *homeScreen) key(a *App, msg tea.KeyPressMsg) tea.Cmd {
 	if h.focus == focusList {
 		pressed = keys.ListFocus(pressed, keymap.ScopeHome)
 	} else if isLowercaseLetter(pressed) {
-		return h.typeKey(msg)
+		return h.typePressed(a, msg)
 	}
 	if action, ok := h.action(pressed); ok {
 		cmd := h.run(a, action)
@@ -290,7 +290,7 @@ func (h *homeScreen) key(a *App, msg tea.KeyPressMsg) tea.Cmd {
 		return cmd
 	}
 	if h.focus == focusSearch {
-		return h.typeKey(msg)
+		return h.typePressed(a, msg)
 	}
 	if msg.Text != "" {
 		a.notify(levelNote, "press "+keys.Key(keymap.HomeSearch)+" to search")
@@ -321,6 +321,18 @@ func (h *homeScreen) typeKey(msg tea.KeyPressMsg) tea.Cmd {
 	h.input, cmd = h.input.Update(msg)
 	if h.input.Value() != before {
 		h.resetSelection()
+	}
+	return cmd
+}
+
+// typePressed types a key the person pressed into the search. A note on the
+// message line, which says how keys work, goes once the search changes: the
+// person has moved on.
+func (h *homeScreen) typePressed(a *App, msg tea.KeyPressMsg) tea.Cmd {
+	before := h.query()
+	cmd := h.typeKey(msg)
+	if h.query() != before && a.toast != nil && a.toast.level == levelNote {
+		a.toast = nil
 	}
 	return cmd
 }

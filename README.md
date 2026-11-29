@@ -79,7 +79,8 @@ Upgrading from a dv that kept its settings in `~/.gitconfig`? Read
 
 Each repository dv manages is a context: a main clone, a pool directory that
 holds its pooled worktrees, and its own settings. A context is named after its
-clone's directory (a clone in `~/.dotfiles` becomes `dotfiles`), and no two
+clone's directory as it was before set-up (a clone in `~/.dotfiles` becomes
+`dotfiles`), even when a template renames the clone, as `main` does, and no two
 contexts share a name or a pool directory.
 
 ### Where you stand picks the context
@@ -174,7 +175,10 @@ too, dv prints the exact repair command.
 
 ## The picker and set-up
 
-`dv` outside a context, or `C` on the home screen, opens the picker:
+`dv` outside a context, or `C` on the home screen, opens the picker. Opened
+with `C`, it sits over home: the open context goes on working underneath, and
+`esc` goes back to it. Opening another context waits for the open one's running
+actions to end, as quitting does, and says what it waits for.
 
 ```
   dv  ›  contexts                                                                       2 contexts
@@ -195,17 +199,23 @@ too, dv prints the exact repair command.
 
 Each context shows its pool directory, its counts and when it was last opened.
 Inside a clone that is not a context yet, the first row offers to set it up.
-Opening another context reopens dv on it. `R` forgets a context after asking:
-dv deletes its settings, env suffix, action log and exec history, and leaves
-its clone, worktrees and pool directory as they are. dv never registers a
+Opened from a context's home, the picker clones beside that context's pool
+directory; elsewhere, into the directory dv runs in.
+Opening another context shows its home in the same interface. `R` forgets a
+context after asking, and its hint shows only on a context's row, so a picker
+with no contexts offers none: dv deletes the context's settings, env suffix,
+action log and exec history, and leaves its clone, worktrees and pool directory
+as they are. dv never registers a
 forgotten repository again unless you set it up again.
 
 The set-up screen asks for the clone's path (or the URL), a template, a name for
-the pool directory and how many worktrees to start with. As you type, it draws
+the pool directory and how many worktrees to start with. The name starts as the
+one `dv init` and `dv clone` use, the repository's name plus `-worktrees`, and
+you can change it. As you type, it draws
 the directories as they will be, marking what is new, what moves and what
 already exists, and lists any problem under its field. Nothing changes on disk
 until `enter`. The set-up then runs on the picker's row, and the context
-appears there when it is done.
+appears there when it is done; `enter` on it then opens it.
 
 ```
   dv  ›  contexts  ›  set up
@@ -354,7 +364,8 @@ occupant's sessions are not attributed to it.
 the moment you press the key, and git finishes the work in the background.
 Several actions can run together. If one fails, its row goes back where it was
 and the message line says why. dv changes into a worktree only once git has
-finished checking the branch out there.
+finished checking the branch out there. When an action takes the selected row
+off the list, no row is selected, so no key acts on a neighbor, until you move.
 
 **Detach, park and remove.** Detach frees the worktree by moving it to the base
 ref, detached, and keeps the branch, so a session running there keeps a valid
@@ -407,20 +418,23 @@ worktree's `.env` equal to the shared source (`envSource`) followed by the
 context's env suffix, with `{name}` replaced by the worktree's directory name,
 which suits per-worktree ports or databases. The env suffix is a file,
 `contexts/<name>/env`, of any number of lines; edit it with `dv config env` or
-`enter` on its row in config, which opens `$EDITOR`. It may be a symbolic link,
-for example into your dotfiles, and dv writes through it. With `syncClaude`
-on, sync also links the main worktree's gitignored `.claude` files into every
-worktree. Automatic sync only makes changes that cannot lose data: a worktree
+`enter` on its row in config, which opens a copy in `$EDITOR` and saves it once
+the editor closes, so no sync meanwhile reads half an edit. It may be a
+symbolic link, for example into your dotfiles, and dv writes through it. With
+`syncClaude` on, sync also links the main worktree's gitignored `.claude` files
+into every worktree. Automatic sync only makes changes that cannot lose data: a worktree
 `.env` edited after the shared source and the suffix, or a regular file where a
 link belongs, is reported under the log instead of overwritten, and `f` there
-(or `dv sync --force`) overwrites it. After you edit the suffix, dv rewrites
-only the `.env` files it wrote with the old suffix and reports the rest.
+(or `dv sync --force`) overwrites it. After you edit the suffix, or set it with
+`dv config envLine`, dv rewrites only the `.env` files it wrote with the old
+suffix and reports the rest.
 
 **Quitting while git works.** Quitting while actions run keeps the screen up
 and says what dv waits for. `ctrl+c` then cancels that work, and another
 `ctrl+c` closes the interface without waiting. A cancelled action says what it
 left behind, and failures that arrive after the interface closes print on the
-terminal.
+terminal. A message of several lines, such as a failure with git's output,
+shows joined on one line, and dv prints it whole when it exits.
 
 **Startup** draws from local state at once. Dirty markers come from the last
 run's cache and refresh in the background, along with sessions and a fetch.
@@ -483,7 +497,9 @@ Any command that needs a context takes `--ctx <name|path>` before or after it.
   `DV_WORKTREE`, `DV_BRANCH` (empty in a free worktree), `DV_MAIN` (the main
   worktree) and `DV_ROOT` (the pool directory).
 - **`dv init`** sets up the clone at `<dir>`, default the one you stand in, and
-  **`dv clone`** clones `<url>` into the current directory and sets it up.
+  **`dv clone`** clones `<url>` into the current directory and sets it up; it
+  refuses a directory inside a git working tree, where the clone would sit
+  inside that repository.
   `--template` picks a template (default: the `template` setting), `--pool`
   names the pool directory (default: the clone's name plus `-worktrees`),
   `--worktrees` sets how many to start with (default 3), and `--yes` skips the
@@ -508,7 +524,7 @@ Per context:
 | Key | Default | |
 |---|---|---|
 | `main` | set at set-up | the main clone; dv opens the context from any worktree of its repository |
-| `root` | set at set-up | the pool directory; `DEV_ROOT` overrides it for one shell |
+| `root` | set at set-up | the pool directory; `DEV_ROOT` overrides it for every context opened in that shell |
 | `prefix` | `dev-` | pooled worktree directory prefix |
 | `base` | origin's default branch | where new branches start and detached worktrees wait |
 | `jump` | `e empty base` and `m main main` | jump places, one per line: a key, a label, and `main`, `base` or a ref |
@@ -563,6 +579,7 @@ every OS. dv writes no settings into a repository.
   templates/<name>              your templates
   recent                        when each context was last opened
   forgotten                     repositories whose contexts you forgot
+  .lock                         held while dv registers, forgets or opens a context
   older-pools                   an older dv's repository settings, for its pools found later
   upgrade-notice                present until the upgrade notice is shown
 ```
@@ -600,7 +617,8 @@ What changes for you:
 
 - A stored repository no longer applies from every directory. Run dv inside the
   clone or its pool directory, or name the context with `--ctx` or `DEV_REPO`.
-  `DEV_ROOT` and `DEV_USER` still override for one shell.
+  `DEV_ROOT` and `DEV_USER` still override for one shell; `DEV_ROOT` applies to
+  every context opened there.
 - Keys moved. Park is `P` (was `Z`), config is `O` (was `C`), exec is `X` (was
   run on `R`), remove is `R` (was delete on `X`), and `C` opens the picker.
   Main and fresh are jump places (`J`, then `m` or `e`), and the pool size is the

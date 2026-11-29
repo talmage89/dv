@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -137,7 +138,8 @@ func (r *Repo) RemoveSlot(ctx context.Context, planned Slot) (bool, error) {
 	case len(sessions[slot.Path]) > 0:
 		return false, fmt.Errorf("%s has a session running in it now, so it stays", slot.Name)
 	}
-	if _, err := gitx.Run(ctx, r.Main, "worktree", "remove", slot.Path); err != nil {
+	// Git refuses to remove a worktree its own status finds changes in.
+	if _, err := gitx.Run(ctx, r.Main, slices.Concat(untrackedCacheOff, []string{"worktree", "remove", slot.Path})...); err != nil {
 		return false, fmt.Errorf("remove %s: %s", slot.Name, gitx.Message(err))
 	}
 	return true, nil

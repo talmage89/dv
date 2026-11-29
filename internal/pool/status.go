@@ -28,6 +28,13 @@ func (s Status) Known() bool { return !s.CheckedAt.IsZero() }
 // whenever the command also writes the index.
 var statusArgs = []string{"-c", "core.untrackedCache=true", "status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignore-submodules=dirty"}
 
+// untrackedCacheOff turns git's untracked cache off for one command, and for
+// the git commands it runs in turn. A read that decides whether a
+// worktree's files may be deleted passes it, so an untracked cache that a
+// file system keeps badly, missing a new file, can never make a worktree
+// holding untracked files look clean.
+var untrackedCacheOff = []string{"-c", "core.untrackedCache=false"}
+
 // StatusOf runs `git status` in a worktree. It never takes the index lock.
 func StatusOf(ctx context.Context, path string) Status {
 	out, err := gitx.RunRaw(ctx, path, statusArgs...)

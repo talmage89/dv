@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -55,10 +56,14 @@ type pickerScreen struct {
 	// start is where dv stood when the picker opened: in the open context,
 	// when it opened over that context's home screen, so going back returns
 	// there; in a clone that is not a context yet; or elsewhere.
-	start      config.Location
-	contexts   []listedContext
-	details    map[string]contextDetails // by context name, read in the background
-	settingsIn string                    // the settings directory, for the list's heading
+	start    config.Location
+	contexts []listedContext
+	details  map[string]contextDetails // by context name, read in the background
+	// free counts each context's free worktrees by name, read in the
+	// background once its details are; a context missing from it shows its
+	// checked-out count alone.
+	free       map[string]int
+	settingsIn string // the settings directory, for the list's heading
 	// unregistered is the clone dv started in while it is not a context, which
 	// the picker offers to set up first.
 	unregistered string
@@ -85,7 +90,8 @@ type listedContext struct {
 }
 
 // contextDetails are what the picker reads about a context in the
-// background: its counts from git worktree list, and its detail line.
+// background: its counts from git worktree list, and its detail line. Its
+// free worktrees come after, from CountFree.
 type contextDetails struct {
 	counts       pool.WorktreeCounts
 	countErr     error  // pool.ErrCloneMissing when the main clone is gone
@@ -111,6 +117,14 @@ type contextsCountedMsg struct {
 	picker  *pickerScreen // the picker that asked
 	details map[string]contextDetails
 	asked   int // which count of the contexts it is
+}
+
+// contextsFreeCountedMsg is each context's free worktrees by name, for the
+// count of the contexts asked numbers.
+type contextsFreeCountedMsg struct {
+	picker *pickerScreen // the picker that asked
+	free   map[string]int
+	asked  int
 }
 
 // loadContexts reads the contexts in the order config.Contexts gives them,
@@ -187,6 +201,27 @@ func readDetails(ctx context.Context, listed listedContext, templates []config.T
 		read.base = settings.String(config.KeyBase)
 	}
 	return read
+}
+
+// countFree counts each context's free worktrees by the rule the home
+// screen counts by, all at once, from the details read before.
+func countFree(ctx context.Context, details map[string]contextDetails) map[string]int {
+	free := make(map[string]int, len(details))
+	var mutex sync.Mutex
+	var reads sync.WaitGroup
+	for name, read := range details {
+		if read.countErr != nil {
+			continue
+		}
+		reads.Go(func() {
+			count := pool.CountFree(ctx, read.counts.Detached)
+			mutex.Lock()
+			defer mutex.Unlock()
+			free[name] = count
+		})
+	}
+	reads.Wait()
+	return free
 }
 
 // take shows a fresh read of the list, keeping the cursor on its row.
@@ -327,8 +362,19 @@ func (p *pickerScreen) update(a *App, msg tea.Msg) tea.Cmd {
 		return p.count(a)
 	case contextsCountedMsg:
 		p.counting--
+		if msg.asked != p.countsAsked {
+			return nil
+		}
+		p.details = msg.details
+		p.counting++
+		ctx, details := a.ctx, msg.details
+		return func() tea.Msg {
+			return contextsFreeCountedMsg{picker: p, free: countFree(ctx, details), asked: msg.asked}
+		}
+	case contextsFreeCountedMsg:
+		p.counting--
 		if msg.asked == p.countsAsked {
-			p.details = msg.details
+			p.free = msg.free
 		}
 		return nil
 	case tea.KeyPressMsg:
@@ -377,8 +423,7 @@ func (p *pickerScreen) open(a *App, row pickerRow) tea.Cmd {
 	case rowSetUpHere:
 		return a.push(newSetupScreen(a, p, setUpHere{clone: p.unregistered}))
 	case rowCloneURL:
-		working, _ := os.Getwd()
-		return a.push(newSetupScreen(a, p, cloneFromURL{into: working}))
+		return a.push(newSetupScreen(a, p, cloneFromURL{into: p.cloneInto()}))
 	case rowSetUpOnDisk:
 		return a.push(newSetupScreen(a, p, setUpOnDisk{}))
 	}
@@ -402,6 +447,21 @@ func (p *pickerScreen) open(a *App, row pickerRow) tea.Cmd {
 	return openContext(a, row.listed.context)
 }
 
+// cloneInto is where the clone-from-URL row clones: beside the pool
+// directory of the context whose home opened the picker, or else the
+// directory dv runs in.
+func (p *pickerScreen) cloneInto() string {
+	if origin, fromHome := p.start.(config.InContext); fromHome {
+		for _, listed := range p.contexts {
+			if listed.err == nil && listed.context.Name() == origin.Context.Name() {
+				return filepath.Dir(listed.registration.Root)
+			}
+		}
+	}
+	working, _ := os.Getwd()
+	return working
+}
+
 // cloneMissing says that a context cannot open because its main clone is
 // not at main, and how to recover.
 func cloneMissing(name, main, home string) string {
@@ -410,11 +470,12 @@ func cloneMissing(name, main, home string) string {
 }
 
 // openContext opens dvContext's home screen. The open context's own home is
-// under the picker, so it only closes the picker. Any other context takes
+// under the picker, so it only closes the picker, unless the picker forgot
+// that context: then it opens afresh, as any other does. Any other context takes
 // the open one's place once every action still working has ended, as a
 // quit waits for them (see holdQuit).
 func openContext(a *App, dvContext config.Context) tea.Cmd {
-	alreadyOpen := a.inContext() && a.repo.Name() == dvContext.Name()
+	alreadyOpen := a.inContext() && !a.forgotten && a.repo.Name() == dvContext.Name()
 	if alreadyOpen {
 		a.stack = a.stack[:1]
 		return nil
@@ -453,7 +514,13 @@ func (p *pickerScreen) confirmForget(a *App, row pickerRow) {
 					return opResult{toast: "Forgot " + name + ". Its clone and worktrees are still on disk."}
 				},
 			}},
-			done: func(a *App, _ []opResult) tea.Cmd { return p.reload(a) },
+			done: func(a *App, results []opResult) tea.Cmd {
+				forgot := len(results) == 1 && results[0].err == nil
+				if forgot && a.inContext() && a.repo.Name() == name {
+					a.closeForgotten()
+				}
+				return p.reload(a)
+			},
 		})
 	})
 }

@@ -86,6 +86,7 @@ func (a *App) closed(err error) (Result, error) {
 	if a.closedEarly {
 		a.reportStillRunning()
 	}
+	a.unseenFailures = append(a.heldFailures, a.unseenFailures...)
 	// An action's git work must end rather than die with the process. With
 	// the terminal back to normal, ctrl+c ends dv without waiting.
 	a.running.Wait()
@@ -123,9 +124,10 @@ type App struct {
 
 	// contextState is the open context's, all zero outside every context.
 	contextState
-	// contextsOpened numbers the contexts the interface has opened, so the
-	// report of background work for a context since closed is dropped (see
-	// bound).
+	// contextsOpened numbers the contexts the interface has opened, and
+	// moves on as each closes, so the report of background work for a
+	// context since closed is dropped (see bound), even while no other is
+	// open.
 	contextsOpened int
 	agents         bool // an agent runtime is installed, so the home list shows the sessions column
 
@@ -157,6 +159,16 @@ type App struct {
 	// unseenFailures came while the interface waited to quit or after it
 	// closed, so dv prints them when it exits.
 	unseenFailures []error
+	// joinedMessages are messages of several lines, such as a failure with
+	// git's output, which the message line showed joined into one; dv
+	// prints them whole when it exits, as the line may have been too narrow
+	// for them.
+	joinedMessages []string
+	// heldFailures came while opening another context waited for actions,
+	// whose message line the leaving status covers, so the next context's
+	// screen shows them; were the interface to close first, dv prints them
+	// when it exits.
+	heldFailures []error
 
 	spinning  bool
 	animating bool // the gradient animation loop is scheduled
@@ -206,6 +218,9 @@ type contextState struct {
 	// sweep is the sweep under way, kept from its start until it ends, on
 	// screen or not.
 	sweep *sweepScreen
+	// forgotten is set once the picker forgot this context, which closes as
+	// soon as no action works in it.
+	forgotten bool
 
 	fetching       bool
 	lastFetch      time.Time
@@ -245,17 +260,23 @@ func (a *App) takeContext(repo *pool.Repo, snap *pool.Snapshot) {
 // switchTo closes the open context, if any, and opens dvContext's home
 // screen in its place, all in this one interface, so the screen changes
 // without clearing. It reads the pool before the home screen shows it, as
-// starting dv does. A context that cannot open leaves everything as it was
-// and says why.
+// starting dv does. No message carries over to the new screen but the
+// failures that came while the switch waited, named with their context. A
+// context that cannot open leaves everything as it was and says why, after
+// those failures.
 func (a *App) switchTo(dvContext config.Context) tea.Cmd {
+	held := a.heldFailureNote()
 	repo, err := pool.Open(a.ctx, dvContext)
-	if err != nil {
-		a.notify(levelError, err.Error())
-		return nil
+	var snap *pool.Snapshot
+	if err == nil {
+		snap, err = repo.Snapshot(a.ctx)
 	}
-	snap, err := repo.Snapshot(a.ctx)
 	if err != nil {
-		a.notify(levelError, err.Error())
+		failure := err.Error()
+		if held != "" {
+			failure = held + "; " + failure
+		}
+		a.notify(levelError, failure)
 		return nil
 	}
 	// Recency only orders the contexts dv lists, so failing to record it is
@@ -263,9 +284,29 @@ func (a *App) switchTo(dvContext config.Context) tea.Cmd {
 	_ = dvContext.MarkOpened()
 	a.closeContext()
 	a.cfg = repo.Config
-	a.stack, a.typedOpen = []screen{newHome()}, nil
+	a.stack, a.typedOpen, a.toast = []screen{newHome()}, nil, nil
 	a.takeContext(repo, snap)
+	if held != "" {
+		a.notify(levelError, held)
+	}
 	return tea.Batch(a.watchPool(), a.startAnimation())
+}
+
+// heldFailureNote takes the failures that came while a switch to another
+// context waited, naming the context they came from; empty when none did.
+func (a *App) heldFailureNote() string {
+	if len(a.heldFailures) == 0 {
+		return ""
+	}
+	var texts []string
+	for _, failure := range a.heldFailures {
+		texts = append(texts, failure.Error())
+	}
+	a.heldFailures = nil
+	if !a.inContext() {
+		return strings.Join(texts, "; ")
+	}
+	return a.repo.Name() + ": " + strings.Join(texts, "; ")
 }
 
 // closeContext closes the open context once no action works in it: it keeps
@@ -285,6 +326,28 @@ func (a *App) closeContext() {
 	// this pool to replace their predictions.
 	a.actions = nil
 	a.contextState = contextState{}
+	a.contextsOpened++
+}
+
+// closeForgotten closes the open context, which the picker forgot, as soon
+// as no action works in it, so setting it up again opens it fresh with the
+// settings on disk. The picker stays, now outside every context; were it
+// closed meanwhile, a new one opens in its place.
+func (a *App) closeForgotten() {
+	a.forgotten = true
+	if a.working() > 0 {
+		return // stepDone closes it once the last action ends
+	}
+	start := config.InContext{Context: a.repo.Context}
+	a.closeContext()
+	if shared, err := config.LoadShared(a.ctx); err == nil {
+		a.cfg = shared
+	}
+	if at := a.pickerAt(); at >= 0 {
+		a.stack = a.stack[at:]
+		return
+	}
+	a.stack, a.typedOpen = []screen{newPicker(a.ctx, start)}, nil
 }
 
 // contextMsg is the report of background work for the opened-th context the
@@ -413,8 +476,10 @@ func (a *App) startAnimation() tea.Cmd {
 
 func (a *App) top() screen { return a.stack[len(a.stack)-1] }
 
+// push opens s on top. The message line's message belongs to the screen
+// it came on, so opening another clears it.
 func (a *App) push(s screen) tea.Cmd {
-	a.stack = append(a.stack, s)
+	a.stack, a.toast = append(a.stack, s), nil
 	if i, ok := s.(initializer); ok {
 		return i.init(a)
 	}
@@ -523,7 +588,7 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		a.fetchErr, a.refsResolved = "", false
 		return a, tea.Batch(a.reloadSnapshot(), a.routeSweep(msg))
-	case sweepFetchMsg, sweepListMsg, sweepCloseMsg:
+	case sweepFetchMsg, sweepListMsg, sweepCloseMsg, sweepHeldMsg:
 		return a, a.routeSweep(msg)
 	case syncDoneMsg:
 		a.syncing = false
@@ -548,6 +613,8 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// the set-up screen or once closed.
 		return a, msg.picker.update(a, msg)
 	case contextsCountedMsg:
+		return a, msg.picker.update(a, msg)
+	case contextsFreeCountedMsg:
 		return a, msg.picker.update(a, msg)
 	case contextMsg:
 		if msg.opened != a.contextsOpened {
@@ -732,11 +799,12 @@ func (a *App) counts(maxWidth int) string {
 func (a *App) renderStatus(w int) string {
 	left := ""
 	provider, hasStatus := a.top().(statusProvider)
+	message, showing := a.message()
 	switch {
 	case a.leaving:
 		left = a.leavingStatus()
-	case a.toast != nil:
-		left = a.toast.render()
+	case showing:
+		left = message.render()
 	case hasStatus:
 		left = provider.status(a)
 	}
@@ -771,7 +839,7 @@ func (a *App) renderStatus(w int) string {
 	// activity, which the row's spinner still marks; the screen's resting
 	// status stays up, so it yields to the activity instead.
 	place := spread
-	if a.leaving || a.toast != nil {
+	if a.leaving || showing {
 		place = spreadOrLeft
 	}
 	return "  " + place(left, strings.Join(right, "  "), w-4) + "  "
@@ -794,9 +862,39 @@ func (a *App) leavingStatus() string {
 	return after + work + stMuted.Render(" · ctrl+c cancels "+them)
 }
 
-// notify shows a transient message in the status line.
+// notify shows a transient message in the status line, on the screen on
+// top now. The line is one row of the frame, so a message of several lines
+// shows joined into one, and dv prints it whole when it exits.
 func (a *App) notify(lvl level, text string) {
-	a.toast = &toast{text: text, level: lvl, until: time.Now().Add(5 * time.Second)}
+	line := joinLines(text)
+	if line != text && !slices.Contains(a.joinedMessages, text) {
+		a.joinedMessages = append(a.joinedMessages, text)
+	}
+	a.toast = &toast{text: line, level: lvl, until: time.Now().Add(5 * time.Second), on: a.top()}
+}
+
+// joinLines is text on one line: its lines that hold anything, joined with
+// semicolons.
+func joinLines(text string) string {
+	if !strings.ContainsAny(text, "\r\n") {
+		return text
+	}
+	var lines []string
+	for _, line := range strings.FieldsFunc(text, func(r rune) bool { return r == '\n' || r == '\r' }) {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			lines = append(lines, trimmed)
+		}
+	}
+	return strings.Join(lines, "; ")
+}
+
+// message is the message the status line shows: the latest, while the
+// screen it came on is on top.
+func (a *App) message() (*toast, bool) {
+	if a.toast == nil || a.toast.on != a.top() {
+		return nil, false
+	}
+	return a.toast, true
 }
 
 // open quits the TUI, asking the shell to change into path.
@@ -860,7 +958,8 @@ func (a *App) reportStillRunning() {
 }
 
 // exitNoteLines is what dv prints on stderr once the screen clears: what the
-// interface had to say on the way out, then the failures nobody saw.
+// interface had to say on the way out, the failures nobody saw, then each
+// message the message line showed joined into one line, whole.
 func (a *App) exitNoteLines() string {
 	var lines []string
 	if a.exitNote != "" {
@@ -868,6 +967,11 @@ func (a *App) exitNoteLines() string {
 	}
 	for _, failure := range a.unseenFailures {
 		lines = append(lines, failure.Error())
+	}
+	for _, message := range a.joinedMessages {
+		if !slices.Contains(lines, message) {
+			lines = append(lines, message)
+		}
 	}
 	return strings.Join(lines, "\n")
 }
@@ -1305,8 +1409,11 @@ func (a *App) stepDone(msg stepDoneMsg) tea.Cmd {
 	if res.err != nil {
 		ran.edits, ran.statuses = nil, nil
 		a.notify(levelError, res.err.Error())
-		if a.leaving && a.opensNext == nil {
+		switch {
+		case a.leaving && a.opensNext == nil:
 			a.unseenFailures = append(a.unseenFailures, res.err)
+		case a.leaving:
+			a.heldFailures = append(a.heldFailures, res.err)
 		}
 	} else {
 		ran.snapshotAfter = a.snapshotReads
@@ -1334,6 +1441,9 @@ func (a *App) stepDone(msg stepDoneMsg) tea.Cmd {
 	if res.err == nil && res.cd != "" && !a.leaving && !a.pickerOpen() {
 		a.exitNote = res.toast
 		cmds = append(cmds, a.open(res.cd))
+	}
+	if a.forgotten && a.working() == 0 {
+		a.closeForgotten()
 	}
 	if a.leaving && a.working() == 0 {
 		cmds = append(cmds, a.leave())

@@ -19,8 +19,22 @@ import (
 )
 
 // openSetUpHere builds the clone ~/code/api-gateway, not a context, opens
-// the picker in it, and opens its set-up screen, planned.
+// the picker in it, and opens its set-up screen, planned, with the pool name
+// it suggests emptied, so a test names the pool itself.
 func openSetUpHere(t *testing.T) (*App, *testrepo.Repo) {
+	t.Helper()
+	a, clone := openSetUpHereSuggesting(t)
+	a.Update(tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl})
+	planNow(t, a, nil)
+	if name := a.top().(*setupScreen).pool.Value(); name != "" {
+		t.Fatalf("the pool name is %q after emptying it", name)
+	}
+	return a, clone
+}
+
+// openSetUpHereSuggesting opens set-up for the clone ~/code/api-gateway as
+// openSetUpHere does, keeping the pool name it suggests.
+func openSetUpHereSuggesting(t *testing.T) (*App, *testrepo.Repo) {
 	t.Helper()
 	home := testrepo.Isolate(t)
 	clone := testrepo.BuildClone(t, filepath.Join(home, "code"), "api-gateway", 0)
@@ -28,6 +42,43 @@ func openSetUpHere(t *testing.T) (*App, *testrepo.Repo) {
 	a := newTestPicker(t, config.InRepository{Main: clone.Main})
 	planNow(t, a, press(a, keys.Key(keymap.PickerOpen)))
 	return a, clone
+}
+
+// The pool name starts as dv init and dv clone name a pool without --pool,
+// after the repository, and stays as the person edits it.
+func TestSetUpStartsWithThePoolNameDvInitUses(t *testing.T) {
+	a, _ := openSetUpHereSuggesting(t)
+	setup := a.top().(*setupScreen)
+	if name := setup.pool.Value(); name != "api-gateway-worktrees" || setup.plan.Request.PoolName != name {
+		t.Fatalf("the pool name starts as %q, planned for %q; want api-gateway-worktrees", name, setup.plan.Request.PoolName)
+	}
+	typeAndPlan(t, a, "-x")
+	if name := setup.pool.Value(); name != "api-gateway-worktrees-x" {
+		t.Fatalf("after editing, the pool name is %q", name)
+	}
+}
+
+// Cloning from a URL, the pool name follows the repository the URL names
+// until the person changes it.
+func TestCloneSetUpNamesThePoolAfterTheURL(t *testing.T) {
+	home := testrepo.Isolate(t)
+	t.Chdir(home)
+	a := newTestPicker(t, config.Elsewhere{})
+	p := a.top().(*pickerScreen)
+	for range p.rows() {
+		if p.selected().kind == rowCloneURL {
+			break
+		}
+		press(a, "down")
+	}
+	planNow(t, a, press(a, keys.Key(keymap.PickerOpen)))
+	setup := a.top().(*setupScreen)
+	typeText(a, "https://example.com/team/web.git")
+	planNow(t, a, nil)
+	planNow(t, a, nil)
+	if name := setup.pool.Value(); name != "web-worktrees" {
+		t.Fatalf("cloning web.git, the pool name is %q; want web-worktrees", name)
+	}
 }
 
 // planNow hands the set-up screen the plan cmd works out, or, without one,
@@ -217,6 +268,9 @@ func TestSetUpRunsThroughTheRunnerAndThePickerShowsTheContext(t *testing.T) {
 	if strings.Contains(screen, "not a context yet") {
 		t.Fatalf("the clone is still offered for set-up while it is set up:\n%s", screen)
 	}
+	if !strings.Contains(screen, "dv is setting api-gateway up; enter opens it once set-up finishes.") {
+		t.Fatalf("the set-up's row should say enter opens it once set-up finishes:\n%s", screen)
+	}
 
 	reloadPicker(t, a, finishAction(t, a, cmd))
 	moved := filepath.Join(clone.Dir, "services", "api-gateway")
@@ -270,7 +324,8 @@ func TestAFailedSetUpLeavesTheCloneWhereItWas(t *testing.T) {
 }
 
 // stallGit puts a git first on the PATH that stalls the first call whose
-// arguments hold match, and returns a file that appears once it stalls.
+// arguments hold match, until the test ends, and returns a file that
+// appears once it stalls.
 func stallGit(t *testing.T, match string) (stalled string) {
 	t.Helper()
 	realGit, err := exec.LookPath("git")
@@ -279,7 +334,8 @@ func stallGit(t *testing.T, match string) (stalled string) {
 	}
 	bin := t.TempDir()
 	mark, stalled := filepath.Join(bin, "stall"), filepath.Join(bin, "stalled")
-	script := "#!/bin/sh\ncase \"$*\" in *\"" + match + "\"*) if [ -f '" + mark + "' ]; then rm '" + mark + "'; touch '" + stalled + "'; exec sleep 5; fi;; esac\nexec '" + realGit + "' \"$@\"\n"
+	hold, _ := holdUntilReleased(t)
+	script := "#!/bin/sh\ncase \"$*\" in *\"" + match + "\"*) if [ -f '" + mark + "' ]; then rm '" + mark + "'; touch '" + stalled + "'; " + hold + "; exit 0; fi;; esac\nexec '" + realGit + "' \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

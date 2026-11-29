@@ -210,7 +210,7 @@ func PlanSetup(ctx context.Context, request SetupRequest) SetupPlan {
 	case ExistingClone:
 		worktrees, found = plan.findClone(ctx, source.Path)
 	case NewClone:
-		found = plan.findRepository(source)
+		found = plan.findRepository(ctx, source)
 	default:
 		plan.refuse(FieldSource, "Choose a clone to set up.")
 	}
@@ -343,8 +343,9 @@ func (p *SetupPlan) findClone(ctx context.Context, path string) ([]gitx.Worktree
 }
 
 // findRepository works out the name of the repository a request clones, and
-// where it goes.
-func (p *SetupPlan) findRepository(source NewClone) bool {
+// where it goes. It refuses a directory inside a git working tree, where the
+// clone would sit inside another repository.
+func (p *SetupPlan) findRepository(ctx context.Context, source NewClone) bool {
 	url := strings.TrimSpace(source.URL)
 	if url == "" {
 		p.incomplete(FieldSource, "Enter the URL to clone.")
@@ -361,6 +362,11 @@ func (p *SetupPlan) findRepository(source NewClone) bool {
 	}
 	if err != nil {
 		p.refuse(FieldSource, "%s is not a directory to clone into. Clone from a directory that exists.", source.Into)
+		return false
+	}
+	if enclosing, err := gitx.Run(ctx, into, "rev-parse", "--show-toplevel"); err == nil && enclosing != "" {
+		p.refuse(FieldSource, "%s is inside the git working tree %s, so the clone would sit inside that repository. Clone from a directory outside it, such as %s.",
+			into, enclosing, filepath.Dir(enclosing))
 		return false
 	}
 	p.Source = NewClone{URL: url, Into: into}

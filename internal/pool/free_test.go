@@ -290,9 +290,12 @@ func TestDiscardingKeepsWhatALetterCaseMatchMakesTracked(t *testing.T) {
 			if got, _ := os.ReadFile(filepath.Join(f.slot(1), test.tracked)); string(got) != "the base's copy\n" {
 				t.Errorf("%s = %q, want the base's copy", test.tracked, got)
 			}
-			// With core.ignorecase off, git itself misreads the worktree.
+			// With core.ignorecase off, git itself misreads the worktree. The
+			// untracked cache dv recorded while it was off would answer for
+			// the directory, as it was then, whenever its date allows, so
+			// git reads the files themselves.
 			f.git(f.main, "config", "core.ignorecase", "true")
-			if status := f.git(f.slot(1), "status", "--porcelain"); status != "" {
+			if status := f.git(f.slot(1), "-c", "core.untrackedCache=false", "status", "--porcelain"); status != "" {
 				t.Errorf("dev-1 is not clean after the discard:\n%s", status)
 			}
 		})
@@ -559,7 +562,8 @@ func TestFailedDetachPutsStashedChangesBack(t *testing.T) {
 
 // holdRefUpdates installs a hook that holds every update of ref in f's
 // worktrees once the transaction reaches state, first creating started, so a
-// test can end git's context while git is still at work.
+// test can end git's context while git is still at work. It holds until the
+// test ends, or for two minutes at most, however slow the machine.
 func (f *fixture) holdRefUpdates(ref, state, started string) {
 	f.t.Helper()
 	common := f.git(f.main, "rev-parse", "--path-format=absolute", "--git-common-dir")
@@ -567,23 +571,40 @@ func (f *fixture) holdRefUpdates(ref, state, started string) {
 [ "$1" = `+state+` ] || exit 0
 grep -q ' `+ref+`$' || exit 0
 touch '`+started+`'
-sleep 2
+`+holdUntilTheTestEnds(f.t, started)+`
 `)
 	if err := os.Chmod(filepath.Join(common, "hooks", "reference-transaction"), 0o755); err != nil {
 		f.t.Fatal(err)
 	}
 }
 
-// cancelOnceCreated returns a context that ends once started exists.
+// holdUntilTheTestEnds is a line of shell that waits until the test ends, or
+// two minutes at most, for a hook that must still be at work when the test
+// acts, however slow the machine. name tells its release file apart.
+func holdUntilTheTestEnds(t *testing.T, name string) string {
+	t.Helper()
+	released := name + ".released"
+	t.Cleanup(func() { _ = os.WriteFile(released, nil, 0o644) })
+	return "i=0; while [ ! -e '" + released + "' ] && [ $i -lt 1200 ]; do sleep 0.1; i=$((i+1)); done"
+}
+
+// cancelOnceCreated returns a context that ends once started exists, however
+// long that takes, or when the test ends.
 func cancelOnceCreated(t *testing.T, started string) context.Context {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
+	testEnded := make(chan struct{})
+	t.Cleanup(func() { close(testEnded); cancel() })
 	go func() {
 		defer cancel()
-		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		for {
 			if _, err := os.Stat(started); err == nil {
 				return
+			}
+			select {
+			case <-testEnded:
+				return
+			case <-time.After(10 * time.Millisecond):
 			}
 		}
 	}()
@@ -724,7 +745,7 @@ func TestCancelledParkThatKeepsItsMarkSaysSo(t *testing.T) {
 grep -q ' HEAD$' || exit 0
 : > '`+filepath.Join(common, "config.lock")+`'
 touch '`+started+`'
-sleep 2
+`+holdUntilTheTestEnds(t, started)+`
 `)
 	if err := os.Chmod(hook, 0o755); err != nil {
 		t.Fatal(err)
@@ -749,7 +770,7 @@ func TestCancelledRemovePutsTheBranchBack(t *testing.T) {
 [ "$1" = prepared ] || exit 0
 grep -q '^[0-9a-f]* 0* refs/heads/me/work$' || exit 0
 touch '`+started+`'
-sleep 2
+`+holdUntilTheTestEnds(t, started)+`
 `)
 	if err := os.Chmod(hook, 0o755); err != nil {
 		t.Fatal(err)
@@ -997,7 +1018,7 @@ func TestASlowRuntimeHoldsUpNoOtherAction(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("the detach waited for the checkout's question to the runtimes")
 	}
 

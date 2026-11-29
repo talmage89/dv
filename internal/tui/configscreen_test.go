@@ -123,9 +123,9 @@ func TestPoolSizeRowAddsWorktreesThroughTheRunner(t *testing.T) {
 func TestThePoolSizeRowCountsTheWorktreesItAdded(t *testing.T) {
 	testrepo.New(t, 1)
 	a, _ := openConfig(t)
-	runToRest(a, a.refreshStatuses(nil))
+	runToRest(t, a, a.refreshStatuses(nil))
 	press(a, "right", "right")
-	runToRest(a, press(a, keys.Key(keymap.ConfigEdit)))
+	runToRest(t, a, press(a, keys.Key(keymap.ConfigEdit)))
 	press(a, "down", "up")
 	if got := lineWith(t, assertFrame(t, a), "› worktrees"); !strings.HasSuffix(got, "0 checked out · 3 free") {
 		t.Fatalf("after adding two worktrees, the pool size row = %q", got)
@@ -133,33 +133,53 @@ func TestThePoolSizeRowCountsTheWorktreesItAdded(t *testing.T) {
 }
 
 // runToRest hands a the steps' reports and the statuses cmd leads to, and
-// what each of those leads to in turn, until nothing more comes within a
-// second. Commands that wait longer, such as the animation's, are dropped.
-func runToRest(a *App, cmd tea.Cmd) {
-	pending := []tea.Cmd{cmd}
-	for len(pending) > 0 {
-		next := pending[0]
-		pending = pending[1:]
-		if next == nil {
-			continue
+// what each of those leads to in turn, until every command among them has
+// returned. Other messages, such as the animation's frames, are dropped
+// rather than followed, so the commands they would lead to never start.
+// A command that never returns fails the test after a generous wait, which
+// only guards against a hang.
+func runToRest(t testing.TB, a *App, cmd tea.Cmd) {
+	t.Helper()
+	const hangGuard = 2 * time.Minute
+	arrived := make(chan tea.Msg)
+	rested := make(chan struct{})
+	defer close(rested)
+	running := 0
+	start := func(cmd tea.Cmd) {
+		if cmd == nil {
+			return
 		}
-		out := make(chan tea.Msg, 1)
-		go func() { out <- next() }()
+		running++
+		go func() {
+			msg := cmd()
+			select {
+			case arrived <- msg:
+			case <-rested:
+			}
+		}()
+	}
+	start(cmd)
+	deadline := time.After(hangGuard)
+	for running > 0 {
 		var msg tea.Msg
 		select {
-		case msg = <-out:
-		case <-time.After(time.Second):
-			continue
+		case msg = <-arrived:
+			running--
+		case <-deadline:
+			t.Fatalf("%d commands had not returned after %v", running, hangGuard)
 		}
+		inner := msg
 		if bound, ok := msg.(contextMsg); ok {
-			msg = bound.msg
+			inner = bound.msg
 		}
-		switch msg := msg.(type) {
+		switch inner := inner.(type) {
 		case tea.BatchMsg:
-			pending = append(pending, msg...)
+			for _, each := range inner {
+				start(each)
+			}
 		case stepDoneMsg, statusMsg, statusDoneMsg:
 			_, then := a.Update(msg)
-			pending = append(pending, then)
+			start(then)
 		}
 	}
 }
@@ -188,10 +208,10 @@ func TestPoolSizeRowRemovesOnlyFreeWorktrees(t *testing.T) {
 func TestThePoolSizeRowRecordsItsChangesAsScales(t *testing.T) {
 	r := testrepo.New(t, 1)
 	a, _ := openConfig(t)
-	runToRest(a, a.refreshStatuses(nil))
+	runToRest(t, a, a.refreshStatuses(nil))
 	press(a, "right", "right")
 	finishAction(t, a, press(a, keys.Key(keymap.ConfigEdit)))
-	runToRest(a, a.refreshStatuses(nil))
+	runToRest(t, a, a.refreshStatuses(nil))
 	press(a, "down", "up", "left")
 	finishAction(t, a, press(a, keys.Key(keymap.ConfigEdit)))
 
@@ -369,18 +389,28 @@ func TestTheMainCloneIsReadOnly(t *testing.T) {
 	}
 }
 
-// editSuffix is the editor closing on r's env suffix after it wrote text
-// there, or, with editorErr, failing after it did.
+// editSuffix is the editor closing on a draft of r's env suffix after it
+// wrote text there, or, with editorErr, failing after it did.
 func editSuffix(t *testing.T, r *testrepo.Repo, text string, editorErr error) envSuffixEditedMsg {
 	t.Helper()
 	edit, err := r.Context.BeginEnvSuffixEdit()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Context.SetEnvSuffix(text); err != nil {
+	draft, err := edit.Draft()
+	if err != nil {
 		t.Fatal(err)
 	}
-	return envSuffixEditedMsg{edit: edit, editor: "vi", err: editorErr}
+	saved := filepath.Join(t.TempDir(), "saved")
+	if err := os.WriteFile(saved, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EDITOR", "cp '"+saved+"'")
+	editor, _ := draft.Editor(context.Background())
+	if out, err := editor.CombinedOutput(); err != nil {
+		t.Fatalf("editor: %v, %s", err, out)
+	}
+	return envSuffixEditedMsg{draft: draft, editor: "vi", err: editorErr}
 }
 
 // Once the editor changes the env suffix, every worktree's .env syncs when
@@ -428,9 +458,8 @@ func TestEditingTheEnvSuffixSyncs(t *testing.T) {
 	}
 }
 
-// While a sync runs, the env suffix does not open: that sync could read the
-// suffix once the editor saved it and rewrite, by its date, a .env edited by
-// hand.
+// While a sync runs, the env suffix does not open, so the sync after the
+// edit never runs alongside another.
 func TestTheEnvSuffixWaitsForARunningSync(t *testing.T) {
 	testrepo.New(t, 1)
 	a, s := openConfig(t)
@@ -505,7 +534,7 @@ func TestConfigFitsEveryWidth(t *testing.T) {
 func TestThePoolSizeRowNamesWhatEnterChangesWhenNarrow(t *testing.T) {
 	testrepo.New(t, 3)
 	a, _ := openConfig(t)
-	runToRest(a, a.refreshStatuses(nil))
+	runToRest(t, a, a.refreshStatuses(nil))
 	type preview struct {
 		keys  []string
 		names []string // each must show, as itself or as a range's end

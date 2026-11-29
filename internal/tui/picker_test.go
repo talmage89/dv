@@ -2,6 +2,8 @@ package tui
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"image/color"
 	"io"
 	"os"
@@ -49,21 +51,28 @@ func newTestPickerFromHome(t *testing.T, project *testrepo.Repo) *App {
 	}
 	t.Cleanup(a.cancel)
 	a.Update(tea.WindowSizeMsg{Width: 132, Height: 36})
-	a.Update(mustFind[contextsCountedMsg](t, press(a, keys.Key(keymap.HomeContexts))))
+	takeCounts(t, a, press(a, keys.Key(keymap.HomeContexts)))
 	return a
+}
+
+// takeCounts hands the picker the counts cmd reads, then its free counts.
+func takeCounts(t *testing.T, a *App, cmd tea.Cmd) {
+	t.Helper()
+	_, free := a.Update(mustFind[contextsCountedMsg](t, cmd))
+	a.Update(mustFind[contextsFreeCountedMsg](t, free))
 }
 
 // countContextsNow counts the picker's contexts and hands it the counts.
 func countContextsNow(t *testing.T, a *App) {
 	t.Helper()
-	a.Update(mustFind[contextsCountedMsg](t, a.stack[a.pickerAt()].(*pickerScreen).init(a)))
+	takeCounts(t, a, a.stack[a.pickerAt()].(*pickerScreen).init(a))
 }
 
 // reloadPicker hands the picker the list reload reads, then its counts.
 func reloadPicker(t *testing.T, a *App, reload tea.Cmd) {
 	t.Helper()
 	_, count := a.Update(mustFind[contextsLoadedMsg](t, reload))
-	a.Update(mustFind[contextsCountedMsg](t, count))
+	takeCounts(t, a, count)
 }
 
 // twoContexts builds the contexts my-project, opened before, and docs-site,
@@ -199,9 +208,12 @@ func TestThePickerStartsAsHomeDoes(t *testing.T) {
 	}
 }
 
-// The counts come from the background, so the list shows before them.
+// The counts come from the background, so the list shows before them: the
+// checked-out counts first, from git worktree list, then the free ones, by
+// the home screen's rule, which counts no worktree with changes.
 func TestPickerCountsInTheBackground(t *testing.T) {
-	twoContexts(t)
+	project, _ := twoContexts(t)
+	project.Write(project.Slot(2), "untracked.txt", "a change\n")
 	a, err := newPickerApp(context.Background(), config.Elsewhere{}, Options{Version: "test", CanCD: true})
 	if err != nil {
 		t.Fatal(err)
@@ -212,9 +224,14 @@ func TestPickerCountsInTheBackground(t *testing.T) {
 	if screen := assertFrame(t, a); strings.Contains(screen, "checked out") || !strings.Contains(screen, "checking worktrees") {
 		t.Fatalf("before the counts come, the picker should list the contexts and say it is checking:\n%s", screen)
 	}
-	a.Update(mustFind[contextsCountedMsg](t, counting))
-	if screen := assertFrame(t, a); !strings.Contains(screen, "1 checked out · 1 free") || strings.Contains(screen, "checking worktrees") {
-		t.Fatalf("the counts did not show:\n%s", screen)
+	_, countingFree := a.Update(mustFind[contextsCountedMsg](t, counting))
+	if screen := assertFrame(t, a); !strings.Contains(lineWith(t, screen, "my-project "), "1 checked out  ") || strings.Contains(screen, "free") || !strings.Contains(screen, "checking worktrees") {
+		t.Fatalf("before the free counts come, the picker should show the checked-out counts alone:\n%s", screen)
+	}
+	a.Update(mustFind[contextsFreeCountedMsg](t, countingFree))
+	screen := assertFrame(t, a)
+	if !strings.Contains(lineWith(t, screen, "my-project "), "1 checked out · 0 free") || !strings.Contains(lineWith(t, screen, "docs-site "), "0 checked out · 1 free") || strings.Contains(screen, "checking worktrees") {
+		t.Fatalf("the counts did not show, or counted a worktree with changes as free:\n%s", screen)
 	}
 }
 
@@ -351,6 +368,111 @@ func TestForgettingAContextAsksAndLeavesItsDirectories(t *testing.T) {
 	}
 }
 
+// Forgetting the context open under the picker closes it, so setting it
+// up again opens it fresh, with the settings on disk.
+func TestForgettingTheOpenContextClosesIt(t *testing.T) {
+	project, _ := twoContexts(t)
+	a := newTestPickerFromHome(t, project)
+	forgotten := a.repo
+	staleRead := a.reloadSnapshot()
+
+	press(a, keys.Key(keymap.PickerForget))
+	reloadPicker(t, a, finishAction(t, a, press(a, keys.Key(keymap.ModalYes))))
+	if a.inContext() || len(a.stack) != 1 || a.top() != a.stack[a.pickerAt()] {
+		t.Fatalf("the forgotten context is still open (%v) with %d screens; want the picker alone", a.inContext(), len(a.stack))
+	}
+	// A read of the closed context, which closing cancelled, is dropped.
+	a.Update(staleRead())
+	if message, showing := a.message(); showing && message.level == levelError {
+		t.Fatalf("a read of the closed context reached the picker: %q", message.text)
+	}
+	if out := assertFrame(t, a); !strings.HasPrefix(strings.TrimSpace(lines(out)[0]), "dv  ›  contexts") {
+		t.Fatalf("the header still names the forgotten context:\n%s", out)
+	}
+
+	project.Register("my-project")
+	if err := config.Set(context.Background(), project.Context.File(), config.KeySyncEnv, "true"); err != nil {
+		t.Fatal(err)
+	}
+	openContext(a, project.Context)
+	if a.repo == forgotten || !a.repo.Config.Bool(config.KeySyncEnv) {
+		t.Fatalf("setting my-project up again kept the forgotten one open (same repository %v, syncEnv %v)", a.repo == forgotten, a.repo.Config.Bool(config.KeySyncEnv))
+	}
+}
+
+// A context forgotten while an action still works in it closes once that
+// action ends; set up again meanwhile, it opens fresh then.
+func TestAForgottenContextClosesOnceItsActionsEnd(t *testing.T) {
+	for _, setUpAgain := range []bool{false, true} {
+		t.Run(fmt.Sprintf("set up again %v", setUpAgain), func(t *testing.T) {
+			project, _ := twoContexts(t)
+			a := newTestPickerFromHome(t, project)
+			forgotten := a.repo
+			release := make(chan struct{})
+			working := a.runOp(action{label: "waiting", steps: []step{{work: func(context.Context) opResult {
+				<-release
+				return opResult{}
+			}}}})
+
+			press(a, keys.Key(keymap.PickerForget))
+			reloadPicker(t, a, finishAction(t, a, press(a, keys.Key(keymap.ModalYes))))
+			if !a.inContext() {
+				t.Fatal("the forgotten context closed while an action still worked in it")
+			}
+			if setUpAgain {
+				openContext(a, project.Register("my-project"))
+			}
+			close(release)
+			runToRest(t, a, finishAction(t, a, working))
+			switch {
+			case setUpAgain && (!a.inContext() || a.repo == forgotten):
+				t.Fatalf("set up again, my-project opened %v, the forgotten repository %v", a.inContext(), a.repo == forgotten)
+			case !setUpAgain && (a.inContext() || len(a.stack) != 1):
+				t.Fatalf("once the action ended, the forgotten context is still open (%v) with %d screens", a.inContext(), len(a.stack))
+			}
+		})
+	}
+}
+
+// The picker offers forgetting only on a row that is a context.
+func TestThePickerOffersForgetOnlyOnAContext(t *testing.T) {
+	_, unregistered := twoContexts(t)
+	a := newTestPicker(t, config.InRepository{Main: unregistered.Main})
+	p := a.top().(*pickerScreen)
+	forget := keys.Key(keymap.PickerForget) + " forget"
+	for range p.rows() {
+		row := p.selected()
+		hints := stripANSI(renderHints(a.hints(), 120))
+		if offered := strings.Contains(hints, forget); offered != (row.kind == rowContext) {
+			t.Errorf("on %s the hints are %q", row.key(), hints)
+		}
+		press(a, keys.Key(keymap.ListDown))
+	}
+}
+
+// Opened from a context's home, the picker clones beside that context's pool
+// directory, not into the clone dv happens to run in.
+func TestThePickerFromHomeClonesBesideThePoolDirectory(t *testing.T) {
+	project, _ := twoContexts(t)
+	a := newTestPickerFromHome(t, project)
+	p := a.top().(*pickerScreen)
+	for range p.rows() {
+		if p.selected().kind == rowCloneURL {
+			break
+		}
+		press(a, "down")
+	}
+	want := filepath.Dir(project.Root)
+	if screen := assertFrame(t, a); !strings.Contains(screen, "Clones into "+tildify(want, a.home)+", then sets") {
+		t.Fatalf("the clone row should clone into %s:\n%s", want, screen)
+	}
+	press(a, keys.Key(keymap.PickerOpen))
+	setup, ok := a.top().(*setupScreen)
+	if !ok || setup.origin != (cloneFromURL{into: want}) {
+		t.Fatalf("the set-up screen clones from %+v, want into %s", a.top(), want)
+	}
+}
+
 func TestPickerFitsEveryWidth(t *testing.T) {
 	_, unregistered := twoContexts(t)
 	a := newTestPicker(t, config.InRepository{Main: unregistered.Main})
@@ -415,8 +537,11 @@ func TestThePickerAndHomeAreOneProgram(t *testing.T) {
 	waitFor(t, "my-project's home screen", func() bool { return output.shows("me/feature") })
 	typeKeys(keys.Key(keymap.HomeContexts))
 	waitFor(t, "the picker over home", func() bool { return strings.Contains(stripANSI(output.drawnSince(opened)), "2 contexts") })
+	output.mutex.Lock()
+	overHome := output.drawn.Len()
+	output.mutex.Unlock()
 	typeKeys("\x1b")
-	time.Sleep(300 * time.Millisecond)
+	waitFor(t, "my-project's home screen again", func() bool { return strings.Contains(stripANSI(output.drawnSince(overHome)), "me/feature") })
 	switched := output.drawnSince(opened)
 	for _, redraw := range []string{"\x1b[2J", "\x1b[?1049l", "\x1b[?1049h"} {
 		if strings.Contains(switched, redraw) {
@@ -430,7 +555,7 @@ func TestThePickerAndHomeAreOneProgram(t *testing.T) {
 		if res.Exit != ExitQuit {
 			t.Fatalf("ctrl+c ended with %+v, want a quit", res)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("the interface did not end")
 	}
 }
@@ -519,8 +644,8 @@ func TestThePickerDetailLinesKeepWordsWhole(t *testing.T) {
 }
 
 // Opening another context while an action works in the open one waits for
-// it, as quitting does, and says so; the action's result is reported, and
-// then the other context opens.
+// it, as quitting does, and says so; then the other context opens, with no
+// message carried over from the one it left.
 func TestOpeningAnotherContextWaitsForTheActionsOfTheOpenOne(t *testing.T) {
 	project, _ := twoContexts(t)
 	a := newTestPickerFromHome(t, project)
@@ -549,8 +674,67 @@ func TestOpeningAnotherContextWaitsForTheActionsOfTheOpenOne(t *testing.T) {
 	if _, home := a.top().(*homeScreen); !home || a.leaving || a.repo.Name() != "docs-site" {
 		t.Fatalf("once the action ended, the screens are %#v on %v, leaving %v; want docs-site's home", a.stack, a.repo, a.leaving)
 	}
-	if a.toast == nil || a.toast.text != "Parked me/feature" {
-		t.Fatalf("the action's result was not reported: %+v", a.toast)
+	if a.toast != nil {
+		t.Fatalf("my-project's message carried over to docs-site: %+v", a.toast)
+	}
+}
+
+// A message shown in one context never carries over to the next one opened.
+func TestAMessageDoesNotCarryOverASwitch(t *testing.T) {
+	project, _ := twoContexts(t)
+	a := newTestPickerFromHome(t, project)
+	a.notify(levelInfo, "Parked me/feature")
+	press(a, "up")
+	press(a, keys.Key(keymap.PickerOpen))
+	if a.repo.Name() != "docs-site" || a.toast != nil {
+		t.Fatalf("open on %v with message %+v; want docs-site with none", a.repo.Name(), a.toast)
+	}
+}
+
+// A failure that arrives while opening another context waits reaches the
+// next context's message line, named with the context it came from; were
+// the interface to close first, it would print on stderr, as quitting does.
+func TestAFailureWhileASwitchWaitsReachesTheNextScreen(t *testing.T) {
+	for _, quits := range []bool{false, true} {
+		t.Run(fmt.Sprintf("quits %v", quits), func(t *testing.T) {
+			project, _ := twoContexts(t)
+			a := newTestPickerFromHome(t, project)
+			failing, lasting := make(chan struct{}), make(chan struct{})
+			failed := a.runOp(action{label: "parking me/feature", steps: []step{{
+				row:  "me/feature",
+				verb: "parking",
+				work: func(context.Context) opResult {
+					<-failing
+					return opResult{err: errors.New("cancelled parking me/feature: dev-1 still holds it")}
+				},
+			}}})
+			lasted := a.runOp(action{label: "detaching me/other", steps: []step{{
+				row:  "me/other",
+				verb: "detaching",
+				work: func(context.Context) opResult { <-lasting; return opResult{} },
+			}}})
+
+			press(a, "up")
+			press(a, keys.Key(keymap.PickerOpen))
+			close(failing)
+			finishAction(t, a, failed)
+			if quits {
+				a.Update(quitHeldMsg{})
+			}
+			close(lasting)
+			finishAction(t, a, lasted)
+
+			want := "my-project: cancelled parking me/feature: dev-1 still holds it"
+			if quits {
+				if res, err := a.closed(nil); err != nil || !strings.Contains(res.Note, "cancelled parking me/feature: dev-1 still holds it") {
+					t.Fatalf("quitting instead ended with %+v, %v; want the failure for stderr", res, err)
+				}
+				return
+			}
+			if a.repo.Name() != "docs-site" || a.toast == nil || a.toast.text != want {
+				t.Fatalf("open on %v with message %+v; want docs-site saying %q", a.repo.Name(), a.toast, want)
+			}
+		})
 	}
 }
 

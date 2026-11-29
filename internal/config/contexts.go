@@ -76,58 +76,82 @@ func (c Context) EnvSuffix() (text string, changed time.Time, err error) {
 	return string(data), info.ModTime(), err
 }
 
-// EditEnvSuffix is the command that opens the env suffix itself, not a
-// copy, in the user's editor: $EDITOR, else $VISUAL, else vi, run by the
-// shell so an editor with its own arguments, such as "code --wait", works.
-// It returns the editor's name too, for messages.
-func (c Context) EditEnvSuffix(ctx context.Context) (edit *exec.Cmd, editor string) {
-	editor = cmp.Or(os.Getenv("EDITOR"), os.Getenv("VISUAL"), "vi")
-	return exec.CommandContext(ctx, "sh", "-c", editor+` "$1"`, "dv", c.EnvSuffixPath()), editor
-}
-
-// EnvSuffixEdit is the env suffix as it stood before an editor opened on
-// it, from BeginEnvSuffixEdit.
+// EnvSuffixEdit is a change to the env suffix in progress, from
+// BeginEnvSuffixEdit: the suffix as it stood before, which the sync after
+// the change compares each .env against.
 type EnvSuffixEdit struct {
 	dvContext Context
 	// Before is the suffix's text before the edit.
-	Before        string
-	beforeChanged time.Time
+	Before string
 }
 
-// BeginEnvSuffixEdit records the env suffix as it stands, before an editor
-// opens on it.
+// BeginEnvSuffixEdit records the env suffix as it stands, before it is
+// changed.
 func (c Context) BeginEnvSuffixEdit() (EnvSuffixEdit, error) {
-	before, beforeChanged, err := c.EnvSuffix()
+	before, _, err := c.EnvSuffix()
 	if err != nil {
 		return EnvSuffixEdit{}, err
 	}
-	return EnvSuffixEdit{dvContext: c, Before: before, beforeChanged: beforeChanged}, nil
+	return EnvSuffixEdit{dvContext: c, Before: before}, nil
 }
 
-// Finish reads the env suffix once the editor has closed, and reports
-// whether its text changed. An editor that saved the text unchanged leaves
-// the file's modification time as it was before, so sync, which weighs that
-// time against each .env, never takes saving for a change. A file the
-// editor created empty is dated at the Unix epoch, as never changed.
-func (edit EnvSuffixEdit) Finish() (after string, changed bool, err error) {
-	after, afterChanged, err := edit.dvContext.EnvSuffix()
+// Save makes text the env suffix, reporting whether that changed it. Text
+// equal to the suffix before writes nothing, so the suffix keeps its date
+// and sync, which weighs that date against each .env, never takes saving
+// for a change.
+func (edit EnvSuffixEdit) Save(text string) (changed bool, err error) {
+	if text == edit.Before {
+		return false, nil
+	}
+	return true, edit.dvContext.SetEnvSuffix(text)
+}
+
+// EnvSuffixDraft is a copy of the env suffix for an editor to open. The
+// suffix itself changes only when Finish saves the draft, once the editor
+// has closed, so no sync that runs while the editor is open reads a suffix
+// newer than a .env edited by hand and overwrites it.
+type EnvSuffixDraft struct {
+	EnvSuffixEdit
+	// dir holds the draft alone, and goes when the draft is finished.
+	dir  string
+	path string
+}
+
+// Draft copies the env suffix as it stood before the edit into a file of
+// its own, named after the context, for an editor to open.
+func (edit EnvSuffixEdit) Draft() (EnvSuffixDraft, error) {
+	dir, err := os.MkdirTemp("", "dv-env-*")
+	if err != nil {
+		return EnvSuffixDraft{}, err
+	}
+	path := filepath.Join(dir, edit.dvContext.Name()+".env")
+	if err := os.WriteFile(path, []byte(edit.Before), 0o600); err != nil {
+		os.RemoveAll(dir)
+		return EnvSuffixDraft{}, err
+	}
+	return EnvSuffixDraft{EnvSuffixEdit: edit, dir: dir, path: path}, nil
+}
+
+// Editor is the command that opens the draft in the user's editor: $EDITOR,
+// else $VISUAL, else vi, run by the shell so an editor with its own
+// arguments, such as "code --wait", works. It returns the editor's name
+// too, for messages.
+func (draft EnvSuffixDraft) Editor(ctx context.Context) (edit *exec.Cmd, editor string) {
+	editor = cmp.Or(os.Getenv("EDITOR"), os.Getenv("VISUAL"), "vi")
+	return exec.CommandContext(ctx, "sh", "-c", editor+` "$1"`, "dv", draft.path), editor
+}
+
+// Finish saves the draft as the env suffix once the editor has closed, as
+// Save does, and removes it.
+func (draft EnvSuffixDraft) Finish() (after string, changed bool, err error) {
+	defer os.RemoveAll(draft.dir)
+	data, err := os.ReadFile(draft.path)
 	if err != nil {
 		return "", false, err
 	}
-	if after != edit.Before {
-		return after, true, nil
-	}
-	if afterChanged.IsZero() || afterChanged.Equal(edit.beforeChanged) {
-		return after, false, nil
-	}
-	restored := edit.beforeChanged
-	if restored.IsZero() {
-		restored = olderEnvLineTime
-	}
-	if err := os.Chtimes(edit.dvContext.EnvSuffixPath(), time.Time{}, restored); err != nil {
-		return after, false, fmt.Errorf("put back the env suffix's modification time: %w", err)
-	}
-	return after, false, nil
+	after = string(data)
+	changed, err = draft.Save(after)
+	return after, changed, err
 }
 
 // SetEnvSuffix replaces the env suffix with text in one rename. An empty text

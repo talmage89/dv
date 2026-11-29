@@ -399,6 +399,24 @@ func TestUpgradeKeepsASharedFileWrittenMeanwhile(t *testing.T) {
 	}
 }
 
+// A setting [dev] set is carried over even when it equals the default, so
+// it keeps its value if the default changes.
+func TestUpgradeCarriesASettingAtItsDefault(t *testing.T) {
+	isolate(t)
+	shared := sharedFile(t)
+	if err := os.MkdirAll(filepath.Dir(shared.Path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	staged, written, err := olderSettings{"palette": "tide"}.stageShared(context.Background(), shared)
+	defer os.Remove(staged)
+	if err != nil || !slices.Equal(written, []Key{KeyPalette}) {
+		t.Fatalf("stageShared = %v, %v; want palette written", written, err)
+	}
+	if data, _ := os.ReadFile(staged); !strings.Contains(string(data), "palette = tide") {
+		t.Fatalf("staged shared file = %q", data)
+	}
+}
+
 // Resolve counts a working directory deleted under dv as outside every
 // context, and $DEV_REPO still picks one there, so reading and writing
 // settings must not depend on it.

@@ -185,7 +185,7 @@ func (h *homeScreen) listLines(a *App, rows []row, w int) ([]string, int) {
 			lines = append(lines, "")
 		}
 		previous = listed.kind
-		selected := !h.jumping && i == h.cursor
+		selected := !h.jumping && h.displacedFrom == "" && i == h.cursor
 		if selected {
 			selectedLine = len(lines)
 		}
@@ -254,6 +254,9 @@ func (h *homeScreen) detail(a *App, rows []row, w int) []string {
 			lines = append(lines, indent+truncate(stBold.Render(place.Key)+" "+place.Label+"  "+stMuted.Render(placeLanding(a, place)), textW))
 		}
 		return lines[:min(len(lines), compactLines)]
+	}
+	if h.displacedFrom != "" {
+		return h.displacedNote(indent, textW)
 	}
 	if h.cursor >= len(rows) {
 		return nil
@@ -352,4 +355,15 @@ func upstreamState(branch *pool.Branch) string {
 		return stMuted.Render("pushed")
 	}
 	return stMuted.Render(fmt.Sprintf("%d to push, %d to pull", branch.Ahead, branch.Behind))
+}
+
+// displacedNote stands in for the preview and the detail lines, w cells
+// wide after indent, while an action has taken the selected branch's row
+// away: no row is selected until the cursor moves, so none is described.
+func (h *homeScreen) displacedNote(indent string, w int) []string {
+	var lines []string
+	for _, line := range wrap(h.displacedFrom+" is no longer listed. Move to choose a branch.", w) {
+		lines = append(lines, indent+stMuted.Render(line))
+	}
+	return lines
 }

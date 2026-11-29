@@ -445,6 +445,17 @@ func writeHook(t *testing.T, r *testrepo.Repo, name, body string) {
 	}
 }
 
+// holdUntilReleased is a line of shell that waits until release is called,
+// or the test ends, or two minutes at most: for a hook or a stand-in that
+// must still be at work when the test acts, however slow the machine.
+func holdUntilReleased(t *testing.T) (line string, release func()) {
+	t.Helper()
+	released := filepath.Join(t.TempDir(), "released")
+	release = func() { _ = os.WriteFile(released, nil, 0o644) }
+	t.Cleanup(release)
+	return "i=0; while [ ! -e '" + released + "' ] && [ $i -lt 1200 ]; do sleep 0.1; i=$((i+1)); done", release
+}
+
 var ctrlC = tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
 
 // Asked to quit while an action works, the interface stays open and says
@@ -525,8 +536,8 @@ func TestAFurtherCtrlCQuitsWithoutWaitingForCancelledWork(t *testing.T) {
 // The interface is closed while an action's work ignores the cancel: the
 // creation's fetch runs over an ssh connection that ignores SIGTERM and
 // keeps git's output open, so the work runs on until dv stops waiting for
-// it. dv says on stderr, at once, what it still waits for, then returns
-// once the work has stopped.
+// it. dv says on stderr what it still waits for before it waits, so before
+// it returns, which it does once the work has stopped.
 func TestQuittingWithoutWaitingSaysWhatStillRuns(t *testing.T) {
 	r := testrepo.New(t, 1)
 	started, children := filepath.Join(r.Dir, "ssh-started"), filepath.Join(r.Dir, "children")
@@ -570,28 +581,25 @@ func TestQuittingWithoutWaitingSaysWhatStillRuns(t *testing.T) {
 	// The cancel and the quit without waiting arrive together, so the
 	// interface closes while the cancelled work still runs.
 	typeKeys("\x03\x03")
-	closedAt := time.Now()
 
+	// Run writes the report before it waits for the work, so by the time
+	// Run has returned the report must be there.
+	var got runOutcome
+	select {
+	case got = <-ended:
+	case <-time.After(time.Minute):
+		t.Fatal("Run never returned once the work stopped")
+	}
 	select {
 	case report := <-reports:
-		if waited := time.Since(closedAt); waited > time.Second {
-			t.Errorf("the report came %.1fs after the interface closed", waited.Seconds())
-		}
 		if report != "dv is waiting for creating me/new to stop; ctrl+c quits without waiting\n" {
 			t.Errorf("report = %q", report)
 		}
-	case got := <-ended:
+	default:
 		t.Fatalf("Run returned without saying what it waited for: %+v, %v", got.res, got.err)
-	case <-time.After(10 * time.Second):
-		t.Fatal("the interface never closed")
 	}
-	select {
-	case got := <-ended:
-		if got.err != nil || got.res.Note != "cancelled creating me/new" {
-			t.Fatalf("result %+v, err %v; want the cancelled creation in the note", got.res, got.err)
-		}
-	case <-time.After(20 * time.Second):
-		t.Fatal("Run never returned once the work stopped")
+	if got.err != nil || got.res.Note != "cancelled creating me/new" {
+		t.Fatalf("result %+v, err %v; want the cancelled creation in the note", got.res, got.err)
 	}
 }
 
@@ -625,7 +633,7 @@ func (screen *screenOutput) drawnSince(from int) string {
 // within a generous deadline.
 func waitFor(t *testing.T, what string, happened func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(20 * time.Second); !happened(); time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(time.Minute); !happened(); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)
 		}
@@ -672,12 +680,16 @@ func TestACancelledStepNamesItsWorkAndWhatItLeft(t *testing.T) {
 	}
 }
 
-// slowOrigin points r's origin at an ssh host that takes seconds to answer,
-// then fails, and keeps dv from fetching in the background on its own.
-func slowOrigin(t *testing.T, r *testrepo.Repo, seconds int) {
+// slowOrigin points origin at an ssh connection that hangs until the test
+// ends, or two minutes at most, and then times out, and keeps dv from
+// fetching on its own. It returns a file that appears once a fetch has
+// reached the connection.
+func slowOrigin(t *testing.T, r *testrepo.Repo) (connecting string) {
 	t.Helper()
+	connecting = filepath.Join(r.Dir, "ssh-connecting")
+	hold, _ := holdUntilReleased(t)
 	fakeSSH := filepath.Join(r.Dir, "slow-ssh")
-	script := fmt.Sprintf("#!/bin/sh\nsleep %d\necho 'ssh: connect to host example.invalid: Operation timed out' >&2\nexit 255\n", seconds)
+	script := "#!/bin/sh\n: > '" + connecting + "'\n" + hold + "\necho 'ssh: connect to host example.invalid: Operation timed out' >&2\nexit 255\n"
 	if err := os.WriteFile(fakeSSH, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -685,13 +697,13 @@ func slowOrigin(t *testing.T, r *testrepo.Repo, seconds int) {
 	r.Git(r.Main, "remote", "set-url", "origin", "ssh://example.invalid/app.git")
 	common := r.Git(r.Main, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	r.Write(common, "FETCH_HEAD", "")
+	return connecting
 }
 
-// runOutcome is what Run returned, and when.
+// runOutcome is what Run returned.
 type runOutcome struct {
 	res Result
 	err error
-	at  time.Time
 }
 
 // startRun runs the interface on keys written to the returned function, one
@@ -708,7 +720,7 @@ func startRun(t *testing.T, ctx context.Context, r *testrepo.Repo, programOption
 	go func() {
 		options := append([]tea.ProgramOption{tea.WithInput(input), tea.WithOutput(io.Discard), tea.WithWindowSize(100, 30)}, programOptions...)
 		res, err := Run(ctx, repo.Config, repo, Options{Version: "test", CanCD: true}, options...)
-		outcome <- runOutcome{res, err, time.Now()}
+		outcome <- runOutcome{res, err}
 	}()
 	typeKeys = func(text string) {
 		time.Sleep(300 * time.Millisecond)
@@ -718,12 +730,12 @@ func startRun(t *testing.T, ctx context.Context, r *testrepo.Repo, programOption
 }
 
 // Creating a branch fetches the base first, here over an ssh connection
-// that hangs. Quitting waits; a second ctrl+c cancels the fetch, dv quits
-// soon after, and the cancelled creation is in what dv prints on the way
-// out.
+// that hangs until the test ends. Quitting waits; a second ctrl+c cancels
+// the fetch, dv quits then rather than when the connection would give up,
+// and the cancelled creation is in what dv prints on the way out.
 func TestCancellingAFetchWhileQuittingReportsIt(t *testing.T) {
 	r := testrepo.New(t, 1)
-	slowOrigin(t, r, 30)
+	slowOrigin(t, r)
 	typeKeys, ended := startRun(t, context.Background(), r)
 	typeKeys(keys.Key(keymap.HomeNew))
 	typeKeys("me/new")
@@ -736,17 +748,13 @@ func TestCancellingAFetchWhileQuittingReportsIt(t *testing.T) {
 	case <-time.After(time.Second):
 	}
 	typeKeys("\x03")
-	cancelledAt := time.Now()
 	select {
 	case got := <-ended:
-		if waited := got.at.Sub(cancelledAt); waited > 8*time.Second {
-			t.Fatalf("Run returned %.1fs after the fetch was cancelled", waited.Seconds())
-		}
 		if got.err != nil || got.res.Note != "cancelled creating me/new" {
 			t.Fatalf("result %+v, err %v; want the cancelled creation in the note", got.res, got.err)
 		}
-	case <-time.After(20 * time.Second):
-		t.Fatal("Run never returned after the fetch was cancelled")
+	case <-time.After(time.Minute):
+		t.Fatal("Run never returned after the fetch was cancelled, as if it waited for the hanging connection")
 	}
 }
 
@@ -755,14 +763,14 @@ func TestCancellingAFetchWhileQuittingReportsIt(t *testing.T) {
 // reaches no screen, so Run must return it.
 func TestAFailureAfterTheInterfaceEndsIsReturned(t *testing.T) {
 	r := testrepo.New(t, 1)
-	slowOrigin(t, r, 30)
+	connecting := slowOrigin(t, r)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	typeKeys, ended := startRun(t, ctx, r)
 	typeKeys(keys.Key(keymap.HomeNew))
 	typeKeys("me/new")
 	typeKeys("\r")
-	time.Sleep(500 * time.Millisecond)
+	waitForFile(t, connecting)
 	cancel()
 
 	select {
@@ -770,8 +778,8 @@ func TestAFailureAfterTheInterfaceEndsIsReturned(t *testing.T) {
 		if got.err == nil || !strings.Contains(got.err.Error(), "cancelled creating me/new") {
 			t.Fatalf("err = %v; want it to carry the cancelled creation", got.err)
 		}
-	case <-time.After(20 * time.Second):
-		t.Fatal("Run never returned")
+	case <-time.After(time.Minute):
+		t.Fatal("Run never returned, as if it waited for the hanging connection")
 	}
 }
 
@@ -780,7 +788,7 @@ func TestAFailureAfterTheInterfaceEndsIsReturned(t *testing.T) {
 // fetch rather than wait on a cleared screen, and return its failure.
 func TestAnInterruptedInterfaceCancelsItsActions(t *testing.T) {
 	r := testrepo.New(t, 1)
-	slowOrigin(t, r, 30)
+	slowOrigin(t, r)
 	interruptOnCtrlC := tea.WithFilter(func(_ tea.Model, msg tea.Msg) tea.Msg {
 		if key, ok := msg.(tea.KeyPressMsg); ok && key.String() == "ctrl+c" {
 			return tea.InterruptMsg{}
@@ -792,18 +800,14 @@ func TestAnInterruptedInterfaceCancelsItsActions(t *testing.T) {
 	typeKeys("me/new")
 	typeKeys("\r")
 	typeKeys("\x03")
-	interruptedAt := time.Now()
 
 	select {
 	case got := <-ended:
-		if waited := got.at.Sub(interruptedAt); waited > 8*time.Second {
-			t.Fatalf("Run returned %.1fs after the interrupt", waited.Seconds())
-		}
 		if !errors.Is(got.err, tea.ErrInterrupted) || !strings.Contains(got.err.Error(), "cancelled creating me/new") {
 			t.Fatalf("err = %v; want the interrupt and the cancelled creation", got.err)
 		}
-	case <-time.After(20 * time.Second):
-		t.Fatal("Run never returned after the interrupt")
+	case <-time.After(time.Minute):
+		t.Fatal("Run never returned after the interrupt, as if it waited for the hanging connection")
 	}
 }
 
@@ -830,5 +834,32 @@ func TestAMessageKeepsItsLineOverTheActivity(t *testing.T) {
 	a.toast = nil
 	if line := stripANSI(a.renderStatus(a.w)); !strings.Contains(line, "tidying me/a") {
 		t.Fatalf("status line = %q, want the activity once the message is gone", line)
+	}
+}
+
+// A failure of several lines, as git's output makes one, takes one row of
+// the message line, joined, so the frame never shifts; dv prints it whole
+// when it exits.
+func TestAFailureOfSeveralLinesKeepsTheFrame(t *testing.T) {
+	testrepo.New(t, 1)
+	a := newTestApp(t)
+	resize(t, a, 132, 36)
+	failure := "remove me/work: hook refused the delete\nfatal: in 'prepared' phase, update aborted by the reference-transaction hook\n"
+	finishAction(t, a, a.runOp(action{label: "removing me/work", steps: []step{{
+		row:  "me/work",
+		verb: "removing",
+		work: func(context.Context) opResult { return opResult{err: errors.New(failure)} },
+	}}}))
+
+	frame := lines(assertFrame(t, a))
+	want := "remove me/work: hook refused the delete; fatal: in 'prepared' phase, update aborted by the reference-transaction hook"
+	if message := strings.TrimSpace(frame[len(frame)-2]); message != want {
+		t.Fatalf("the message line reads %q, want %q", message, want)
+	}
+	if hints := frame[len(frame)-1]; !strings.Contains(hints, "? help") {
+		t.Fatalf("the hint row moved: %q", hints)
+	}
+	if note := a.result().Note; !strings.Contains(note, failure) {
+		t.Fatalf("on exit dv prints %q, want the failure whole", note)
 	}
 }

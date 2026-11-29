@@ -3,7 +3,6 @@ package tui
 import (
 	"errors"
 	"fmt"
-	"os"
 
 	"github.com/talmage89/dv/internal/pool"
 	"github.com/talmage89/dv/keymap"
@@ -117,9 +116,10 @@ func (p *pickerScreen) poolOf(a *App, row pickerRow) string {
 	return tildify(row.listed.registration.Root, a.home)
 }
 
-// countsOf is a context's counts as git worktree list gives them, in the
-// longest form that leaves a gap before the age in room cells: the counts
-// shorten as the home screen's do, and go whole or not at all.
+// countsOf is a context's counts, in the longest form that leaves a gap
+// before the age in room cells: the counts shorten as the home screen's do,
+// and go whole or not at all. Until its free worktrees are counted, it
+// shows the checked-out count alone.
 func (p *pickerScreen) countsOf(row pickerRow, room int) string {
 	const gap = 1
 	details, counted := p.details[row.name()]
@@ -132,11 +132,15 @@ func (p *pickerScreen) countsOf(row pickerRow, room int) string {
 	case details.countErr != nil:
 		return stErr.Render(details.countErr.Error())
 	default:
-		counts := details.counts
-		forms = []string{
-			stMuted.Render(fmt.Sprintf("%d checked out · %d free", counts.CheckedOut, counts.Free)),
-			stMuted.Render(fmt.Sprintf("%d out · %d free", counts.CheckedOut, counts.Free)),
-			stMuted.Render(fmt.Sprintf("%d free", counts.Free)),
+		checkedOut := details.counts.CheckedOut
+		free, freeCounted := p.free[row.name()]
+		forms = []string{stMuted.Render(fmt.Sprintf("%d checked out", checkedOut)), stMuted.Render(fmt.Sprintf("%d out", checkedOut))}
+		if freeCounted {
+			forms = []string{
+				stMuted.Render(fmt.Sprintf("%d checked out · %d free", checkedOut, free)),
+				stMuted.Render(fmt.Sprintf("%d out · %d free", checkedOut, free)),
+				stMuted.Render(fmt.Sprintf("%d free", free)),
+			}
 		}
 	}
 	for _, form := range forms {
@@ -157,12 +161,11 @@ func (p *pickerScreen) detail(a *App, row pickerRow, w int) []string {
 		add(stMuted.Render("This directory is a git clone that dv does not manage yet."))
 		add(stMuted.Render("Enter shows the directories as they will be before anything changes."))
 	case rowCloneURL:
-		working, _ := os.Getwd()
-		add(stMuted.Render("Clones into " + tildify(working, a.home) + ", then sets the repository up as a context."))
+		add(stMuted.Render("Clones into " + tildify(p.cloneInto(), a.home) + ", then sets the repository up as a context."))
 	case rowSetUpOnDisk:
 		add(stMuted.Render("Sets up a clone from anywhere on disk. dv shows the directories as they will be first."))
 	case rowSettingUp:
-		add(stMuted.Render("dv is setting " + row.name() + " up. It opens once set-up finishes."))
+		add(stMuted.Render("dv is setting " + row.name() + " up; " + keys.Key(keymap.PickerOpen) + " opens it once set-up finishes."))
 	case rowContext:
 		if row.listed.err != nil {
 			add(stErr.Render(row.listed.err.Error()))
@@ -229,12 +232,11 @@ func (p *pickerScreen) hints(a *App) []hint {
 	if _, ok := p.origin(); ok {
 		back = "back"
 	}
-	return []hint{
-		{keys.Pair(keymap.ListUp, keymap.ListDown), "move"},
-		{keys.Key(keymap.PickerOpen), "open"},
-		{keys.Key(keymap.PickerForget), "forget"},
-		{keys.Key(keymap.PickerBack), back},
+	hints := []hint{{keys.Pair(keymap.ListUp, keymap.ListDown), "move"}, {keys.Key(keymap.PickerOpen), "open"}}
+	if p.selected().kind == rowContext {
+		hints = append(hints, hint{keys.Key(keymap.PickerForget), "forget"})
 	}
+	return append(hints, hint{keys.Key(keymap.PickerBack), back})
 }
 
 func (p *pickerScreen) help() []helpSection {

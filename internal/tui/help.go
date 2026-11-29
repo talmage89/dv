@@ -72,12 +72,14 @@ func (s *helpScreen) view(a *App, w, h int) string {
 }
 
 // splitSections divides sections between two columns, keeping their order,
-// where the taller column is shortest.
+// where the taller column is shortest; of splits as short, the one that
+// puts the most in the first column, so a single section fills it rather
+// than leaving it empty.
 func splitSections(sections []helpSection, columnW int) (first, second []helpSection) {
 	best, bestHeight := 0, -1
 	for split := 0; split <= len(sections); split++ {
 		height := max(len(helpColumn(sections[:split], columnW)), len(helpColumn(sections[split:], columnW)))
-		if bestHeight < 0 || height < bestHeight {
+		if bestHeight < 0 || height <= bestHeight {
 			best, bestHeight = split, height
 		}
 	}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -342,7 +343,7 @@ func detachDiscarding(ctx context.Context, freed Freed, verb, branch, target str
 // untracked, by the ignore rules of what is checked out there. A nested
 // repository is left out, as git clean leaves it.
 func untrackedFiles(ctx context.Context, worktree string) ([]string, error) {
-	out, err := gitx.Run(ctx, worktree, "ls-files", "-z", "--others", "--exclude-standard")
+	out, err := gitx.Run(ctx, worktree, slices.Concat(untrackedCacheOff, []string{"ls-files", "-z", "--others", "--exclude-standard"})...)
 	if err != nil {
 		return nil, err
 	}
@@ -398,7 +399,7 @@ type untrackedPaths map[string]bool
 // ones included, since a file only the base ref ignores was still a change
 // on the branch.
 func untrackedNow(ctx context.Context, worktree string) (untrackedPaths, error) {
-	out, err := gitx.Run(ctx, worktree, "ls-files", "-z", "--others", "--directory")
+	out, err := gitx.Run(ctx, worktree, slices.Concat(untrackedCacheOff, []string{"ls-files", "-z", "--others", "--directory"})...)
 	if err != nil {
 		return nil, errors.New(gitx.Message(err))
 	}

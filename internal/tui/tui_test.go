@@ -95,10 +95,15 @@ func pressPaced(a *App, pause time.Duration, keys ...string) tea.Cmd {
 	return last
 }
 
+// findHangGuard is how long find waits for one command before it gives up
+// on it: long past what git takes on a slow machine under the race
+// detector.
+const findHangGuard = time.Minute
+
 // find runs cmd (expanding batches, and unwrapping the reports of a
-// context's background work) and returns the first message of type T.
-// Commands are run concurrently with a deadline so timers (cursor blink,
-// ticks) cannot stall the test.
+// context's background work) and returns the first message of type T. Each
+// command runs to its end, however slow the machine makes git; a generous
+// deadline only guards against one that never returns.
 func find[T tea.Msg](cmd tea.Cmd) (T, bool) {
 	var zero T
 	if cmd == nil {
@@ -121,7 +126,7 @@ func find[T tea.Msg](cmd tea.Cmd) (T, bool) {
 				}
 			}
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(findHangGuard):
 	}
 	return zero, false
 }
