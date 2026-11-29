@@ -54,25 +54,25 @@ func (j *job) elapsed() time.Duration {
 
 func (j *job) done() bool { return j.state >= jobOK }
 
-type runScope int
+type execScope int
 
 const (
-	scopeAll runScope = iota
+	scopeAll execScope = iota
 	scopeBranches
 )
 
-// execScreen execs one shell command in many worktrees at once and shows each
+// execScreen runs one shell command in many worktrees at once and shows each
 // worktree's output separately.
 type execScreen struct {
 	composing bool
 	input     textinput.Model
-	scope     runScope
+	scope     execScope
 	history   []string
 	histIdx   int // len(history) when not browsing
 
 	command string
 	jobs    []*job
-	events  chan runEvent
+	events  chan jobEvent
 	cursor  int
 	scroll  int // lines up from the bottom; 0 follows new output
 	failed  bool
@@ -82,7 +82,7 @@ type execScreen struct {
 func newExec(a *App) *execScreen {
 	in := textinput.New()
 	in.Prompt = ""
-	in.Placeholder = "command to exec in each worktree, e.g. git status -sb"
+	in.Placeholder = "command to run in each worktree, e.g. git status -sb"
 	st := textinput.DefaultStyles(true)
 	st.Focused.Placeholder = stMuted
 	st.Focused.Text = stBold
@@ -124,7 +124,7 @@ func (s *execScreen) running() bool {
 
 // --- events ----------------------------------------------------------------------
 
-type runEvent struct {
+type jobEvent struct {
 	job  int
 	data []byte
 	exit *exitInfo
@@ -135,11 +135,11 @@ type exitInfo struct {
 	err  string
 }
 
-type runEventMsg struct{ ev runEvent }
+type jobEventMsg struct{ ev jobEvent }
 
 func (s *execScreen) wait() tea.Cmd {
 	ch := s.events
-	return func() tea.Msg { return runEventMsg{ev: <-ch} }
+	return func() tea.Msg { return jobEventMsg{ev: <-ch} }
 }
 
 func (s *execScreen) start(a *App, command string, only []int) tea.Cmd {
@@ -168,7 +168,7 @@ func (s *execScreen) start(a *App, command string, only []int) tea.Cmd {
 	s.scroll = 0
 	s.failed = false
 	if s.events == nil {
-		s.events = make(chan runEvent, 256)
+		s.events = make(chan jobEvent, 256)
 	}
 	s.schedule(a)
 	return s.wait()
@@ -227,7 +227,7 @@ func (s *execScreen) launch(a *App, i int) {
 		for {
 			n, err := pr.Read(buf)
 			if n > 0 {
-				events <- runEvent{job: i, data: append([]byte(nil), buf[:n]...)}
+				events <- jobEvent{job: i, data: append([]byte(nil), buf[:n]...)}
 			}
 			if err != nil {
 				return
@@ -242,7 +242,7 @@ func (s *execScreen) launch(a *App, i int) {
 		if err != nil && info.code < 0 {
 			info.err = err.Error()
 		}
-		events <- runEvent{job: i, exit: info}
+		events <- jobEvent{job: i, exit: info}
 	}()
 }
 
@@ -276,7 +276,7 @@ func (s *execScreen) interrupt(a *App) tea.Cmd {
 
 func (s *execScreen) update(a *App, msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
-	case runEventMsg:
+	case jobEventMsg:
 		ev := msg.ev
 		if ev.job >= len(s.jobs) {
 			return s.wait()
@@ -535,7 +535,7 @@ func (s *execScreen) composeView(a *App, w, h int) string {
 		field("parallel", false, stMuted.Render(fmt.Sprintf("%d at a time", a.cfg.Int(config.KeyRunJobs)))),
 		"",
 	}
-	body = append(body, note("Execs with bash -c in each worktree, with $DV_BRANCH and $DV_WORKTREE set.", inner, stMuted)...)
+	body = append(body, note("Runs with bash -c in each worktree, with $DV_BRANCH and $DV_WORKTREE set.", inner, stMuted)...)
 	if len(s.history) > 0 {
 		body = append(body, "", field("recent", false, ""))
 		room := h - 2 - len(body)
@@ -713,7 +713,7 @@ func (s *execScreen) status(a *App) string {
 
 func (s *execScreen) hints(a *App) []hint {
 	if s.composing {
-		return []hint{{keys.Key(keymap.TextSubmit), "exec"}, {keys.Key(keymap.ExecWhere), "where"}, {keys.Pair(keymap.ExecHistoryPrev, keymap.ExecHistoryNext), "history"}, {keys.Key(keymap.TextCancel), "back"}}
+		return []hint{{keys.Key(keymap.TextSubmit), "run"}, {keys.Key(keymap.ExecWhere), "where"}, {keys.Pair(keymap.ExecHistoryPrev, keymap.ExecHistoryNext), "history"}, {keys.Key(keymap.TextCancel), "back"}}
 	}
 	worktree := hint{keys.Pair(keymap.ListUp, keymap.ListDown), "worktree"}
 	scroll := hint{keys.Pair(keymap.ExecPageUp, keymap.ExecPageDown), "scroll"}
@@ -722,12 +722,12 @@ func (s *execScreen) hints(a *App) []hint {
 	if s.running() {
 		return []hint{worktree, scroll, zoom, {keys.Key(keymap.ExecStop), "stop"}, failedOnly, {keys.Key(keymap.ListHelp), "keys"}}
 	}
-	return []hint{worktree, scroll, zoom, {keys.Key(keymap.ExecAgainFailed), "again where failed"}, {keys.Key(keymap.ExecEdit), "edit"}, failedOnly, {keys.Key(keymap.ListBack), "back"}}
+	return []hint{worktree, scroll, zoom, {keys.Key(keymap.ExecAgainFailed), "rerun failed"}, {keys.Key(keymap.ExecEdit), "edit"}, failedOnly, {keys.Key(keymap.ListBack), "back"}}
 }
 
 func (s *execScreen) help() []helpSection {
 	return []helpSection{{"Compose", []hint{
-		{keys.Keys(keymap.TextSubmit), "exec the command"},
+		{keys.Keys(keymap.TextSubmit), "run the command"},
 		{keys.Keys(keymap.ExecWhere), "every worktree, or only main and checked-out branches"},
 		{keys.Keys(keymap.ExecHistoryPrev) + " " + keys.Keys(keymap.ExecHistoryNext), "command history"},
 		{keys.Keys(keymap.TextCancel), "back"},
@@ -737,8 +737,8 @@ func (s *execScreen) help() []helpSection {
 		{keys.Keys(keymap.ExecTop) + " / " + keys.Keys(keymap.ExecBottom), "top / bottom (bottom follows new output)"},
 		{keys.Keys(keymap.ExecZoom), "zoom the output"},
 		{keys.Keys(keymap.ExecFailedOnly), "show failures only"},
-		{keys.Keys(keymap.ExecAgainFailed), "exec again where it failed"},
-		{keys.Keys(keymap.ExecAgainAll), "exec again everywhere"},
+		{keys.Keys(keymap.ExecAgainFailed), "run again where it failed"},
+		{keys.Keys(keymap.ExecAgainAll), "run again everywhere"},
 		{keys.Keys(keymap.ExecEdit), "edit the command"},
 		{keys.Keys(keymap.ExecStop) + " ctrl+c", "stop"},
 		{keys.Keys(keymap.ListBack), "back"},
@@ -767,7 +767,7 @@ func joinHorizontal(left, right string) string {
 
 const maxHistory = 100
 
-// loadHistory reads the commands exec ran in a context, oldest first.
+// loadHistory reads the commands run in a context, oldest first.
 func loadHistory(path string) []string {
 	data, err := os.ReadFile(path)
 	if err != nil {
