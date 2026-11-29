@@ -23,14 +23,10 @@ const (
 func (s *setupScreen) view(a *App, w, h int) string {
 	inner := w - 4
 	valueWidth := inner - fieldIndent
-	body := []string{spread(s.intro(a), stMuted.Render("nothing changes on disk until enter"), inner), ""}
-	var problems []pool.SetupProblem
-	if s.plan != nil {
-		problems = s.plan.Problems
-	}
+	body := []string{s.introLine(a, inner), ""}
 	for _, field := range s.fields() {
-		body = append(body, truncate(s.fieldRow(field, valueWidth), inner))
-		for _, line := range s.fieldNotes(a, field, problems) {
+		body = append(body, truncate(s.fieldRow(a, field, valueWidth), inner))
+		for _, line := range s.fieldNotes(a, field) {
 			for _, wrapped := range wrapLong(line.text, valueWidth) {
 				body = append(body, strings.Repeat(" ", fieldIndent)+line.style.Render(wrapped))
 			}
@@ -45,12 +41,25 @@ func (s *setupScreen) view(a *App, w, h int) string {
 		body = append(body, tree...)
 		body = append(body, "")
 	}
-	for _, line := range s.outcome(a, problems) {
+	for _, line := range s.outcome(a) {
 		for _, wrapped := range wrapLong(line.text, inner) {
 			body = append(body, line.style.Render(wrapped))
 		}
 	}
 	return panel("", body, w, h, true)
+}
+
+// introLine is the line above the fields: what the screen sets up, with
+// the promise that nothing changes before enter on the right, shortened or
+// left out when both do not fit.
+func (s *setupScreen) introLine(a *App, w int) string {
+	const gap = 2
+	intro := s.intro(a)
+	promise := "nothing changes on disk until enter"
+	if width(intro)+gap+width(promise) > w {
+		promise = "nothing changes until enter"
+	}
+	return spreadOrLeft(intro, stMuted.Render(promise), w)
 }
 
 // intro is the line above the fields.
@@ -65,13 +74,13 @@ func (s *setupScreen) intro(a *App) string {
 }
 
 // fieldRow is a field's row, its value valueWidth cells at most.
-func (s *setupScreen) fieldRow(field pool.SetupField, valueWidth int) string {
+func (s *setupScreen) fieldRow(a *App, field pool.SetupField, valueWidth int) string {
 	focused := field == s.field
 	marker, label := " ", pad(s.fieldLabel(field), setupLabelWidth)
 	if focused {
 		marker, label = selMarker(), rainbow(label)
 	}
-	return marker + " " + label + s.fieldValue(field, focused, valueWidth)
+	return marker + " " + label + s.fieldValue(a, field, focused, valueWidth)
 }
 
 func (s *setupScreen) fieldLabel(field pool.SetupField) string {
@@ -89,7 +98,7 @@ func (s *setupScreen) fieldLabel(field pool.SetupField) string {
 	return "clone"
 }
 
-func (s *setupScreen) fieldValue(field pool.SetupField, focused bool, valueWidth int) string {
+func (s *setupScreen) fieldValue(a *App, field pool.SetupField, focused bool, valueWidth int) string {
 	choice := func(value string) string {
 		if focused {
 			return stMuted.Render("‹ ") + stBold.Render(value) + stMuted.Render(" ›")
@@ -101,14 +110,18 @@ func (s *setupScreen) fieldValue(field pool.SetupField, focused bool, valueWidth
 		return inputView(s.source, valueWidth)
 	case pool.FieldTemplate:
 		template := s.chosenTemplate()
-		return choice(template.Name) + stMuted.Render("   "+template.Description())
+		return choice(template.Name) + stMuted.Render("   "+tildifyWithin(template.Description(), a.home))
 	case pool.FieldWorktrees:
 		return choice(strconv.Itoa(s.worktrees)) + stMuted.Render("   to start with; config changes it later")
 	}
 	if template := s.chosenTemplate(); !template.UsesPool() {
 		return stMuted.Render("the " + template.Name + " template needs none")
 	}
-	return inputView(s.pool, valueWidth)
+	input := s.pool
+	if width(input.Placeholder) >= valueWidth {
+		input.Placeholder = "such as " + s.poolExample
+	}
+	return inputView(input, valueWidth)
 }
 
 // inputView draws a text input valueWidth cells wide, placeholder included.
@@ -123,15 +136,11 @@ type styledLine struct {
 	style lipgloss.Style
 }
 
-// fieldNotes are the lines under a field: the plan's problems with it, and
-// what the field alone has to say.
-func (s *setupScreen) fieldNotes(a *App, field pool.SetupField, problems []pool.SetupProblem) []styledLine {
+// fieldNotes are the lines under a field: what the template field has to
+// say about the clone and the templates. The plan's problems show under
+// the tree instead, so the tree stays put while a name is typed.
+func (s *setupScreen) fieldNotes(a *App, field pool.SetupField) []styledLine {
 	var notes []styledLine
-	for _, problem := range problems {
-		if problem.Field == field {
-			notes = append(notes, problemLine(problem, a.home))
-		}
-	}
 	if field != pool.FieldTemplate {
 		return notes
 	}
@@ -157,21 +166,19 @@ func problemLine(problem pool.SetupProblem, home string) styledLine {
 	return styledLine{message, stErr}
 }
 
-// outcome is what the lines under the tree say: the problems with the plan
-// as a whole, or, once it can run, where dv will open the context from and
+// outcome is what the lines under the tree say: what stops the plan from
+// running, or, once it can run, where dv will open the context from and
 // where the shell ends up.
-func (s *setupScreen) outcome(a *App, problems []pool.SetupProblem) []styledLine {
-	var lines []styledLine
-	for _, problem := range problems {
-		if problem.Field == pool.FieldNone {
+func (s *setupScreen) outcome(a *App) []styledLine {
+	plan := *s.plan
+	if len(plan.Problems) > 0 {
+		lines := make([]styledLine, 0, len(plan.Problems))
+		for _, problem := range plan.Problems {
 			lines = append(lines, problemLine(problem, a.home))
 		}
-	}
-	if len(problems) > 0 {
 		return lines
 	}
-	plan := *s.plan
-	lines = append(lines, styledLine{"dv will open " + plan.Name + " " + opensFrom(plan.OpensFrom, a.home) + ".", stMuted})
+	lines := []styledLine{{"dv will open " + plan.Name + " " + opensFrom(plan.OpensFrom, a.home) + ".", stMuted}}
 
 	_, cloning := plan.Source.(pool.NewClone)
 	var shell string
@@ -287,7 +294,7 @@ func treeNote(plan pool.SetupPlan, directory pool.PlannedDirectory, firstNew boo
 	case pool.RoleClone:
 		switch source := plan.Source.(type) {
 		case pool.NewClone:
-			return isNew(" · the clone of " + source.URL)
+			return isNew(" clone of " + source.URL)
 		case pool.ExistingClone:
 			if plan.Moved() {
 				return stWarn.Render("the clone, moved from " + tildify(source.Path, home))
@@ -318,10 +325,14 @@ func treeNote(plan pool.SetupPlan, directory pool.PlannedDirectory, firstNew boo
 }
 
 func (s *setupScreen) hints(a *App) []hint {
+	submit := "set up"
+	if _, cloning := s.origin.(cloneFromURL); cloning {
+		submit = "clone and set up"
+	}
 	return []hint{
 		{keys.Pair(keymap.SetupPrevField, keymap.SetupNextField), "field"},
 		{keys.Pair(keymap.SetupPrevChoice, keymap.SetupNextChoice), "change"},
-		{keys.Key(keymap.SetupSubmit), "set up"},
+		{keys.Key(keymap.SetupSubmit), submit},
 		{keys.Key(keymap.SetupCancel), "back"},
 	}
 }

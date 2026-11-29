@@ -144,6 +144,16 @@ func spread(left, right string, w int) string {
 	return pad(left, w-rw-1) + " " + right
 }
 
+// spreadOrLeft is spread when left and right both fit whole with a gap, and
+// otherwise left alone, fitted to w: what left says outranks right.
+func spreadOrLeft(left, right string, w int) string {
+	const gap = 2
+	if width(left)+gap+width(right) > w {
+		return pad(left, w)
+	}
+	return spread(left, right, w)
+}
+
 // panel lays out a screen section of exactly w×h cells without a border,
 // inside a two-cell gutter: a title and a blank row (omitted when title is
 // empty), the body, and a blank last row. Body lines past the space are

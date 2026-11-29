@@ -41,6 +41,8 @@ type setupScreen struct {
 	origin setupOrigin
 	source textinput.Model // the URL or the clone's path, when the origin takes one
 	pool   textinput.Model
+	// poolExample is the name the pool name's placeholder suggests.
+	poolExample string
 
 	templates      []config.Template
 	templateErrors []error // your template files that cannot be read
@@ -199,6 +201,7 @@ func (s *setupScreen) suggestPoolName() {
 	if s.chosenTemplate().Name == config.TemplateBeside && s.plan != nil && s.plan.Repo != "" {
 		example = config.BesidePoolName(s.plan.Repo)
 	}
+	s.poolExample = example
 	s.pool.Placeholder = "a name for the new pool directory, such as " + example
 }
 

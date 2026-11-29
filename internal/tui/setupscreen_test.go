@@ -128,29 +128,35 @@ func TestSetUpDrawsTheDirectoriesAsTheyWillBe(t *testing.T) {
 	}
 }
 
-// Each problem shows under the input it is about.
-func TestSetUpShowsEachProblemAtItsField(t *testing.T) {
+// A problem shows under the tree, as the lines that say where dv opens the
+// context from do once the plan can run, so the tree stays put while a name
+// is typed.
+func TestSetUpShowsProblemsUnderTheTreeWhichStaysPut(t *testing.T) {
 	a, clone := openSetUpHere(t)
-	typeAndPlan(t, a, "a/b")
-	screen := assertFrame(t, a)
-	poolRow := strings.Index(screen, "› pool name   a/b")
-	problem := strings.Index(screen, "The pool name is one directory name, with no slashes or spaces.")
-	worktreesRow := strings.Index(screen, "worktrees   3")
-	if poolRow < 0 || problem < poolRow || problem > worktreesRow {
-		t.Fatalf("the pool name's problem should sit under it:\n%s", screen)
-	}
-
-	taken := filepath.Join(clone.Dir, "services")
-	if err := os.Mkdir(taken, 0o755); err != nil {
+	if err := os.Mkdir(filepath.Join(clone.Dir, "services"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	a.top().(*setupScreen).pool.SetValue("")
-	typeAndPlan(t, a, "services")
-	screen = assertFrame(t, a)
-	for _, want := range []string{"~/code/services already exists. Pick another pool name.", "├─ services/         already exists"} {
-		if !strings.Contains(screen, want) {
-			t.Errorf("set-up does not show %q:\n%s", want, screen)
+	lineOf := func(screen, text string) int {
+		t.Helper()
+		for i, line := range strings.Split(screen, "\n") {
+			if strings.Contains(line, text) {
+				return i
+			}
 		}
+		t.Fatalf("no line shows %q:\n%s", text, screen)
+		return -1
+	}
+	typeAndPlan(t, a, "service")
+	treeAt := lineOf(assertFrame(t, a), "~/code/")
+
+	typeAndPlan(t, a, "s")
+	screen := assertFrame(t, a)
+	if got := lineOf(screen, "~/code/"); got != treeAt {
+		t.Errorf("the tree moved from line %d to %d when the name had a problem:\n%s", treeAt, got, screen)
+	}
+	lineOf(screen, "├─ services/         already exists")
+	if problem, treeEnd := lineOf(screen, "~/code/services already exists. Pick another pool name."), lineOf(screen, "└─ …"); problem < treeEnd {
+		t.Fatalf("the pool name's problem should sit under the tree:\n%s", screen)
 	}
 }
 
@@ -272,7 +278,8 @@ func TestSetUpFromAURLDrawsTheNewClone(t *testing.T) {
 	a := newTestPicker(t, config.Elsewhere{})
 	planNow(t, a, press(a, keys.Key(keymap.PickerOpen)))
 	screen := assertFrame(t, a)
-	if !strings.Contains(screen, "Clone a repository into ~/code and set it up as a context.") || !strings.Contains(screen, "Enter the URL to clone.") {
+	if !strings.Contains(screen, "Clone a repository into ~/code and set it up as a context.") || !strings.Contains(screen, "Enter the URL to clone.") ||
+		!strings.Contains(screen, "enter clone and set up") {
 		t.Fatalf("set-up from a URL:\n%s", screen)
 	}
 	typeText(a, "https://example.com/team/payments.git")
@@ -280,7 +287,7 @@ func TestSetUpFromAURLDrawsTheNewClone(t *testing.T) {
 	typeAndPlan(t, a, "services")
 	screen = assertFrame(t, a)
 	for _, want := range []string{
-		"│  ├─ payments/   new · the clone of https://example.com/team/payments.git",
+		"│  ├─ payments/   new clone of https://example.com/team/payments.git",
 		"When the clone finishes, dv changes into ~/code/services/payments as it closes.",
 	} {
 		if !strings.Contains(screen, want) {
@@ -304,6 +311,46 @@ func TestSetUpFitsEveryWidth(t *testing.T) {
 	}
 	if setup.plan.Request.Worktrees != 9 || len(setup.plan.NewWorktrees()) != 9 {
 		t.Fatalf("plan: %+v", setup.plan.Request)
+	}
+}
+
+// On a narrow terminal what set-up is about stays whole: the clone's path
+// keeps its line before the promise beside it, and the pool name still
+// suggests a name.
+func TestSetUpKeepsWhatMattersWhenNarrow(t *testing.T) {
+	a, _ := openSetUpHere(t)
+	a.Update(tea.WindowSizeMsg{Width: 60, Height: 24})
+	screen := assertFrame(t, a)
+	for _, want := range []string{"Set up ~/code/api-gateway as a context.", "› pool name   such as services"} {
+		if !strings.Contains(screen, want) {
+			t.Errorf("at 60 columns set-up does not show %q:\n%s", want, screen)
+		}
+	}
+	a.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	if want := "Set up ~/code/api-gateway as a context.  nothing changes on disk until enter"; !strings.Contains(assertFrame(t, a), want) {
+		t.Errorf("at 80 columns set-up does not show %q:\n%s", want, assertFrame(t, a))
+	}
+}
+
+// Your own template names its file the way the screen names every path.
+func TestSetUpNamesYourTemplateFileShort(t *testing.T) {
+	a, _ := openSetUpHere(t)
+	dir, err := config.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "templates"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "templates", "work")
+	if err := os.WriteFile(file, []byte("main {pool}/{repo}\nroot {pool}/trees\nprefix wt-\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	press(a, keys.Key(keymap.SetupCancel))
+	planNow(t, a, press(a, keys.Key(keymap.PickerOpen)))
+	press(a, "up", "right", "right", "right")
+	if want := "‹ work ›   yours, from " + tildify(file, os.Getenv("HOME")); !strings.Contains(assertFrame(t, a), want) {
+		t.Fatalf("set-up does not show %q:\n%s", want, assertFrame(t, a))
 	}
 }
 
