@@ -288,6 +288,15 @@ func (p *SetupPlan) findClone(ctx context.Context, path string) ([]gitx.Worktree
 	case config.InRepository:
 		main = place.Main
 	}
+	// Resolution names the git directory in place of the working tree when
+	// it cannot tell where that is, as for a clone made with
+	// --separate-git-dir seen from one of its linked worktrees. Set-up moves
+	// and registers only a working tree, so it needs that one for certain.
+	if !exists(filepath.Join(main, ".git")) {
+		p.refuse(FieldSource, "From %s dv cannot tell where the clone's working tree is, because the clone keeps its git directory %s apart from it. Set up the clone from inside its working tree instead.",
+			path, main)
+		return nil, false
+	}
 
 	out, err := gitx.Run(ctx, main, "worktree", "list", "--porcelain")
 	if err != nil {

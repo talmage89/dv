@@ -440,3 +440,32 @@ func TestCountWorktrees(t *testing.T) {
 		t.Fatalf("counting a context whose clone is gone: %v, want ErrCloneMissing", err)
 	}
 }
+
+// A clone that keeps its git directory apart, seen from one of its linked
+// worktrees, gives dv no way to tell where its working tree is, so set-up
+// refuses rather than move the git directory. From the working tree itself
+// it moves the working tree, and the clone keeps working.
+func TestASeparateGitDirectoryIsNeverTakenForTheClone(t *testing.T) {
+	home := testrepo.Isolate(t)
+	gitDirectory := filepath.Join(home, "gitdirs", "api")
+	r := testrepo.BuildSeparateGitDir(t, filepath.Join(home, "code"), "api", gitDirectory, 0)
+	linked := filepath.Join(r.Dir, "linked")
+	r.Git(r.Main, "worktree", "add", "-q", "--detach", linked, "origin/main")
+
+	plan := PlanSetup(context.Background(), nestedRequest(linked))
+	if plan.Ready() || plan.Problems[0].Field != FieldSource || !strings.Contains(plan.Problems[0].Message, "Set up the clone from inside its working tree instead.") {
+		t.Fatalf("problems %+v", plan.Problems)
+	}
+	if !isDirectory(gitDirectory) || r.Git(r.Main, "status", "--porcelain") != "" {
+		t.Fatal("the clone changed")
+	}
+
+	plan = readyPlan(t, nestedRequest(r.Main))
+	runPlan(t, plan)
+	if status := r.Git(plan.Main, "status", "--porcelain", "--branch"); !strings.HasPrefix(status, "## main") {
+		t.Fatalf("the moved clone: %q", status)
+	}
+	if status := r.Git(linked, "status", "--porcelain"); status != "" {
+		t.Fatalf("the linked worktree: %q", status)
+	}
+}
