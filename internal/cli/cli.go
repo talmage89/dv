@@ -608,7 +608,8 @@ func (s *session) exec(r *pool.Repo, args []string) int {
 	return 0
 }
 
-// log prints the context's action log, newest first: when, what, the
+// log prints the context's action log, newest first: when, what (marking
+// an action that failed yet left a stash, and one that undid another), the
 // branch and the commit it pointed at, the worktree, and any stash dv made.
 func (s *session) log(r *pool.Repo, args []string) int {
 	if len(args) > 0 {
@@ -628,6 +629,12 @@ func (s *session) log(r *pool.Repo, args []string) int {
 		what := string(action.Kind)
 		if action.By != "" {
 			what += " by " + string(action.By)
+		}
+		switch {
+		case action.Failed:
+			what += ", failed"
+		case !action.Undoes.IsZero():
+			what += ", an undo"
 		}
 		stash := ""
 		if action.Stash != "" {

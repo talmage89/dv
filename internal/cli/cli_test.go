@@ -448,14 +448,18 @@ func TestLogListsActionsNewestFirst(t *testing.T) {
 	for _, action := range []pool.Action{
 		{Time: first, Kind: pool.ActionPark, Branch: "me/one", Commit: "0123456789abcdef", Worktree: r.Slot(1)},
 		{Time: first.Add(time.Hour), Kind: pool.ActionRemove, By: pool.ActionSweep, Branch: "me/two", Commit: "fedcba9876543210", Stash: "abcdef0123456789"},
+		{Time: first.Add(2 * time.Hour), Kind: pool.ActionRemove, Branch: "me/three", Commit: "0011223344556677", Stash: "7766554433221100", Failed: true},
+		{Time: first.Add(3 * time.Hour), Kind: pool.ActionCheckout, Branch: "me/one", Commit: "0123456789abcdef", Worktree: r.Slot(1), Undoes: first},
 	} {
 		if err := repo.RecordAction(action); err != nil {
 			t.Fatal(err)
 		}
 	}
 	code, stdout, _ := run(t, "log")
-	want := "2026-11-28 10:30  remove by sweep  me/two  fedcba9         stash abcdef0\n" +
-		"2026-11-28 09:30  park             me/one  0123456  dev-1\n"
+	want := "2026-11-28 12:30  checkout, an undo  me/one    0123456  dev-1\n" +
+		"2026-11-28 11:30  remove, failed     me/three  0011223         stash 7766554\n" +
+		"2026-11-28 10:30  remove by sweep    me/two    fedcba9         stash abcdef0\n" +
+		"2026-11-28 09:30  park               me/one    0123456  dev-1\n"
 	if code != 0 || stdout != want {
 		t.Fatalf("exit %d, stdout:\n%s\nwant:\n%s", code, stdout, want)
 	}
