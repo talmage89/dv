@@ -356,9 +356,19 @@ func (k *Keymap) Keys(action Action) string {
 	return strings.Join(names, " ")
 }
 
-// Pair joins the first keys of two actions, as in "↑/↓".
+// Pair joins the first keys of two actions: two arrows side by side, as in
+// "↑↓", and any other keys with a slash, as in "pgup/pgdn".
 func (k *Keymap) Pair(first, second Action) string {
-	return k.Key(first) + "/" + k.Key(second)
+	firstKey, secondKey := k.Key(first), k.Key(second)
+	if isArrow(firstKey) && isArrow(secondKey) {
+		return firstKey + secondKey
+	}
+	return firstKey + "/" + secondKey
+}
+
+func isArrow(displayed string) bool {
+	return displayed == symbols["up"] || displayed == symbols["down"] ||
+		displayed == symbols["left"] || displayed == symbols["right"]
 }
 
 var symbols = map[string]string{

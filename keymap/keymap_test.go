@@ -153,3 +153,22 @@ func TestRunScreenOverridesApplyToTheExecScreen(t *testing.T) {
 		t.Fatalf("warnings =\n%s\nwant\n%s", strings.Join(keymap.Warnings, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+// Arrow pairs read as one glyph pair, as the hint rows draw them; any other
+// pair keeps a slash between its keys.
+func TestPairJoinsArrowsSideBySide(t *testing.T) {
+	keymap := loadDefaults(t, "list.up k\n")
+	for _, test := range []struct {
+		first, second Action
+		want          string
+	}{
+		{ExecHistoryPrev, ExecHistoryNext, "↑↓"},
+		{SetupPrevChoice, SetupNextChoice, "←→"},
+		{ExecPageUp, ExecPageDown, "pgup/pgdn"},
+		{ListUp, ListDown, "k/↓"},
+	} {
+		if got := keymap.Pair(test.first, test.second); got != test.want {
+			t.Errorf("Pair(%s, %s) = %q, want %q", test.first, test.second, got, test.want)
+		}
+	}
+}
