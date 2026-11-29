@@ -1075,19 +1075,22 @@ func TestStakeCountsOnlyTheBranchesTheSnapshotKeeps(t *testing.T) {
 func TestStakeDecidesWhenToAsk(t *testing.T) {
 	clean := Status{CheckedAt: time.Now()}
 	cases := []struct {
-		name                     string
-		stake                    Stake
-		freeAtOnce, removeAtOnce bool
+		name                                     string
+		stake                                    Stake
+		changesAtStake, freeAtOnce, removeAtOnce bool
 	}{
-		{"not checked out", Stake{}, true, true},
-		{"not checked out, commits only on the branch", Stake{OnlyOnBranch: 2}, true, false},
-		{"clean and idle", Stake{Worktree: "dev-1", Status: clean}, true, true},
-		{"uncommitted changes", Stake{Worktree: "dev-1", Status: Status{Dirty: true, Files: 1, CheckedAt: time.Now()}}, false, false},
-		{"a session", Stake{Worktree: "dev-1", Status: clean, Sessions: []Session{{Activity: ActivityIdle}}}, false, false},
-		{"unreadable status", Stake{Worktree: "dev-1", Status: Status{Err: "index locked", CheckedAt: time.Now()}}, false, false},
-		{"status never read", Stake{Worktree: "dev-1"}, false, false},
+		{"not checked out", Stake{}, false, true, true},
+		{"not checked out, commits only on the branch", Stake{OnlyOnBranch: 2}, false, true, false},
+		{"clean and idle", Stake{Worktree: "dev-1", Status: clean}, false, true, true},
+		{"uncommitted changes", Stake{Worktree: "dev-1", Status: Status{Dirty: true, Files: 1, CheckedAt: time.Now()}}, true, false, false},
+		{"a session", Stake{Worktree: "dev-1", Status: clean, Sessions: []Session{{Activity: ActivityIdle}}}, false, false, false},
+		{"unreadable status", Stake{Worktree: "dev-1", Status: Status{Err: "index locked", CheckedAt: time.Now()}}, true, false, false},
+		{"status never read", Stake{Worktree: "dev-1"}, true, false, false},
 	}
 	for _, c := range cases {
+		if got := c.stake.ChangesAtStake(); got != c.changesAtStake {
+			t.Errorf("%s: changes at stake = %v, want %v", c.name, got, c.changesAtStake)
+		}
 		if got := c.stake.FreeAtOnce(); got != c.freeAtOnce {
 			t.Errorf("%s: free at once = %v, want %v", c.name, got, c.freeAtOnce)
 		}

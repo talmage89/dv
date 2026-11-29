@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"errors"
 	"fmt"
 	"os/exec"
 	"runtime"
@@ -10,7 +9,6 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 
 	"github.com/talmage89/dv/internal/config"
 	"github.com/talmage89/dv/internal/pool"
@@ -27,9 +25,9 @@ const (
 )
 
 type row struct {
-	kind rowKind
-	name string       // full branch name
-	b    *pool.Branch // nil for rowRemote
+	kind   rowKind
+	name   string       // full branch name
+	branch *pool.Branch // nil for rowRemote
 }
 
 // homeScreen is the branch list: a search over checked-out and parked
@@ -40,11 +38,11 @@ type row struct {
 // too. A paste arrives as one event, so a pasted name can never trigger a
 // command.
 type homeScreen struct {
-	input  textinput.Model
-	focus  homeFocus
-	cursor int
-	sel    string // selected branch, kept across refreshes
-	offset int    // first visible list line
+	input        textinput.Model
+	focus        homeFocus
+	cursor       int
+	selectedName string // the selected branch, kept across refreshes
+	offset       int    // first visible list line
 	// jumping is jump mode: the hint row lists the jump places, and one more
 	// key goes to one.
 	jumping bool
@@ -94,56 +92,53 @@ func (h *homeScreen) rows(a *App) []row {
 	return rows
 }
 
+// idleRowsMax caps the branches neither checked out nor parked that a search
+// lists.
+const idleRowsMax = 50
+
 func (h *homeScreen) buildRows(a *App) []row {
-	q := h.query()
-	terms := strings.Fields(strings.ToLower(q))
+	query := h.query()
+	terms := strings.Fields(strings.ToLower(query))
 	match := func(name string) bool {
 		lower := strings.ToLower(name)
-		for _, t := range terms {
-			if !strings.Contains(lower, t) {
+		for _, term := range terms {
+			if !strings.Contains(lower, term) {
 				return false
 			}
 		}
 		return true
 	}
 	var rows []row
-	for _, b := range a.snap.CheckedOut() {
-		if match(b.Name) {
-			rows = append(rows, row{kind: rowCheckedOut, name: b.Name, b: b})
+	for _, branch := range a.snap.CheckedOut() {
+		if match(branch.Name) {
+			rows = append(rows, row{kind: rowCheckedOut, name: branch.Name, branch: branch})
 		}
 	}
-	for _, b := range a.snap.Parked() {
-		if match(b.Name) {
-			rows = append(rows, row{kind: rowParked, name: b.Name, b: b})
+	for _, branch := range a.snap.Parked() {
+		if match(branch.Name) {
+			rows = append(rows, row{kind: rowParked, name: branch.Name, branch: branch})
 		}
 	}
-	if q == "" {
+	if query == "" {
 		return rows
 	}
-	const maxIdle = 50
-	n := 0
-	for _, b := range a.snap.Idle() {
-		if n < maxIdle && match(b.Name) && b.Name != a.snap.Main.Branch {
-			rows = append(rows, row{kind: rowIdle, name: b.Name, b: b})
-			n++
+	idleRows := 0
+	for _, branch := range a.snap.Idle() {
+		if idleRows < idleRowsMax && match(branch.Name) && branch.Name != a.snap.Main.Branch {
+			rows = append(rows, row{kind: rowIdle, name: branch.Name, branch: branch})
+			idleRows++
 		}
 	}
-	// An exact match jumps to the top, so pasting a
-	// branch name and pressing enter always opens that branch.
-	exact := -1
-	for i, r := range rows {
-		if r.name == q {
-			exact = i
-			break
-		}
-	}
+	// An exact match jumps to the top, so pasting a branch name and pressing
+	// enter always opens that branch.
+	exact := slices.IndexFunc(rows, func(listed row) bool { return listed.name == query })
 	if exact > 0 {
-		r := rows[exact]
+		exactRow := rows[exact]
 		copy(rows[1:exact+1], rows[:exact])
-		rows[0] = r
+		rows[0] = exactRow
 	}
-	if exact < 0 && !strings.ContainsAny(q, " \t") && validRefName(q) && a.snap.Branches[q] == nil {
-		rows = append(rows, row{kind: rowRemote, name: q})
+	if exact < 0 && !strings.ContainsAny(query, " \t") && validRefName(query) && a.snap.Branches[query] == nil {
+		rows = append(rows, row{kind: rowRemote, name: query})
 	}
 	return rows
 }
@@ -159,9 +154,9 @@ func (h *homeScreen) selected(a *App) (row, bool) {
 
 // syncCursor keeps the selection on the same branch when the list changes.
 func (h *homeScreen) syncCursor(rows []row) {
-	if h.sel != "" {
-		for i, r := range rows {
-			if r.name == h.sel {
+	if h.selectedName != "" {
+		for i, listed := range rows {
+			if listed.name == h.selectedName {
 				h.cursor = i
 				return
 			}
@@ -169,7 +164,7 @@ func (h *homeScreen) syncCursor(rows []row) {
 	}
 	h.cursor = min(max(h.cursor, 0), max(len(rows)-1, 0))
 	if h.cursor < len(rows) {
-		h.sel = rows[h.cursor].name
+		h.selectedName = rows[h.cursor].name
 	}
 }
 
@@ -180,7 +175,7 @@ func (h *homeScreen) move(a *App, delta int) {
 	}
 	h.syncCursor(rows)
 	h.cursor = min(max(h.cursor+delta, 0), len(rows)-1)
-	h.sel = rows[h.cursor].name
+	h.selectedName = rows[h.cursor].name
 }
 
 func (h *homeScreen) update(a *App, msg tea.Msg) tea.Cmd {
@@ -216,7 +211,7 @@ func (h *homeScreen) paste(msg tea.PasteMsg) tea.Cmd {
 }
 
 func (h *homeScreen) resetSelection() {
-	h.sel = ""
+	h.selectedName = ""
 	h.cursor = 0
 	h.offset = 0
 }
@@ -304,9 +299,9 @@ func (h *homeScreen) run(a *App, action keymap.Action) tea.Cmd {
 	case keymap.HomeDown, keymap.HomeListDown:
 		h.move(a, 1)
 	case keymap.HomePageUp:
-		h.move(a, -10)
+		h.move(a, -pageStep)
 	case keymap.HomePageDown:
-		h.move(a, 10)
+		h.move(a, pageStep)
 	case keymap.HomeSearch:
 		return h.focusSearch()
 	case keymap.HomeHelp:
@@ -347,24 +342,24 @@ func (h *homeScreen) run(a *App, action keymap.Action) tea.Cmd {
 // newBranchSeed prefills the new-branch screen with the search text when it
 // names a branch that does not exist yet.
 func (h *homeScreen) newBranchSeed(a *App) string {
-	q := h.query()
-	if q != "" && a.snap.Branches[q] == nil && validRefName(q) {
-		return q
+	query := h.query()
+	if query != "" && a.snap.Branches[query] == nil && validRefName(query) {
+		return query
 	}
 	return ""
 }
 
 func (h *homeScreen) activate(a *App) tea.Cmd {
-	r, ok := h.selected(a)
+	selected, ok := h.selected(a)
 	if !ok {
 		return nil
 	}
-	if r.kind == rowCheckedOut {
-		return a.open(r.b.Worktree)
+	if selected.kind == rowCheckedOut {
+		return a.open(selected.branch.Worktree)
 	}
-	name := r.name
+	name := selected.name
 	verb := "checking out"
-	if r.kind == rowRemote {
+	if selected.kind == rowRemote {
 		verb = "fetching"
 	}
 	checkout := step{row: name, verb: verb, work: checkoutWork(a.repo, name, "Checked out "+name)}
@@ -377,446 +372,69 @@ func (h *homeScreen) activate(a *App) tea.Cmd {
 // park parks the selected branch, freeing its worktree, or unparks it when
 // it is parked. A branch that is not checked out is only marked.
 func (h *homeScreen) park(a *App) tea.Cmd {
-	r, ok := h.selected(a)
-	if !ok || r.kind == rowRemote {
+	selected, ok := h.selected(a)
+	if !ok || selected.kind == rowRemote {
 		return nil
 	}
-	if r.kind == rowParked {
-		return unpark(a, r.b)
+	if selected.kind == rowParked {
+		return unpark(a, selected.branch)
 	}
-	return h.free(a, parking, r.b)
+	return free(a, parking, selected.branch)
 }
 
 // detach frees the selected branch's worktree, keeping the branch.
 func (h *homeScreen) detach(a *App) tea.Cmd {
-	r, ok := h.selected(a)
-	if !ok || r.kind != rowCheckedOut {
+	selected, ok := h.selected(a)
+	if !ok || selected.kind != rowCheckedOut {
 		return nil
 	}
-	return h.free(a, detaching, r.b)
+	return free(a, detaching, selected.branch)
 }
 
 // remove deletes the selected branch, freeing its worktree first.
 func (h *homeScreen) remove(a *App) tea.Cmd {
-	r, ok := h.selected(a)
-	if !ok || r.kind == rowRemote {
+	selected, ok := h.selected(a)
+	if !ok || selected.kind == rowRemote {
 		return nil
 	}
-	return h.free(a, removing, r.b)
+	return free(a, removing, selected.branch)
 }
 
 func (h *homeScreen) copy(a *App) tea.Cmd {
-	r, ok := h.selected(a)
+	selected, ok := h.selected(a)
 	if !ok {
 		return nil
 	}
 	if runtime.GOOS == "darwin" {
 		cmd := exec.Command("pbcopy")
-		cmd.Stdin = strings.NewReader(r.name)
+		cmd.Stdin = strings.NewReader(selected.name)
 		_ = cmd.Run()
 	}
-	a.notify(levelInfo, "Copied "+r.name)
-	return tea.SetClipboard(r.name)
-}
-
-// --- view ----------------------------------------------------------------------
-
-// Every row shares one grid: selection marker, age, the uncommitted-changes
-// marker, the sessions column when an agent runtime is in use, then the name.
-// Section headings, the detail lines, and empty states start at the name
-// column, so the screen reads as one aligned column of text.
-const ageW = 4
-
-func nameCol(a *App) int {
-	col := 2 + ageW + 1 + 1 + 1
-	if columnWidth := sessionsWidth(a); columnWidth > 0 {
-		col += columnWidth + 1
-	}
-	return col
-}
-
-func nameIndent(a *App) string { return strings.Repeat(" ", nameCol(a)) }
-
-// sessionsWidth is the width of the sessions column, 0 when it is hidden. It
-// fits every activity word, so only a long multi-session summary moves the
-// names.
-func sessionsWidth(a *App) int {
-	if !a.agents && len(a.sessions) == 0 {
-		return 0
-	}
-	widest := len(pool.ActivityWaiting)
-	for _, sessions := range a.sessions {
-		foremost, others := sessionSummary(sessions)
-		widest = max(widest, width(string(foremost.Activity)+others))
-	}
-	return widest
-}
-
-// activityRank orders session activities by how much they want attention.
-var activityRank = map[pool.Activity]int{
-	pool.ActivityWaiting: 0,
-	pool.ActivityBusy:    1,
-	pool.ActivityFailed:  2,
-	pool.ActivityRunning: 3,
-	pool.ActivityIdle:    4,
-	pool.ActivityDone:    5,
-	pool.ActivityStopped: 6,
-}
-
-// sessionSummary describes a worktree's sessions in a few cells: the session
-// that most wants attention, then a count of the others.
-func sessionSummary(sessions []pool.Session) (foremost pool.Session, others string) {
-	if len(sessions) == 0 {
-		return pool.Session{}, ""
-	}
-	foremost = sessions[0]
-	for _, s := range sessions[1:] {
-		if activityRank[s.Activity] < activityRank[foremost.Activity] {
-			foremost = s
-		}
-	}
-	if len(sessions) > 1 {
-		others = fmt.Sprintf(" +%d", len(sessions)-1)
-	}
-	return foremost, others
-}
-
-func activityStyle(activity pool.Activity) lipgloss.Style {
-	switch activity {
-	case pool.ActivityWaiting:
-		return stWarn
-	case pool.ActivityFailed:
-		return stErr
-	case pool.ActivityBusy:
-		return plain
-	}
-	return stMuted
-}
-
-// sessionsLine names each session in a worktree with what it is doing,
-// grouped under the runtime running it.
-func sessionsLine(sessions []pool.Session) string {
-	var runtimes []string
-	byRuntime := map[string][]string{}
-	for _, session := range sessions {
-		if _, seen := byRuntime[session.Runtime]; !seen {
-			runtimes = append(runtimes, session.Runtime)
-		}
-		byRuntime[session.Runtime] = append(byRuntime[session.Runtime], sessionWords(session))
-	}
-	groups := make([]string, 0, len(runtimes))
-	for _, name := range runtimes {
-		groups = append(groups, stMuted.Render(name+": ")+strings.Join(byRuntime[name], stMuted.Render(", ")))
-	}
-	return strings.Join(groups, stMuted.Render(" · "))
-}
-
-// sessionWords names one session and what it is doing.
-func sessionWords(session pool.Session) string {
-	var words []string
-	if session.Name != "" {
-		words = append(words, stMuted.Render(session.Name))
-	}
-	if session.Background {
-		words = append(words, stMuted.Render("(background)"))
-	}
-	text := activityStyle(session.Activity).Render(string(session.Activity))
-	if session.WaitingFor != "" && session.Activity == pool.ActivityWaiting {
-		text += stMuted.Render(" (" + session.WaitingFor + ")")
-	}
-	return strings.Join(append(words, text), " ")
-}
-
-func (h *homeScreen) view(a *App, w, ht int) string {
-	inner := w - 4
-	rows := h.rows(a)
-	h.syncCursor(rows)
-	lines := append([]string{h.searchLine(rows, inner), ""}, h.body(a, rows, w, ht-2)...)
-	return gutter(lines, w, ht)
-}
-
-// gutter lays lines out in exactly w×h cells, inside a two-cell gutter on
-// either side.
-func gutter(lines []string, w, h int) string {
-	out := make([]string, h)
-	for i := range out {
-		line := ""
-		if i < len(lines) {
-			line = lines[i]
-		}
-		out[i] = "  " + pad(line, w-4) + "  "
-	}
-	return strings.Join(out, "\n")
-}
-
-// searchLine is the search, or while the list has focus how to get back to
-// it, or in jump mode what to do next.
-func (h *homeScreen) searchLine(rows []row, w int) string {
-	switch {
-	case h.jumping:
-		return stMuted.Render("/ ") + stBold.Render("jump to") +
-			stMuted.Render("  press a key from the row below, or "+keys.Key(keymap.HomeEscape))
-	case h.focus == focusList:
-		return stMuted.Render("/ press " + keys.Key(keymap.HomeSearch) + " to search")
-	}
-	matches := ""
-	if h.query() != "" {
-		count := 0
-		for _, r := range rows {
-			if r.kind != rowRemote {
-				count++
-			}
-		}
-		matches = stMuted.Render(plural(count, "match", "matches"))
-	}
-	h.input.SetWidth(max(w-2-width(matches)-2, 1))
-	return spread(stBold.Render("/ ")+h.input.View(), matches, w)
-}
-
-// body is the list with the preview where its layout puts it, in h lines of
-// a terminal w cells wide.
-func (h *homeScreen) body(a *App, rows []row, w, ht int) []string {
-	inner := w - 4
-	layout := resolveLayout(a.cfg.String(config.KeyPreviewLayout), w)
-	listW, listH := inner, ht
-	previewH := 0
-	switch layout {
-	case layoutRight:
-		listW = min(78, max(50, inner*46/100))
-	case layoutBelow:
-		previewH = min(12, max(5, ht*42/100))
-		listH = ht - previewH - 1
-		if listH < 4 {
-			layout = layoutCompact
-		}
-	}
-	if layout == layoutCompact {
-		previewH = compactLines
-		listH = max(ht-previewH-1, 0)
-	}
-	list := h.visibleList(a, rows, listW, listH)
-
-	switch layout {
-	case layoutRight:
-		previewW := inner - listW - 3
-		preview := h.previewLines(a, rows, previewW, ht, false)
-		lines := make([]string, ht)
-		for i := range lines {
-			lines[i] = pad(at(list, i), listW) + stMuted.Render(" │ ") + pad(at(preview, i), previewW)
-		}
-		return lines
-	case layoutBelow:
-		list = append(list, rule(inner))
-		return append(list, h.previewLines(a, rows, inner, previewH, w >= twoColumnsFrom)...)
-	case layoutCompact:
-		return append(append(list, ""), h.detail(a, rows, inner)...)
-	}
-	return list
-}
-
-// at is lines[i], or an empty line past the end.
-func at(lines []string, i int) string {
-	if i < len(lines) {
-		return lines[i]
-	}
-	return ""
-}
-
-// visibleList is the part of the list that fits in h lines, scrolled to the
-// selected row, and padded to exactly h lines.
-func (h *homeScreen) visibleList(a *App, rows []row, w, ht int) []string {
-	lines, selLine := h.listLines(a, rows, w)
-	if selLine >= 0 {
-		if selLine < h.offset {
-			h.offset = selLine
-		}
-		if selLine >= h.offset+ht {
-			h.offset = selLine - ht + 1
-		}
-	}
-	h.offset = max(min(h.offset, len(lines)-ht), 0)
-	visible := make([]string, ht)
-	for i := range visible {
-		visible[i] = at(lines, h.offset+i)
-	}
-	return visible
-}
-
-// listLines renders rows with section headings, returning the line index of
-// the selected row.
-func (h *homeScreen) listLines(a *App, rows []row, w int) ([]string, int) {
-	if len(rows) == 0 {
-		if h.query() == "" {
-			return []string{stMuted.Render(nameIndent(a) + "No branches checked out. Type or paste a branch name, or press " + keys.Key(keymap.HomeNew) + ".")}, -1
-		}
-		return []string{stMuted.Render(nameIndent(a) + "No matches.")}, -1
-	}
-	var lines []string
-	sel := -1
-	prev := rowKind(-1)
-	for i, r := range rows {
-		if r.kind != prev && r.kind != rowCheckedOut && r.kind != rowRemote {
-			if len(lines) > 0 {
-				lines = append(lines, "")
-			}
-			heading := "parked"
-			if r.kind == rowIdle {
-				heading = "other branches"
-			}
-			lines = append(lines, stMuted.Render(nameIndent(a)+heading))
-		}
-		if r.kind == rowRemote && len(lines) > 0 {
-			lines = append(lines, "")
-		}
-		prev = r.kind
-		selected := !h.jumping && i == h.cursor
-		if selected {
-			sel = len(lines)
-		}
-		lines = append(lines, h.renderRow(a, r, selected, w))
-	}
-	return lines, sel
-}
-
-func (h *homeScreen) renderRow(a *App, r row, selected bool, w int) string {
-	bar := "  "
-	if selected {
-		bar = selMarker() + " "
-	}
-	name := r.name
-	styled := name
-	switch {
-	case selected:
-		styled = rainbow(name)
-	case r.kind == rowIdle:
-		styled = stMuted.Render(name)
-	}
-	if r.kind == rowRemote {
-		lead := bar + strings.Repeat(" ", ageW+1) + stMuted.Render("+")
-		lead += strings.Repeat(" ", nameCol(a)-width(lead))
-		return lead + truncate(stMuted.Render("fetch ")+styled+stMuted.Render(" from origin"), w-width(lead))
-	}
-	dirty, sessionsCell := " ", ""
-	verb, acting := a.rowVerb(r.name)
-	if r.b.Worktree != "" {
-		st := a.statuses[r.b.Worktree]
-		switch {
-		case st.Err != "":
-			dirty = stWarn.Render("?")
-		case st.Dirty:
-			dirty = stErr.Render("*")
-		}
-		foremost, others := sessionSummary(a.sessions[r.b.Worktree])
-		sessionsCell = activityStyle(foremost.Activity).Render(string(foremost.Activity)) + stMuted.Render(others)
-	}
-	if acting {
-		dirty = a.spinner.View() // in the marker's place while git works on the row
-	}
-	age := stMuted.Render(fmt.Sprintf("%*s", ageW, ago(r.b.LastActive)))
-	lead := bar + age + " " + dirty + " "
-	if columnWidth := sessionsWidth(a); columnWidth > 0 {
-		lead += pad(sessionsCell, columnWidth) + " "
-	}
-	if r.b.Gone {
-		styled += stWarn.Render("  gone")
-	}
-	if acting {
-		styled += stMuted.Render("  " + verb)
-	}
-	return lead + truncate(styled, w-width(lead))
-}
-
-// compactLines is how many lines the compact detail under the list takes.
-const compactLines = 3
-
-// detail describes the selected branch in quiet lines under the list, where
-// there is no room for the preview: its last commit, its state, then its
-// worktree's agent sessions. In jump mode it lists the places instead.
-func (h *homeScreen) detail(a *App, rows []row, w int) []string {
-	indent := nameIndent(a)
-	textW := w - len(indent)
-	if h.jumping {
-		var lines []string
-		for _, place := range a.cfg.JumpPlaces() {
-			lines = append(lines, indent+truncate(stBold.Render(place.Key)+" "+place.Label+"  "+stMuted.Render(placeLanding(a, place)), textW))
-		}
-		return lines[:min(len(lines), compactLines)]
-	}
-	if h.cursor >= len(rows) {
-		return nil
-	}
-	r := rows[h.cursor]
-	if r.kind == rowRemote {
-		return []string{indent + truncate(stMuted.Render("fetches from origin and checks out into a free worktree"), textW)}
-	}
-	b := r.b
-	var lines []string
-	if b.Subject != "" {
-		lines = append(lines, indent+truncate(b.Subject+stMuted.Render("  "+ago(b.CommitTime)), textW))
-	}
-	var facts []string
-	switch r.kind {
-	case rowParked:
-		facts = append(facts, stMuted.Render("parked"))
-	case rowIdle:
-		facts = append(facts, stMuted.Render("not checked out"))
-	}
-	if b.Worktree != "" {
-		facts = append(facts, worktreeState(a, b.Worktree))
-	}
-	facts = append(facts, upstreamState(b))
-	if b.HasBase {
-		facts = append(facts, stMuted.Render(fmt.Sprintf("%d ahead, %d behind %s", b.BaseAhead, b.BaseBehind, shortRef(a.repo.Base))))
-	}
-	if t := clock(b.LastActive); t != "" {
-		facts = append(facts, stMuted.Render("active "+t))
-	}
-	lines = append(lines, indent+truncate(strings.Join(facts, stMuted.Render(" · ")), textW))
-	if sessions := a.sessions[b.Worktree]; b.Worktree != "" && len(sessions) > 0 {
-		lines = append(lines, indent+truncate(sessionsLine(sessions), textW))
-	}
-	return lines
-}
-
-// worktreeState says whether the worktree at path has uncommitted changes,
-// as its latest status reports.
-func worktreeState(a *App, path string) string {
-	st, ok := a.statuses[path]
-	switch {
-	case !ok:
-		return stMuted.Render("checking…")
-	case st.Err != "":
-		return stWarn.Render("status failed: " + firstLine(st.Err))
-	case st.Dirty:
-		return stErr.Render(plural(st.Files, "uncommitted change", "uncommitted changes"))
-	}
-	return stMuted.Render("clean")
-}
-
-// upstreamState says how a branch stands with its upstream on origin.
-func upstreamState(b *pool.Branch) string {
-	switch {
-	case b.Gone:
-		return stWarn.Render("deleted on origin")
-	case b.Upstream == "":
-		return stMuted.Render("not pushed")
-	case b.Ahead == 0 && b.Behind == 0:
-		return stMuted.Render("pushed")
-	}
-	return stMuted.Render(fmt.Sprintf("%d to push, %d to pull", b.Ahead, b.Behind))
-}
-
-// shortRef drops the remote from a ref: origin/main → main.
-func shortRef(ref string) string {
-	if i := strings.LastIndexByte(ref, '/'); i >= 0 {
-		return ref[i+1:]
-	}
-	return ref
+	a.notify(levelInfo, "Copied "+selected.name)
+	return tea.SetClipboard(selected.name)
 }
 
 // status is the message line's resting text: what about the context needs a
-// look.
-func (h *homeScreen) status(a *App) string { return a.attention() }
+// look before going on, which is the main worktree off its usual branch or
+// holding changes, and a shell that dv cannot change the directory of.
+func (h *homeScreen) status(a *App) string {
+	var notes []string
+	mainStatus := a.statuses[a.snap.Main.Path]
+	switch {
+	case a.snap.Main.Branch != shortRef(a.repo.Base):
+		label := a.snap.Main.Branch
+		if label == "" {
+			label = "detached"
+		}
+		notes = append(notes, stMuted.Render("main worktree on ")+label)
+	case mainStatus.Dirty:
+		notes = append(notes, stMuted.Render("main worktree has changes"))
+	}
+	if !a.opts.CanCD {
+		notes = append(notes, stWarn.Render("no shell integration"))
+	}
+	return strings.Join(notes, stMuted.Render("  ·  "))
+}
 
 // title names jump mode in the header's breadcrumb.
 func (h *homeScreen) title() string {
@@ -827,11 +445,13 @@ func (h *homeScreen) title() string {
 }
 
 // The home hints' ranks: on a narrow row the highest drops first, and help
-// never does. New shares search's rank, and quit shares park's.
+// never does.
 const (
 	rankNever    = -1
 	rankSearch   = 1
+	rankNew      = rankSearch
 	rankPark     = 2
+	rankQuit     = rankPark
 	rankJump     = 3
 	rankDetach   = 4
 	rankSweep    = 5
@@ -854,7 +474,7 @@ func (h *homeScreen) hints(a *App) []hint {
 		add(keymap.HomeSearch, "search", rankSearch)
 	}
 	if h.query() != "" {
-		add(keymap.HomeNew, "new", rankSearch)
+		add(keymap.HomeNew, "new", rankNew)
 	}
 	add(keymap.HomeJump, "jump", rankJump)
 	if selected, ok := h.selected(a); ok {
@@ -872,7 +492,7 @@ func (h *homeScreen) hints(a *App) []hint {
 	add(keymap.HomeExec, "exec", rankExec)
 	add(keymap.HomeContexts, "contexts", rankContexts)
 	if listFocus {
-		add(keymap.HomeEscape, "quit", rankPark)
+		add(keymap.HomeEscape, "quit", rankQuit)
 	}
 	add(keymap.HomeHelp, "help", rankNever)
 	return fitHints(ranked, a.w-4)
@@ -922,24 +542,9 @@ func (h *homeScreen) help() []helpSection {
 func lowercaseHelp() string {
 	const general = "runs its uppercase command"
 	park := keys.Key(keymap.HomePark)
-	if len(park) != 1 || park[0] < 'A' || park[0] > 'Z' {
+	parkIsUppercaseLetter := len(park) == 1 && 'A' <= park[0] && park[0] <= 'Z'
+	if !parkIsUppercaseLetter {
 		return general
 	}
 	return general + ", so " + strings.ToLower(park) + " parks"
-}
-
-// friendly rewrites pool errors into what to do about them.
-func friendly(err error) error {
-	switch {
-	case errors.Is(err, pool.ErrNoFreeSlot):
-		return fmt.Errorf("no free worktree — %s adds more in config, or %s sweeps merged and others' branches", keys.Key(keymap.HomeConfig), keys.Key(keymap.HomeSweep))
-	case errors.Is(err, pool.ErrDirty):
-		return fmt.Errorf("%w — commit, stash, or discard first", err)
-	}
-	return err
-}
-
-func firstLine(s string) string {
-	l, _, _ := strings.Cut(s, "\n")
-	return l
 }

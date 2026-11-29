@@ -24,18 +24,23 @@ type Stake struct {
 	Sessions []Session
 }
 
-// FreeAtOnce reports whether detaching or parking can go ahead without
-// asking: the branch holds no worktree, or its worktree's status has been
-// read without error, shows no uncommitted changes, and no session runs in
-// it.
-func (s Stake) FreeAtOnce() bool {
+// ChangesAtStake reports whether freeing the branch may lose uncommitted
+// changes: its worktree has them, or its status is unread or could not be
+// read, which is never taken for clean.
+func (s Stake) ChangesAtStake() bool {
 	if s.Worktree == "" {
-		return true
+		return false
 	}
-	read := s.Status.Known() && s.Status.Err == ""
-	clean := !s.Status.Dirty
+	unread := !s.Status.Known() || s.Status.Err != ""
+	return s.Status.Dirty || unread
+}
+
+// FreeAtOnce reports whether detaching or parking can go ahead without
+// asking: no uncommitted changes are at stake, and no session runs in the
+// branch's worktree.
+func (s Stake) FreeAtOnce() bool {
 	idle := len(s.Sessions) == 0
-	return read && clean && idle
+	return !s.ChangesAtStake() && idle
 }
 
 // RemoveAtOnce reports whether removing can go ahead without asking: freeing

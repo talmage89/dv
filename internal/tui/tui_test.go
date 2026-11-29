@@ -430,7 +430,7 @@ func TestUpgradeNoticeShowsOnceWhenTheInterfaceOpens(t *testing.T) {
 	if screen := assertFrame(t, a); strings.Contains(screen, "copied your settings") {
 		t.Fatalf("a key did not close the notice:\n%s", screen)
 	}
-	if a.modal != nil {
-		t.Fatal("the notice is still open")
+	if _, home := a.top().(*homeScreen); !home {
+		t.Fatalf("the notice is still open: %T", a.top())
 	}
 }

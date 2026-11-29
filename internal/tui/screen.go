@@ -37,36 +37,43 @@ type helpSection struct {
 
 // --- modal ---------------------------------------------------------------------
 
-// modal is a dialog: a prompt drawn over the dimmed screen, which y answers
-// and n cancels, or a page any key closes. A prompt about what an action
-// puts at stake can offer s, stashing uncommitted changes before going
-// ahead.
+// modal is a prompt drawn over the dimmed screen: y goes ahead and n
+// cancels. A prompt about what an action puts at stake can offer s, stashing
+// uncommitted changes before going ahead.
 type modal struct {
 	title   string
-	lines   []string
-	confirm bool
-	danger  bool
+	body    promptBody
 	yesText string
 	onYes   func() tea.Cmd
-	// stake, when set, says what the prompt puts at stake, in place of
-	// lines and danger, so it can change while the prompt is open.
-	stake *stakePrompt
 	// stashText and onStash are the s choice; a prompt without onStash
 	// offers none.
 	stashText string
 	onStash   func() tea.Cmd
-	hang      int // continuation indent for wrapped lines (help sheets)
 }
 
+// promptBody is what a prompt says, which may change while it is open.
+type promptBody interface {
+	lines() []string
+	// danger reports whether going ahead loses something no undo brings
+	// back.
+	danger() bool
+}
+
+// fixedBody is a prompt body that never changes.
+type fixedBody struct {
+	text      []string
+	dangerous bool
+}
+
+func (body fixedBody) lines() []string { return body.text }
+
+func (body fixedBody) danger() bool { return body.dangerous }
+
 func (a *App) confirm(title string, lines []string, danger bool, yesText string, onYes func() tea.Cmd) {
-	a.modal = &modal{title: title, lines: lines, confirm: true, danger: danger, yesText: yesText, onYes: onYes}
+	a.modal = &modal{title: title, body: fixedBody{text: lines, dangerous: danger}, yesText: yesText, onYes: onYes}
 }
 
 func (m *modal) update(a *App, msg tea.KeyPressMsg) tea.Cmd {
-	if !m.confirm {
-		a.modal = nil
-		return nil
-	}
 	switch k := msg.String(); {
 	case keys.Is(k, keymap.ModalYes):
 		a.modal = nil
@@ -82,13 +89,17 @@ func (m *modal) update(a *App, msg tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
-// promptWidth is the widest a prompt's box grows.
-const promptWidth = 62
+const (
+	// promptWidth is the widest a prompt's box grows.
+	promptWidth = 62
+	// promptMargin is the least room left on either side of a prompt's box.
+	promptMargin = 3
+)
 
 // overlay draws the prompt's box over frame, the screen's rows above the
 // message line, dimming them so the prompt stands out.
 func (m *modal) overlay(frame []string, w int) {
-	boxW := min(promptWidth, w-6)
+	boxW := min(promptWidth, w-2*promptMargin)
 	box := m.box(boxW)
 	top := max(1, (len(frame)+2-len(box))/2-1)
 	left := (w - boxW) / 2
@@ -107,7 +118,6 @@ func (m *modal) overlay(frame []string, w int) {
 // top border.
 func (m *modal) box(w int) []string {
 	inner := w - 2
-	lines, _ := m.content(inner - 4)
 	title := " " + truncate(m.title, max(inner-4, 0)) + " "
 	side := func(line string) string {
 		return stMuted.Render("│") + pad(line, inner) + stMuted.Render("│")
@@ -116,56 +126,27 @@ func (m *modal) box(w int) []string {
 		stMuted.Render("╭─") + stBold.Render(title) + stMuted.Render(strings.Repeat("─", max(inner-1-width(title), 0))+"╮"),
 		side(""),
 	}
-	for _, line := range lines {
+	for _, line := range m.content(inner - 4) {
 		out = append(out, side("  "+line))
 	}
 	return append(out, side(""), stMuted.Render("╰"+strings.Repeat("─", inner)+"╯"))
 }
 
-// content is the prompt's lines wrapped to w cells, and whether going ahead
-// loses something no undo brings back.
-func (m *modal) content(w int) ([]string, bool) {
-	lines, danger := m.lines, m.danger
-	if m.stake != nil {
-		lines, danger = m.stake.lines(), m.stake.danger()
-	}
+// content is the prompt's lines wrapped to w cells.
+func (m *modal) content(w int) []string {
 	var wrapped []string
-	for _, line := range lines {
+	for _, line := range m.body.lines() {
 		wrapped = append(wrapped, wrap(line, w)...)
 	}
-	return wrapped, danger
-}
-
-// sheet renders a help sheet as a plain page, like every other screen.
-func (m *modal) sheet(w, h int) string {
-	avail := w - 4
-	var body []string
-	for _, l := range m.lines {
-		if width(l) <= avail || m.hang >= avail {
-			body = append(body, truncate(l, avail))
-			continue
-		}
-		head := ansi.Cut(l, 0, m.hang)
-		for i, part := range wrap(ansi.Cut(l, m.hang, width(l)), avail-m.hang) {
-			if i == 0 {
-				body = append(body, head+part)
-			} else {
-				body = append(body, strings.Repeat(" ", m.hang)+part)
-			}
-		}
-	}
-	return panel("", body, w, h, true)
+	return wrapped
 }
 
 func (m *modal) hints() []hint {
-	if !m.confirm {
-		return []hint{{"any key", "close"}}
-	}
 	yes := m.yesText
 	if yes == "" {
 		yes = "confirm"
 	}
-	if _, danger := m.content(promptWidth); danger {
+	if m.body.danger() {
 		yes = stErr.Render(yes)
 	}
 	hints := []hint{{keys.Key(keymap.ModalYes), yes}}
@@ -173,6 +154,25 @@ func (m *modal) hints() []hint {
 		hints = append(hints, hint{keys.Key(keymap.ModalStash), m.stashText})
 	}
 	return append(hints, hint{keys.Key(keymap.ModalNo), "cancel"})
+}
+
+// --- screens over others ---------------------------------------------------
+
+// overScreen is embedded in a screen that opens over another, such as the
+// help sheet: the screen under it goes on receiving everything but keys, so
+// its background work carries on, and ctrl+c closes it and reaches the
+// screen under it.
+type overScreen struct{}
+
+// under is the screen this one opened over.
+func (overScreen) under(a *App) screen { return a.stack[len(a.stack)-2] }
+
+func (overScreen) interrupt(a *App) tea.Cmd {
+	a.pop()
+	if under, ok := a.top().(interrupter); ok {
+		return under.interrupt(a)
+	}
+	return tea.Quit
 }
 
 // --- toast ---------------------------------------------------------------------
@@ -209,4 +209,5 @@ var (
 	_ initializer    = (*scaleScreen)(nil)
 	_ interrupter    = (*execScreen)(nil)
 	_ interrupter    = (*helpScreen)(nil)
+	_ interrupter    = (*noticeScreen)(nil)
 )

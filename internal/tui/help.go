@@ -10,9 +10,9 @@ import (
 
 // helpScreen lists the keys of the screen it opened over, in sections, two
 // columns side by side where there is room. Any key goes back, except those
-// that scroll a sheet too long for the terminal. The screen under it goes on
-// receiving everything but keys, so its background work carries on.
+// that scroll a sheet too long for the terminal.
 type helpScreen struct {
+	overScreen
 	sections []helpSection
 	offset   int // first visible line
 	lastPage int // the largest offset, as the last view found it
@@ -23,9 +23,14 @@ func (a *App) openHelp() {
 	a.push(&helpScreen{sections: a.top().help()})
 }
 
-// helpTwoColumnsFrom is the width, in columns, from which the help sheet sets
-// its sections in two columns.
-const helpTwoColumnsFrom = 100
+const (
+	// helpTwoColumnsFrom is the width, in columns, from which the help sheet
+	// sets its sections in two columns.
+	helpTwoColumnsFrom = 100
+	// helpKeyColumnMin is the narrowest the column of keys gets, so short
+	// keys line their descriptions up across sections.
+	helpKeyColumnMin = 12
+)
 
 func (s *helpScreen) update(a *App, msg tea.Msg) tea.Cmd {
 	press, ok := msg.(tea.KeyPressMsg)
@@ -38,25 +43,13 @@ func (s *helpScreen) update(a *App, msg tea.Msg) tea.Cmd {
 	case keys.Is(k, keymap.ListUp):
 		s.offset = max(s.offset-1, 0)
 	case keys.Is(k, keymap.ListPageDown):
-		s.offset = min(s.offset+10, s.lastPage)
+		s.offset = min(s.offset+pageStep, s.lastPage)
 	case keys.Is(k, keymap.ListPageUp):
-		s.offset = max(s.offset-10, 0)
+		s.offset = max(s.offset-pageStep, 0)
 	default:
 		a.pop()
 	}
 	return nil
-}
-
-// under is the screen the help sheet opened over.
-func (s *helpScreen) under(a *App) screen { return a.stack[len(a.stack)-2] }
-
-// interrupt closes the sheet and passes ctrl+c to the screen under it.
-func (s *helpScreen) interrupt(a *App) tea.Cmd {
-	a.pop()
-	if under, ok := a.top().(interrupter); ok {
-		return under.interrupt(a)
-	}
-	return tea.Quit
 }
 
 func (s *helpScreen) view(a *App, w, h int) string {
@@ -94,7 +87,7 @@ func splitSections(sections []helpSection, columnW int) (first, second []helpSec
 // helpColumn sets sections in a column w cells wide: each title, then its
 // keys, with descriptions wrapped under themselves.
 func helpColumn(sections []helpSection, w int) []string {
-	keyW := 12
+	keyW := helpKeyColumnMin
 	for _, section := range sections {
 		for _, entry := range section.keys {
 			keyW = max(keyW, width(entry.key)+1)

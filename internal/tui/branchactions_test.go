@@ -29,8 +29,7 @@ func promptText(t *testing.T, a *App) string {
 	if a.modal == nil {
 		t.Fatalf("no prompt is open; toast %+v", a.toast)
 	}
-	lines, _ := a.modal.content(200)
-	return stripANSI(strings.Join(lines, " "))
+	return stripANSI(strings.Join(a.modal.content(200), " "))
 }
 
 // dirtyBranch checks me/work out in dev-1 with one uncommitted change of
@@ -186,7 +185,7 @@ func TestRemoveAsksBeforeCountingAndFillsTheCountIn(t *testing.T) {
 	if prompt := promptText(t, a); !strings.Contains(prompt, "1 commit exists only in this branch and will be lost.") {
 		t.Fatalf("prompt after the count = %q", prompt)
 	}
-	if _, danger := a.modal.content(80); !danger {
+	if !a.modal.body.danger() {
 		t.Fatal("losing a commit is not marked as danger")
 	}
 	finishAction(t, a, press(a, "y"))

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,9 +21,11 @@ import (
 // warnings.
 type logScreen struct {
 	actions []pool.Action
-	err     error // the log could not be read
-	cursor  int
-	offset  int // first visible entry
+	// undone marks each entry of actions that a later entry undid.
+	undone []bool
+	err    error // the log could not be read
+	cursor int
+	offset int // first visible entry
 }
 
 func newLogScreen(a *App) *logScreen {
@@ -39,6 +42,7 @@ func (s *logScreen) reload(a *App) {
 		selected = entry.Time
 	}
 	s.actions, s.err = a.repo.Actions()
+	s.undone = pool.UndoneEntries(s.actions)
 	for i, entry := range s.actions {
 		if entry.Time.Equal(selected) {
 			s.cursor = i
@@ -52,16 +56,6 @@ func (s *logScreen) selected() (pool.Action, bool) {
 		return s.actions[s.cursor], true
 	}
 	return pool.Action{}, false
-}
-
-// undone reports whether a later entry undid entry.
-func (s *logScreen) undone(entry pool.Action) bool {
-	for _, later := range s.actions {
-		if later.Undoes.Equal(entry.Time) && !later.Undoes.IsZero() {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *logScreen) update(a *App, msg tea.Msg) tea.Cmd {
@@ -79,9 +73,9 @@ func (s *logScreen) update(a *App, msg tea.Msg) tea.Cmd {
 	case keys.Is(k, keymap.ListDown):
 		s.cursor = min(s.cursor+1, max(len(s.actions)-1, 0))
 	case keys.Is(k, keymap.ListPageUp):
-		s.cursor = max(s.cursor-10, 0)
+		s.cursor = max(s.cursor-pageStep, 0)
 	case keys.Is(k, keymap.ListPageDown):
-		s.cursor = min(s.cursor+10, max(len(s.actions)-1, 0))
+		s.cursor = min(s.cursor+pageStep, max(len(s.actions)-1, 0))
 	case keys.Is(k, keymap.LogUndo):
 		return s.undo(a)
 	case keys.Is(k, keymap.LogSync):
@@ -101,7 +95,7 @@ func (s *logScreen) undo(a *App) tea.Cmd {
 	case !ok || len(entry.UndoSteps()) == 0:
 		a.notify(levelInfo, "Nothing to undo for this entry")
 		return nil
-	case s.undone(entry):
+	case s.undone[s.cursor]:
 		a.notify(levelInfo, "Already undone")
 		return nil
 	}
@@ -118,11 +112,7 @@ func (s *logScreen) undo(a *App) tea.Cmd {
 			if undone.Worktree != "" {
 				res.touched = []string{undone.Worktree}
 			}
-			kind := pool.ActionCheckout
-			if entry.Kind == pool.ActionRemove {
-				kind = pool.ActionRestore
-			}
-			res.warning = record(repo, pool.Action{Kind: kind, Branch: entry.Branch, Commit: entry.Commit, Worktree: undone.Worktree, Undoes: entry.Time})
+			res.warning = record(repo, entry.UndoEntry(undone))
 			return res
 		},
 		after: func(a *App, _ opResult) tea.Cmd {
@@ -130,27 +120,11 @@ func (s *logScreen) undo(a *App) tea.Cmd {
 			return nil
 		},
 	}
-	if worktree, ok := undoLanding(a, entry); ok {
-		undoStep.edits = []pool.Edit{pool.CheckedOut(entry.Branch, worktree)}
+	checksOutAgain := slices.Contains(entry.UndoSteps(), pool.CheckOutAgain)
+	if slot, free := a.snap.SlotToCheckOutAgain(entry.Worktree, a.statuses, a.sessions); checksOutAgain && free {
+		undoStep.edits = []pool.Edit{pool.CheckedOut(entry.Branch, slot.Path)}
 	}
 	return a.runOp(action{label: "undoing " + string(entry.Kind) + " " + entry.Branch, steps: []step{undoStep}})
-}
-
-// undoLanding is the worktree undoing entry is expected to check its branch
-// out into, judged as the home screen judges a checkout: the worktree the
-// action freed while it looks free, else the next free one.
-func undoLanding(a *App, entry pool.Action) (string, bool) {
-	if entry.Worktree == "" {
-		return "", false
-	}
-	if freed, ok := a.snap.SlotAt(entry.Worktree); ok && freed.Num >= 0 {
-		own := &pool.Snapshot{Slots: []pool.Slot{freed}}
-		if slot, free := own.NextFreeSlot(a.statuses, a.sessions); free {
-			return slot.Path, true
-		}
-	}
-	slot, free := a.snap.NextFreeSlot(a.statuses, a.sessions)
-	return slot.Path, free
 }
 
 // undoneMessage says what undoing entry did.
@@ -258,8 +232,19 @@ func entryTime(at, now time.Time) string {
 	return at.Format("Jan 2006")
 }
 
-// entryTimeWidth fits every form entryTime takes.
-const entryTimeWidth = 9
+// The log's widths and heights.
+const (
+	// entryTimeWidth fits every form entryTime takes.
+	entryTimeWidth = 9
+	// shortCommitWidth fits a commit as pool.ShortCommit abbreviates it.
+	shortCommitWidth = 7
+	// detailLabelWidth fits the labels under the list: undo, stored.
+	detailLabelWidth = 8
+	// footerLabelWidth fits the footer's labels: sync issues, fetch failed.
+	footerLabelWidth = 13
+	// footerLinesMax caps the footer, so the list keeps its room.
+	footerLinesMax = 8
+)
 
 func (s *logScreen) view(a *App, w, h int) string {
 	inner := w - 4
@@ -295,12 +280,14 @@ func (s *logScreen) list(a *App, w, h int) []string {
 		if index >= len(s.actions) {
 			break
 		}
-		lines[i] = s.row(a, s.actions[index], index == s.cursor, now, w)
+		lines[i] = s.row(a, index, now, w)
 	}
 	return lines
 }
 
-func (s *logScreen) row(a *App, entry pool.Action, selected bool, now time.Time, w int) string {
+// row is the entry at index, as the list shows it.
+func (s *logScreen) row(a *App, index int, now time.Time, w int) string {
+	entry, selected, undone := s.actions[index], index == s.cursor, s.undone[index]
 	bar := "  "
 	if selected {
 		bar = selMarker() + " "
@@ -314,16 +301,15 @@ func (s *logScreen) row(a *App, entry pool.Action, selected bool, now time.Time,
 	if name == "" {
 		name = filepath.Base(entry.Worktree)
 	}
-	undone := s.undone(entry)
 	switch {
 	case selected:
 		words = rainbow(words)
 	case undone:
 		words, name = stMuted.Render(words), stMuted.Render(name)
 	}
-	commit := strings.Repeat(" ", 7)
+	commit := strings.Repeat(" ", shortCommitWidth)
 	if entry.Commit != "" {
-		commit = stHash.Render(pad(pool.ShortCommit(entry.Commit), 7))
+		commit = stHash.Render(pad(pool.ShortCommit(entry.Commit), shortCommitWidth))
 	}
 	at := stMuted.Render(fmt.Sprintf("%*s", entryTimeWidth, entryTime(entry.Time, now)))
 	line := bar + at + "  " + commit + "  " + words + name
@@ -345,12 +331,12 @@ func (s *logScreen) detail(w int) []string {
 	if !ok {
 		return []string{"", "", ""}
 	}
-	label := stMuted.Render(pad("undo", 8))
-	indent := strings.Repeat(" ", 8)
+	label := stMuted.Render(pad("undo", detailLabelWidth))
+	indent := strings.Repeat(" ", detailLabelWidth)
 	var lines []string
 	if command := entry.UndoCommand(); command != "" {
 		state := stMuted.Render("   " + keys.Key(keymap.LogUndo) + " runs it")
-		if s.undone(entry) {
+		if s.undone[s.cursor] {
 			state = stMuted.Render("   done")
 		}
 		lines = append(lines, truncate(label+undoWords(entry), w), truncate(indent+command+state, w))
@@ -361,13 +347,13 @@ func (s *logScreen) detail(w int) []string {
 		lines[1] = truncate(lines[1]+stMuted.Render("  · the "+plural(entry.Discarded, "discarded change", "discarded changes")+" cannot come back"), w)
 	}
 	stored, _ := json.Marshal(entry)
-	return append(lines, truncate(stMuted.Render(pad("stored", 8)+string(stored)), w))
+	return append(lines, truncate(stMuted.Render(pad("stored", detailLabelWidth)+string(stored)), w))
 }
 
 // footer is what needs a look besides the log: sync issues, a failed fetch,
 // and keymap warnings.
 func (s *logScreen) footer(a *App, w int) []string {
-	label := func(text string) string { return stMuted.Render(pad(text, 13)) }
+	label := func(text string) string { return stMuted.Render(pad(text, footerLabelWidth)) }
 	issues := a.sortedIssues()
 	var lines []string
 	if len(issues) == 0 {
@@ -388,8 +374,7 @@ func (s *logScreen) footer(a *App, w int) []string {
 	for _, warning := range keys.Warnings {
 		lines = append(lines, truncate(label("keymap")+stWarn.Render(warning), w))
 	}
-	const most = 8
-	return lines[:min(len(lines), most)]
+	return lines[:min(len(lines), footerLinesMax)]
 }
 
 func (s *logScreen) hints(a *App) []hint {

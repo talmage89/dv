@@ -5,15 +5,17 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
-// workEntry is the action log entry an interface records for freeing
-// me/work.
+// workEntry is the action log entry for freeing me/work, stamped now.
 func workEntry(kind ActionKind, freed Freed) Action {
-	return Action{Time: time.Now(), Kind: kind, Branch: "me/work", Commit: freed.Commit, Worktree: freed.Worktree, Stash: freed.Stash}
+	entry := freed.Entry(kind, "me/work")
+	entry.Time = time.Now()
+	return entry
 }
 
 func TestUndoStepsFollowWhatTheActionDid(t *testing.T) {
@@ -38,7 +40,7 @@ func TestUndoStepsFollowWhatTheActionDid(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := c.action.UndoSteps(); !equalSteps(got, c.want) {
+			if got := c.action.UndoSteps(); !slices.Equal(got, c.want) {
 				t.Fatalf("steps = %v, want %v", got, c.want)
 			}
 			if got := c.action.UndoCommand(); got != c.cmd {
@@ -48,16 +50,46 @@ func TestUndoStepsFollowWhatTheActionDid(t *testing.T) {
 	}
 }
 
-func equalSteps(got, want []UndoStep) bool {
-	if len(got) != len(want) {
-		return false
+func TestAnUndoIsRecordedAsARestoreOrACheckout(t *testing.T) {
+	removed := Action{Time: time.Now(), Kind: ActionRemove, Branch: "me/x", Commit: "0123456789", Worktree: "/p/dev-1"}
+	restore := removed.UndoEntry(Undone{Worktree: "/p/dev-2"})
+	if restore.Kind != ActionRestore || restore.Commit != removed.Commit || restore.Worktree != "/p/dev-2" || !restore.Undoes.Equal(removed.Time) {
+		t.Errorf("undoing a remove recorded %+v", restore)
 	}
-	for i := range got {
-		if got[i] != want[i] {
-			return false
-		}
+	detached := Action{Time: time.Now(), Kind: ActionDetach, Branch: "me/x", Worktree: "/p/dev-1"}
+	if checkout := detached.UndoEntry(Undone{Worktree: "/p/dev-1"}); checkout.Kind != ActionCheckout {
+		t.Errorf("undoing a detach recorded %+v", checkout)
 	}
-	return true
+}
+
+func TestUndoneEntriesMarksEveryEntryAnotherUndid(t *testing.T) {
+	detached := Action{Time: time.Unix(100, 5), Kind: ActionDetach, Branch: "me/x", Worktree: "/p/dev-1"}
+	removed := Action{Time: time.Unix(200, 0), Kind: ActionRemove, Branch: "me/y", Commit: "0123456789"}
+	undid := detached.UndoEntry(Undone{Worktree: "/p/dev-1"})
+	undid.Time = time.Unix(300, 0)
+	newestFirst := []Action{undid, removed, detached}
+	if got, want := UndoneEntries(newestFirst), []bool{false, false, true}; !slices.Equal(got, want) {
+		t.Fatalf("undone = %v, want %v", got, want)
+	}
+}
+
+func TestSlotToCheckOutAgainPrefersTheWorktreeTheActionFreed(t *testing.T) {
+	clean := Status{CheckedAt: time.Now()}
+	snap := &Snapshot{
+		Main:  Slot{Path: "/p/main", Num: -1, Main: true, Branch: "main"},
+		Slots: []Slot{{Path: "/p/dev-1", Num: 1}, {Path: "/p/dev-2", Num: 2}},
+	}
+	statuses := map[string]Status{"/p/dev-1": clean, "/p/dev-2": clean}
+	if slot, free := snap.SlotToCheckOutAgain("/p/dev-2", statuses, nil); !free || slot.Path != "/p/dev-2" {
+		t.Errorf("with the freed worktree free: %s, %v", slot.Path, free)
+	}
+	busy := map[string][]Session{"/p/dev-2": {{Activity: ActivityIdle}}}
+	if slot, free := snap.SlotToCheckOutAgain("/p/dev-2", statuses, busy); !free || slot.Path != "/p/dev-1" {
+		t.Errorf("with a session in the freed worktree: %s, %v", slot.Path, free)
+	}
+	if slot, free := snap.SlotToCheckOutAgain("/p/main", statuses, nil); !free || slot.Path != "/p/dev-1" {
+		t.Errorf("for the main worktree: %s, %v", slot.Path, free)
+	}
 }
 
 // Undoing a stashing detach checks the branch out again in the worktree it

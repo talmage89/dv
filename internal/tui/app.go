@@ -183,7 +183,7 @@ func newApp(ctx context.Context, cfg *config.Config, repo *pool.Repo, opts Optio
 	a.pruneCache()
 	a.stack = []screen{newHome()}
 	if len(opts.Notice) > 0 {
-		a.modal = &modal{title: "upgrade", lines: opts.Notice}
+		a.stack = append(a.stack, &noticeScreen{lines: opts.Notice})
 	}
 	return a, nil
 }
@@ -369,7 +369,7 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case stepDoneMsg:
 		return a, a.stepDone(msg)
 	case commitsCountedMsg:
-		msg.stake.counted(msg.count, msg.err)
+		msg.prompt.counted(msg.count, msg.err)
 		return a, nil
 	case quitHeldMsg:
 		a.quitting, a.modal = true, nil
@@ -430,34 +430,28 @@ func (a *App) View() tea.View {
 	return v
 }
 
-// frame lays the screen out in fixed rows: the header and a blank row at the
-// top, the message and activity line and the key hints on the bottom two
-// rows, and the screen's content between them. Nothing the content does
-// moves the header or the bottom rows.
+// frameRows are the rows the frame keeps for itself: the header and a blank
+// row at the top, the message and activity line and the key hints at the
+// bottom.
+const frameRows = 4
+
+// frame lays the screen out in fixed rows, the screen's content between the
+// frame's own. Nothing the content does moves the header or the bottom rows.
+// A prompt dims everything above the message line.
 func (a *App) frame() string {
-	bodyH := a.h - 4
-	var body string
-	if a.modal != nil && !a.modal.confirm {
-		body = a.modal.sheet(a.w, bodyH)
-	} else {
-		body = a.top().view(a, a.w, bodyH)
-	}
-	lines := strings.Split(body, "\n")
+	lines := strings.Split(a.top().view(a, a.w, a.h-frameRows), "\n")
 	out := make([]string, 0, a.h)
 	out = append(out, a.renderHeader(a.w), "")
-	for i := range bodyH {
-		line := ""
-		if i < len(lines) {
-			line = lines[i]
-		}
-		out = append(out, line)
+	for i := range a.h - frameRows {
+		out = append(out, at(lines, i))
 	}
 	out = append(out, a.renderStatus(a.w), renderHints(a.hints(), a.w))
-	for i, l := range out {
-		out[i] = pad(l, a.w)
+	for i, line := range out {
+		out[i] = pad(line, a.w)
 	}
-	if a.modal != nil && a.modal.confirm {
-		a.modal.overlay(out[:len(out)-2], a.w)
+	if a.modal != nil {
+		aboveMessageLine := out[:len(out)-2]
+		a.modal.overlay(aboveMessageLine, a.w)
 	}
 	return strings.Join(out, "\n")
 }
@@ -481,11 +475,9 @@ func (a *App) renderHeader(w int) string {
 	if t, ok := a.top().(titled); ok && t.title() != "" {
 		title += stMuted.Render("  ›  ") + t.title()
 	}
-	if a.modal != nil && !a.modal.confirm {
-		title += stMuted.Render("  ›  ") + a.modal.title
-	}
+	const gap = 4 // between the breadcrumb and the counts
 	inner := w - 4
-	line := spread(title, a.counts(inner-width(title)-4), inner)
+	line := spread(title, a.counts(inner-width(title)-gap), inner)
 	return "  " + pad(line, inner) + "  "
 }
 
@@ -528,29 +520,6 @@ func (a *App) counts(maxWidth int) string {
 		}
 	}
 	return ""
-}
-
-// attention names what about the context needs a look before going on: the
-// main worktree off its usual branch or holding changes, and a shell that
-// dv cannot change the directory of.
-func (a *App) attention() string {
-	var notes []string
-	base := shortRef(a.repo.Base)
-	st := a.statuses[a.snap.Main.Path]
-	switch {
-	case a.snap.Main.Branch != base:
-		label := a.snap.Main.Branch
-		if label == "" {
-			label = "detached"
-		}
-		notes = append(notes, stMuted.Render("main worktree on ")+label)
-	case st.Dirty:
-		notes = append(notes, stMuted.Render("main worktree has changes"))
-	}
-	if !a.opts.CanCD {
-		notes = append(notes, stWarn.Render("no shell integration"))
-	}
-	return strings.Join(notes, stMuted.Render("  ·  "))
 }
 
 // renderStatus draws the line above the key hints: a toast if one is showing,
@@ -612,16 +581,17 @@ func (a *App) notify(lvl level, text string) {
 
 // open quits the TUI, asking the shell to change into path.
 func (a *App) open(path string) tea.Cmd {
-	if a.cannotOpen() {
+	if a.refuseWithoutShellIntegration() {
 		return nil
 	}
 	a.exit, a.cdTarget = ExitCD, path
 	return tea.Quit
 }
 
-// cannotOpen says so when dv runs without the shell integration, which it
-// needs to change the shell's directory.
-func (a *App) cannotOpen() bool {
+// refuseWithoutShellIntegration says so and reports true when dv runs
+// without the shell integration, which it needs to change the shell's
+// directory.
+func (a *App) refuseWithoutShellIntegration() bool {
 	if a.opts.CanCD {
 		return false
 	}

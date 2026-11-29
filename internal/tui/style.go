@@ -53,6 +53,10 @@ const (
 
 	// lightOnLight is every hue palette's lightness on a light background.
 	lightOnLight = 0.52
+	// A sheen's lightness runs from its trough to its crest: up toward white
+	// on a dark background, down toward black on a light one.
+	sheenDarkTrough, sheenDarkCrest   = 0.64, 0.98
+	sheenLightTrough, sheenLightCrest = 0.56, 0.14
 )
 
 // palette is one wave of colors for the selection gradient.
@@ -76,13 +80,13 @@ var palettes = map[string]palette{
 func (p palette) color(u float64, darkBackground bool) colorful.Color {
 	wave := math.Cos(2 * math.Pi * u)
 	if p.sheen {
-		crest := (1 + wave) / 2
-		peak := crest * crest * crest
-		lightness := 0.64 + 0.34*peak
+		height := (1 + wave) / 2
+		peak := height * height * height // narrows the bright part to a glint
+		trough, crest := sheenDarkTrough, sheenDarkCrest
 		if !darkBackground {
-			lightness = 0.56 - 0.42*peak
+			trough, crest = sheenLightTrough, sheenLightCrest
 		}
-		return colorful.OkLch(lightness, p.chroma, p.hue).Clamped()
+		return colorful.OkLch(trough+(crest-trough)*peak, p.chroma, p.hue).Clamped()
 	}
 	lightness := p.lightness
 	if !darkBackground {

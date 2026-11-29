@@ -2,12 +2,11 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -27,84 +26,95 @@ type freeing struct {
 	kind  pool.ActionKind
 	title string // names the action in its prompt: "detach"
 	verb  string // marks the row while git works: "detaching"
+	done  string // starts the message once it is done: "Detached"
+	// edit shows the pool as the action leaves it.
+	edit func(branch string) pool.Edit
+	// free does the git work.
+	free func(repo *pool.Repo, ctx context.Context, branch string, changes pool.Changes) (pool.Freed, error)
 }
 
 var (
-	detaching = freeing{kind: pool.ActionDetach, title: "detach", verb: "detaching"}
-	parking   = freeing{kind: pool.ActionPark, title: "park", verb: "parking"}
-	removing  = freeing{kind: pool.ActionRemove, title: "remove", verb: "removing"}
+	detaching = freeing{kind: pool.ActionDetach, title: "detach", verb: "detaching", done: "Detached",
+		edit: pool.Detached, free: (*pool.Repo).Detach}
+	parking = freeing{kind: pool.ActionPark, title: "park", verb: "parking", done: "Parked",
+		edit: pool.Parked, free: (*pool.Repo).Park}
+	removing = freeing{kind: pool.ActionRemove, title: "remove", verb: "removing", done: "Removed",
+		edit: pool.Removed, free: (*pool.Repo).Remove}
 )
 
-// free runs act on b, at once when nothing is at stake, otherwise once the
-// person answers a prompt naming what is.
-func (h *homeScreen) free(a *App, act freeing, b *pool.Branch) tea.Cmd {
-	if b.Worktree != "" && b.Worktree == a.snap.Main.Path {
-		a.notify(levelWarn, b.Name+" is checked out in the main worktree")
+// free runs act on branch, at once when nothing is at stake, otherwise once
+// the person answers a prompt naming what is.
+func free(a *App, act freeing, branch *pool.Branch) tea.Cmd {
+	inMain := branch.Worktree != "" && branch.Worktree == a.snap.Main.Path
+	if inMain {
+		a.notify(levelWarn, branch.Name+" is checked out in the main worktree")
 		return nil
 	}
-	prompt := &stakePrompt{act: act, branch: b.Name, base: a.repo.Base, stake: a.stakeOf(b)}
+	prompt := &stakePrompt{act: act, branch: branch.Name, base: a.repo.Base, stake: stakeOf(a, branch)}
 	var count tea.Cmd
-	if act == removing {
-		bound, bounded := a.repo.OnlyOnBranchAtMost(a.snap, b.Name)
-		prompt.commits = commitsStake{counting: !bounded || bound > 0, count: bound, bounded: bounded}
+	if act.kind == pool.ActionRemove {
+		bound, bounded := a.repo.OnlyOnBranchAtMost(a.snap, branch.Name)
+		prompt.commits = &commitsStake{counting: !bounded || bound > 0, bounded: bounded, count: bound}
 		if prompt.commits.counting {
-			count = countCommitsOnlyOn(a.ctx, a.repo, a.snap, b.Name, prompt)
+			count = countCommitsOnlyOn(a.ctx, a.repo, a.snap, branch.Name, prompt)
 		}
 	}
 	if !prompt.asks() {
-		return a.runOp(freeAction(a, act, b, pool.RefuseChanges))
+		return a.runOp(freeAction(a, act, branch, pool.RefuseChanges))
 	}
 	a.modal = &modal{
 		title:   act.title,
-		confirm: true,
+		body:    prompt,
 		yesText: act.title,
-		stake:   prompt,
-		onYes:   func() tea.Cmd { return a.runOp(freeAction(a, act, b, prompt.yesChanges())) },
+		onYes:   func() tea.Cmd { return a.runOp(freeAction(a, act, branch, prompt.yesChanges())) },
 	}
-	if prompt.offersStash() {
+	if prompt.stake.ChangesAtStake() {
 		a.modal.stashText = "stash and " + act.title
-		a.modal.onStash = func() tea.Cmd { return a.runOp(freeAction(a, act, b, pool.StashChanges)) }
+		a.modal.onStash = func() tea.Cmd { return a.runOp(freeAction(a, act, branch, pool.StashChanges)) }
 	}
 	return count
 }
 
-// stakeOf is what freeing b puts at stake, as the screen last read it: its
-// worktree's status and sessions. The count of commits only on b is left
-// to the caller.
-func (a *App) stakeOf(b *pool.Branch) pool.Stake {
-	stake := pool.Stake{Worktree: b.Worktree}
-	if b.Worktree != "" {
-		stake.Status = a.statuses[b.Worktree]
-		stake.Sessions = a.sessions[b.Worktree]
+// stakeOf is what freeing branch puts at stake, as the screen last read it:
+// its worktree's status and sessions. The count of commits only on branch is
+// left to the caller.
+func stakeOf(a *App, branch *pool.Branch) pool.Stake {
+	stake := pool.Stake{Worktree: branch.Worktree}
+	if branch.Worktree != "" {
+		stake.Status = a.statuses[branch.Worktree]
+		stake.Sessions = a.sessions[branch.Worktree]
 	}
 	return stake
 }
 
-// stakePrompt is what a prompt to detach, park or remove a branch names.
+// stakePrompt is what a prompt to detach, park or remove a branch names. It
+// is the prompt's body, and changes once the commits are counted.
 type stakePrompt struct {
-	act     freeing
-	branch  string
-	base    string // where freeing leaves the worktree, and a session in it
-	stake   pool.Stake
-	commits commitsStake // removing only
+	act    freeing
+	branch string
+	base   string // where freeing leaves the worktree, and a session in it
+	stake  pool.Stake
+	// commits is what removing would lose; nil for detach and park, which
+	// keep the branch.
+	commits *commitsStake
 }
 
-// commitsStake is what the prompt knows of the commits only on the branch,
-// which removing it loses. While dv counts them in the background, count is
-// an upper bound if bounded.
+// commitsStake is what a prompt knows of the commits only on the branch.
+// While dv counts them in the background, count is an upper bound if
+// bounded.
 type commitsStake struct {
 	counting bool
-	count    int
 	bounded  bool
+	count    int
 	err      error // the count failed
 }
 
 // commitsCountedMsg brings the count of commits only on a branch to the
 // prompt that asked for it.
 type commitsCountedMsg struct {
-	stake *stakePrompt
-	count int
-	err   error
+	prompt *stakePrompt
+	count  int
+	err    error
 }
 
 // countCommitsOnlyOn counts, in the background, the commits on branch that
@@ -112,37 +122,25 @@ type commitsCountedMsg struct {
 func countCommitsOnlyOn(ctx context.Context, repo *pool.Repo, snap *pool.Snapshot, branch string, prompt *stakePrompt) tea.Cmd {
 	return func() tea.Msg {
 		stake, err := repo.Stake(ctx, snap, branch, nil, nil)
-		return commitsCountedMsg{stake: prompt, count: stake.OnlyOnBranch, err: err}
+		return commitsCountedMsg{prompt: prompt, count: stake.OnlyOnBranch, err: err}
 	}
 }
 
 // counted takes the count of commits only on the branch.
 func (p *stakePrompt) counted(count int, err error) {
-	p.commits = commitsStake{count: count, err: err}
+	p.commits = &commitsStake{count: count, err: err}
 }
 
 // asks reports whether anything is at stake, so going ahead needs asking.
 func (p *stakePrompt) asks() bool {
-	if p.act == removing {
-		return !p.stake.FreeAtOnce() || p.commits.counting || p.commits.count > 0
-	}
-	return !p.stake.FreeAtOnce()
+	commitsMayBeLost := p.commits != nil && (p.commits.counting || p.commits.count > 0)
+	return !p.stake.FreeAtOnce() || commitsMayBeLost
 }
-
-// changesAtStake reports whether the worktree has uncommitted changes, or
-// may have: its status is unread, or could not be read.
-func (p *stakePrompt) changesAtStake() bool {
-	status := p.stake.Status
-	return p.stake.Worktree != "" && (status.Dirty || !status.Known() || status.Err != "")
-}
-
-// offersStash reports whether the prompt offers to stash changes first.
-func (p *stakePrompt) offersStash() bool { return p.changesAtStake() }
 
 // yesChanges is what y does with uncommitted changes: it discards them only
 // when the prompt said it would.
 func (p *stakePrompt) yesChanges() pool.Changes {
-	if p.changesAtStake() {
+	if p.stake.ChangesAtStake() {
 		return pool.DiscardChanges
 	}
 	return pool.RefuseChanges
@@ -152,23 +150,20 @@ func (p *stakePrompt) yesChanges() pool.Changes {
 // may.
 func (p *stakePrompt) danger() bool {
 	commits := p.commits
-	return p.act == removing && (commits.count > 0 || commits.err != nil || (commits.counting && !commits.bounded))
+	if commits == nil {
+		return false
+	}
+	countUnbounded := commits.counting && !commits.bounded
+	return commits.count > 0 || commits.err != nil || countUnbounded
 }
 
 // lines are the prompt's body: the branch, then each thing at stake.
 func (p *stakePrompt) lines() []string {
 	lines := []string{stBold.Render(p.branch)}
-	add := func(line string) { lines = append(lines, "", line) }
-	if p.act == removing {
-		if line := p.commitsLine(); line != "" {
-			add(line)
+	for _, line := range []string{p.commitsLine(), p.changesLine(), p.sessionsLine()} {
+		if line != "" {
+			lines = append(lines, "", line)
 		}
-	}
-	if line := p.changesLine(); line != "" {
-		add(line)
-	}
-	if line := p.sessionsLine(); line != "" {
-		add(line)
 	}
 	return lines
 }
@@ -176,6 +171,8 @@ func (p *stakePrompt) lines() []string {
 func (p *stakePrompt) commitsLine() string {
 	commits := p.commits
 	switch {
+	case commits == nil:
+		return ""
 	case commits.err != nil:
 		return stErr.Render("dv could not count the commits only in this branch (" + firstLine(commits.err.Error()) + "); removing it loses any there are.")
 	case commits.counting && commits.bounded:
@@ -215,13 +212,13 @@ func (p *stakePrompt) sessionsLine() string {
 	}
 	worktree := filepath.Base(p.stake.Worktree)
 	foremost, _ := sessionSummary(sessions)
-	moving := strings.ToUpper(p.act.verb[:1]) + p.act.verb[1:]
-	if p.act == removing {
+	if p.act.kind == pool.ActionRemove {
 		if len(sessions) == 1 {
 			return "A " + runtimeName(foremost) + " session in " + worktree + " moves to " + p.base + "."
 		}
 		return fmt.Sprintf("%d sessions in %s move to %s.", len(sessions), worktree, p.base)
 	}
+	moving := strings.ToUpper(p.act.verb[:1]) + p.act.verb[1:]
 	doing := string(foremost.Activity)
 	if foremost.Activity == pool.ActivityWaiting {
 		doing = "waiting for you"
@@ -232,52 +229,29 @@ func (p *stakePrompt) sessionsLine() string {
 	return fmt.Sprintf("%d sessions run in %s, one %s. %s moves them to %s.", len(sessions), worktree, doing, moving, p.base)
 }
 
-// runtimeName is the name of a session's runtime as a sentence shows it.
-func runtimeName(session pool.Session) string {
-	first, size := utf8.DecodeRuneInString(session.Runtime)
-	if first == utf8.RuneError {
-		return "agent"
-	}
-	return string(unicode.ToUpper(first)) + session.Runtime[size:]
-}
-
-// freeAction is act on b, doing changes with uncommitted changes, as an
+// freeAction is act on branch, doing changes with uncommitted changes, as an
 // action for the runner: the screen shows its result at once, and its work
 // records what it did in the action log.
-func freeAction(a *App, act freeing, b *pool.Branch, changes pool.Changes) action {
-	name, worktree, repo := b.Name, b.Worktree, a.repo
+func freeAction(a *App, act freeing, branch *pool.Branch, changes pool.Changes) action {
+	name, worktree, repo := branch.Name, branch.Worktree, a.repo
 	freeStep := step{
-		row:  name,
-		verb: act.verb,
+		row:   name,
+		verb:  act.verb,
+		edits: []pool.Edit{act.edit(name)},
 		work: func(ctx context.Context) opResult {
 			var res opResult
 			if worktree != "" {
 				res.touched = []string{worktree}
 			}
-			freed, err := freeBranch(ctx, repo, act, name, changes)
+			freed, err := act.free(repo, ctx, name, changes)
 			if err != nil {
 				res.err = friendly(err)
 				return res
 			}
 			res.toast = freedMessage(act, name, freed)
-			res.warning = joinWarnings(gitWarning(freed.Warning), record(repo, pool.Action{
-				Kind:      act.kind,
-				Branch:    name,
-				Commit:    freed.Commit,
-				Worktree:  freed.Worktree,
-				Stash:     freed.Stash,
-				Discarded: freed.Discarded,
-			}))
+			res.warning = joinWarnings(gitWarning(freed.Warning), record(repo, freed.Entry(act.kind, name)))
 			return res
 		},
-	}
-	switch act {
-	case detaching:
-		freeStep.edits = []pool.Edit{pool.Detached(name)}
-	case parking:
-		freeStep.edits = []pool.Edit{pool.Parked(name)}
-	case removing:
-		freeStep.edits = []pool.Edit{pool.Removed(name)}
 	}
 	if worktree != "" && changes != pool.RefuseChanges {
 		freeStep.statuses = map[string]pool.Status{worktree: {CheckedAt: time.Now()}}
@@ -285,29 +259,11 @@ func freeAction(a *App, act freeing, b *pool.Branch, changes pool.Changes) actio
 	return action{label: act.verb + " " + name, steps: []step{freeStep}}
 }
 
-// freeBranch does act's git work.
-func freeBranch(ctx context.Context, repo *pool.Repo, act freeing, branch string, changes pool.Changes) (pool.Freed, error) {
-	switch act {
-	case parking:
-		return repo.Park(ctx, branch, changes)
-	case removing:
-		return repo.Remove(ctx, branch, changes)
-	}
-	return repo.Detach(ctx, branch, changes)
-}
-
 // freedMessage says what act did to branch, and where any changes went.
 func freedMessage(act freeing, branch string, freed pool.Freed) string {
-	var text string
-	switch act {
-	case detaching:
-		text = "Detached " + branch
-	case parking:
-		text = "Parked " + branch
-	case removing:
-		text = "Removed " + branch
-	}
-	if freed.Worktree != "" && act != removing {
+	text := act.done + " " + branch
+	keptBranch := act.kind != pool.ActionRemove
+	if freed.Worktree != "" && keptBranch {
 		text += "; " + filepath.Base(freed.Worktree) + " is free"
 	}
 	return text + changesNote(freed)
@@ -344,19 +300,19 @@ func joinWarnings(warnings ...string) string {
 	return strings.Join(said, "; ")
 }
 
-// record appends action to the action log, stamped now, and returns what to
+// record appends entry to the action log, stamped now, and returns what to
 // warn when it could not.
-func record(repo *pool.Repo, action pool.Action) string {
-	action.Time = time.Now()
-	if err := repo.RecordAction(action); err != nil {
+func record(repo *pool.Repo, entry pool.Action) string {
+	entry.Time = time.Now()
+	if err := repo.RecordAction(entry); err != nil {
 		return "dv could not record it in the action log: " + err.Error()
 	}
 	return ""
 }
 
-// unpark takes b's park mark off at once.
-func unpark(a *App, b *pool.Branch) tea.Cmd {
-	name, repo := b.Name, a.repo
+// unpark takes branch's park mark off at once.
+func unpark(a *App, branch *pool.Branch) tea.Cmd {
+	name, commit, repo := branch.Name, branch.Commit, a.repo
 	unparkStep := step{
 		row:   name,
 		verb:  "unparking",
@@ -367,7 +323,7 @@ func unpark(a *App, b *pool.Branch) tea.Cmd {
 			}
 			return opResult{
 				toast:   "Unparked " + name + " (search to find it)",
-				warning: record(repo, pool.Action{Kind: pool.ActionUnpark, Branch: name, Commit: b.Commit}),
+				warning: record(repo, pool.Action{Kind: pool.ActionUnpark, Branch: name, Commit: commit}),
 			}
 		},
 	}
@@ -389,4 +345,15 @@ func checkoutWork(repo *pool.Repo, branch, toast string) func(ctx context.Contex
 		}
 		return done
 	}
+}
+
+// friendly rewrites pool errors into what to do about them.
+func friendly(err error) error {
+	switch {
+	case errors.Is(err, pool.ErrNoFreeSlot):
+		return fmt.Errorf("no free worktree — %s adds more in config, or %s sweeps merged and others' branches", keys.Key(keymap.HomeConfig), keys.Key(keymap.HomeSweep))
+	case errors.Is(err, pool.ErrDirty):
+		return fmt.Errorf("%w — commit, stash, or discard first", err)
+	}
+	return err
 }

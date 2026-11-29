@@ -45,11 +45,11 @@ const (
 )
 
 type sweepItem struct {
-	c      pool.SweepCandidate
-	chosen bool
-	stash  bool // stash the worktree's changes rather than discard them
-	state  sweepItemState
-	note   string // once swept, what sweeping did; once failed, why
+	candidate pool.SweepCandidate
+	chosen    bool
+	stash     bool // stash the worktree's changes rather than discard them
+	state     sweepItemState
+	note      string // once swept, what sweeping did; once failed, why
 }
 
 type sweepItemState int
@@ -63,7 +63,7 @@ const (
 
 // open reports whether the item still waits for the person: not swept,
 // not being swept, and allowed to be.
-func (it *sweepItem) open() bool { return it.state == itemWaiting && it.c.Selectable() }
+func (item *sweepItem) open() bool { return item.state == itemWaiting && item.candidate.Selectable() }
 
 // sweepCloseDelay is how long the screen stays once the work has ended and
 // nothing is left to choose.
@@ -72,8 +72,8 @@ const sweepCloseDelay = 3 * time.Second
 type (
 	sweepFetchMsg struct{ err error }
 	sweepListMsg  struct {
-		cands []pool.SweepCandidate
-		err   error
+		candidates []pool.SweepCandidate
+		err        error
 	}
 	// sweepCloseMsg says the countdown it numbers may have run out.
 	sweepCloseMsg struct{ countdown int }
@@ -114,8 +114,8 @@ func (s *sweepScreen) fetched(a *App, err error) tea.Cmd {
 	s.phase = sweepListing
 	repo, ctx := a.repo, s.ctx
 	return tea.Batch(a.reloadSnapshot(), func() tea.Msg {
-		cands, err := repo.SweepCandidates(ctx)
-		return sweepListMsg{cands: cands, err: err}
+		candidates, err := repo.SweepCandidates(ctx)
+		return sweepListMsg{candidates: candidates, err: err}
 	})
 }
 
@@ -130,8 +130,8 @@ func (s *sweepScreen) listed(a *App, msg sweepListMsg) tea.Cmd {
 		s.err = msg.err.Error()
 		return nil
 	}
-	for _, c := range msg.cands {
-		s.items = append(s.items, sweepItem{c: c, chosen: c.DefaultSelected()})
+	for _, candidate := range msg.candidates {
+		s.items = append(s.items, sweepItem{candidate: candidate, chosen: candidate.DefaultSelected()})
 	}
 	if len(s.items) == 0 {
 		return s.countDown()
@@ -188,7 +188,7 @@ func (s *sweepScreen) key(a *App, k string) tea.Cmd {
 			item.chosen = !item.chosen
 		}
 	case keys.Is(k, keymap.ListStash):
-		if item.open() && item.c.Status.Dirty {
+		if item.open() && item.candidate.Status.Dirty {
 			item.stash = !item.stash
 			item.chosen = item.chosen || item.stash
 		}
@@ -233,21 +233,21 @@ func (s *sweepScreen) leave(a *App) {
 // end forgets the sweep, saying what it did and kept.
 func (s *sweepScreen) end(a *App) {
 	a.sweep = nil
-	if text, lvl := s.summary(); text != "" {
+	if lvl, text := s.summary(); text != "" {
 		a.notify(lvl, text)
 	}
 }
 
 // summary says what the sweep did and kept for later.
-func (s *sweepScreen) summary() (string, level) {
+func (s *sweepScreen) summary() (level, string) {
 	if s.err != "" && len(s.items) == 0 {
-		return "", levelInfo
+		return levelInfo, ""
 	}
 	swept, failed, kept := s.counts()
 	var parts []string
 	switch {
 	case len(s.items) == 0:
-		return "Nothing to sweep", levelInfo
+		return levelInfo, "Nothing to sweep"
 	case swept > 0:
 		parts = append(parts, "Swept "+plural(swept, "branch", "branches"))
 	}
@@ -263,15 +263,15 @@ func (s *sweepScreen) summary() (string, level) {
 		}
 	}
 	if failed > 0 {
-		return strings.Join(parts, "; "), levelError
+		return levelError, strings.Join(parts, "; ")
 	}
-	return strings.Join(parts, "; "), levelInfo
+	return levelInfo, strings.Join(parts, "; ")
 }
 
 // counts tallies the items swept, failed, and left unswept.
 func (s *sweepScreen) counts() (swept, failed, kept int) {
-	for _, it := range s.items {
-		switch it.state {
+	for _, item := range s.items {
+		switch item.state {
 		case itemSwept:
 			swept++
 		case itemFailed:
@@ -285,8 +285,8 @@ func (s *sweepScreen) counts() (swept, failed, kept int) {
 
 // working reports whether any item is being swept.
 func (s *sweepScreen) working() bool {
-	for _, it := range s.items {
-		if it.state == itemSweeping {
+	for _, item := range s.items {
+		if item.state == itemSweeping {
 			return true
 		}
 	}
@@ -310,9 +310,9 @@ func (s *sweepScreen) sweepChosen(a *App) tea.Cmd {
 	var chosen []*sweepItem
 	var steps []step
 	for i := range s.items {
-		if it := &s.items[i]; it.open() && it.chosen {
-			chosen = append(chosen, it)
-			steps = append(steps, s.sweepStep(a, it))
+		if item := &s.items[i]; item.open() && item.chosen {
+			chosen = append(chosen, item)
+			steps = append(steps, s.sweepStep(a, item))
 		}
 	}
 	if len(steps) == 0 {
@@ -325,8 +325,8 @@ func (s *sweepScreen) sweepChosen(a *App) tea.Cmd {
 	if cmd == nil {
 		return nil // refused: another action is at work on one of them
 	}
-	for _, it := range chosen {
-		it.state = itemSweeping
+	for _, item := range chosen {
+		item.state = itemSweeping
 	}
 	s.closeAt = time.Time{}
 	return cmd
@@ -337,7 +337,7 @@ func (s *sweepScreen) sweepChosen(a *App) tea.Cmd {
 // only while it stays clean, so changes made since the sweep read it are
 // never discarded.
 func (s *sweepScreen) sweepStep(a *App, item *sweepItem) step {
-	candidate, repo := item.c, a.repo
+	candidate, repo := item.candidate, a.repo
 	changes := pool.RefuseChanges
 	switch {
 	case candidate.Status.Dirty && item.stash:
@@ -345,9 +345,9 @@ func (s *sweepScreen) sweepStep(a *App, item *sweepItem) step {
 	case candidate.Status.Dirty:
 		changes = pool.DiscardChanges
 	}
-	kind, verb := pool.ActionDetach, "freeing"
+	kind, verb, edit := pool.ActionDetach, "freeing", pool.Detached
 	if candidate.Gone {
-		kind, verb = pool.ActionRemove, "removing"
+		kind, verb, edit = pool.ActionRemove, "removing", pool.Removed
 	}
 	// note is what sweeping did, which the work leaves for the row; the
 	// step's report reaches the screen only after the work has written it.
@@ -355,6 +355,7 @@ func (s *sweepScreen) sweepStep(a *App, item *sweepItem) step {
 	swept := step{
 		row:         candidate.Branch,
 		verb:        verb,
+		edits:       []pool.Edit{edit(candidate.Branch)},
 		independent: true,
 		work: func(ctx context.Context) opResult {
 			var res opResult
@@ -367,15 +368,9 @@ func (s *sweepScreen) sweepStep(a *App, item *sweepItem) step {
 				return res
 			}
 			note = sweptNote(candidate, freed)
-			res.warning = joinWarnings(gitWarning(freed.Warning), record(repo, pool.Action{
-				Kind:      kind,
-				By:        pool.ActionSweep,
-				Branch:    candidate.Branch,
-				Commit:    freed.Commit,
-				Worktree:  freed.Worktree,
-				Stash:     freed.Stash,
-				Discarded: freed.Discarded,
-			}))
+			entry := freed.Entry(kind, candidate.Branch)
+			entry.By = pool.ActionSweep
+			res.warning = joinWarnings(gitWarning(freed.Warning), record(repo, entry))
 			if res.warning != "" {
 				res.warning = candidate.Branch + ": " + res.warning
 			}
@@ -388,11 +383,6 @@ func (s *sweepScreen) sweepStep(a *App, item *sweepItem) step {
 			}
 			return nil
 		},
-	}
-	if candidate.Gone {
-		swept.edits = []pool.Edit{pool.Removed(candidate.Branch)}
-	} else {
-		swept.edits = []pool.Edit{pool.Detached(candidate.Branch)}
 	}
 	if changes != pool.RefuseChanges {
 		swept.statuses = map[string]pool.Status{candidate.Worktree: {CheckedAt: time.Now()}}
@@ -451,217 +441,3 @@ func (s *sweepScreen) closeDue(a *App, msg sweepCloseMsg) tea.Cmd {
 	s.end(a)
 	return nil
 }
-
-// --- view ----------------------------------------------------------------------
-
-func (s *sweepScreen) view(a *App, w, h int) string {
-	inner := w - 4
-	var lines []string
-	if s.err != "" {
-		lines = append(lines, wrap(stWarn.Render(s.err), inner)...)
-		lines = append(lines, "")
-	}
-	switch {
-	case s.phase == sweepFetching:
-		lines = append(lines, a.spinner.View()+" "+stMuted.Render("Fetching origin to see which branches were deleted…"))
-		return gutter(lines, w, h)
-	case s.phase == sweepListing:
-		lines = append(lines, a.spinner.View()+" "+stMuted.Render("Checking branches…"))
-		return gutter(lines, w, h)
-	case len(s.items) == 0 && s.err != "":
-		return gutter(lines, w, h)
-	case len(s.items) == 0:
-		lines = append(lines, "Nothing to sweep.",
-			stMuted.Render("No local branch was deleted on origin, and every checked-out branch has a commit of yours."))
-		if !s.closeAt.IsZero() {
-			lines = append(lines, "", stMuted.Render(s.closingIn()))
-		}
-		return gutter(lines, w, h)
-	}
-	lines = append(lines, stMuted.Render(s.progress()), "")
-	var list []string
-	cursorLine := 0
-	nameW := s.nameWidth()
-	for i := range s.items {
-		it := &s.items[i]
-		if i == 0 || it.c.Gone != s.items[i-1].c.Gone {
-			if i > 0 {
-				list = append(list, "")
-			}
-			if it.c.Gone {
-				list = append(list, stMuted.Render("Deleted on origin, usually after a merge. Sweeping removes the local branch."))
-			} else {
-				list = append(list, stMuted.Render("Branches with no commit of yours. Sweeping frees the worktree and keeps the branch."))
-			}
-		}
-		if i == s.cursor {
-			cursorLine = len(list)
-		}
-		list = append(list, truncate(s.row(a, it, i == s.cursor, nameW), inner))
-	}
-	listH := max(h-len(lines), 1)
-	start := 0
-	if cursorLine >= listH {
-		start = cursorLine - listH + 1
-	}
-	lines = append(lines, list[start:min(len(list), start+listH)]...)
-	return gutter(lines, w, h)
-}
-
-// progress is the line above the list: what is being swept, what was, what
-// waits for the person, and when the screen closes.
-func (s *sweepScreen) progress() string {
-	sweeping := 0
-	swept := 0
-	for _, it := range s.items {
-		switch it.state {
-		case itemSweeping:
-			sweeping++
-		case itemSwept, itemFailed:
-			swept++
-		}
-	}
-	var parts []string
-	if sweeping > 0 {
-		parts = append(parts, fmt.Sprintf("sweeping %d", sweeping))
-	}
-	if swept > 0 {
-		parts = append(parts, fmt.Sprintf("swept %d", swept))
-	}
-	if left := s.leftToChoose(); left > 0 {
-		parts = append(parts, fmt.Sprintf("%d left for you to choose", left))
-	}
-	if !s.closeAt.IsZero() {
-		parts = append(parts, s.closingIn())
-	}
-	return strings.Join(parts, " · ")
-}
-
-// closingIn counts down to the screen closing itself.
-func (s *sweepScreen) closingIn() string {
-	seconds := max(int((time.Until(s.closeAt)+time.Second-1)/time.Second), 1)
-	return fmt.Sprintf("closing in %ds", seconds)
-}
-
-// nameWidth fits the longest branch name, up to a limit.
-func (s *sweepScreen) nameWidth() int {
-	widest := 0
-	for _, it := range s.items {
-		widest = max(widest, width(it.c.Branch))
-	}
-	return min(40, widest+2)
-}
-
-func (s *sweepScreen) row(a *App, it *sweepItem, selected bool, nameW int) string {
-	bar := " "
-	if selected {
-		bar = selMarker()
-	}
-	var mark string
-	switch {
-	case it.state == itemSwept:
-		mark = stMuted.Render("✓")
-	case it.state == itemFailed:
-		mark = stErr.Render("×")
-	case it.state == itemSweeping:
-		mark = a.spinner.View()
-	case !it.c.Selectable():
-		mark = stMuted.Render("–")
-	case it.chosen && it.c.Status.Dirty && !it.stash:
-		mark = stErr.Render("●")
-	case it.chosen:
-		mark = "●"
-	default:
-		mark = stMuted.Render("○")
-	}
-	name := pad(it.c.Branch, nameW)
-	if selected {
-		name = rainbow(name)
-	}
-	return bar + " " + mark + " " + name + s.notes(it)
-}
-
-// notes describe an item: what sweeping it did or is doing, or else where
-// it is checked out and what is at stake there.
-func (s *sweepScreen) notes(it *sweepItem) string {
-	separator := stMuted.Render(" · ")
-	switch it.state {
-	case itemSwept:
-		return stMuted.Render(it.note)
-	case itemFailed:
-		return stErr.Render(firstLine(it.note))
-	case itemSweeping:
-		if it.c.Gone {
-			return stMuted.Render("removing")
-		}
-		return stMuted.Render("freeing " + filepath.Base(it.c.Worktree))
-	}
-	var notes []string
-	switch {
-	case it.c.InMain:
-		notes = append(notes, stMuted.Render("checked out in the main worktree; switch it there first"))
-	case it.c.Worktree == "":
-		notes = append(notes, stMuted.Render("not checked out"))
-	default:
-		notes = append(notes, stMuted.Render(filepath.Base(it.c.Worktree)))
-	}
-	if it.c.Status.Err != "" {
-		notes = append(notes, stWarn.Render("status failed: "+firstLine(it.c.Status.Err)))
-	}
-	if it.c.Status.Dirty {
-		changes := plural(it.c.Status.Files, "uncommitted change", "uncommitted changes")
-		switch {
-		case it.chosen && it.stash:
-			changes += " will be stashed"
-		case it.chosen:
-			changes += " will be discarded"
-		}
-		notes = append(notes, stErr.Render(changes))
-	}
-	if len(it.c.Sessions) > 0 {
-		foremost, others := sessionSummary(it.c.Sessions)
-		notes = append(notes, stWarn.Render(runtimeName(foremost)+" "+string(foremost.Activity)+others))
-	}
-	if it.c.Parked {
-		notes = append(notes, stMuted.Render("parked"))
-	}
-	return strings.Join(notes, separator)
-}
-
-func (s *sweepScreen) hints(a *App) []hint {
-	back := hint{keys.Key(keymap.ListBack), "back"}
-	switch {
-	case s.phase != sweepListed:
-		return []hint{{keys.Key(keymap.ListBack), "cancel"}}
-	case s.leftToChoose() == 0 && !s.working():
-		return []hint{back}
-	}
-	hints := []hint{{keys.Key(keymap.ListToggle), "choose"}}
-	if it := &s.items[s.cursor]; it.open() && it.c.Status.Dirty {
-		instead := "stash instead"
-		if it.stash {
-			instead = "discard instead"
-		}
-		hints = append(hints, hint{keys.Key(keymap.ListStash), instead})
-	}
-	return append(hints,
-		hint{keys.Key(keymap.ListToggleAll), "all"},
-		hint{keys.Key(keymap.ListConfirm), "sweep chosen"},
-		hint{keys.Key(keymap.ListBack), "leave"})
-}
-
-func (s *sweepScreen) help() []helpSection {
-	return []helpSection{{"sweep", []hint{
-		{keys.Keys(keymap.ListToggle), "choose a branch, or unchoose it"},
-		{keys.Keys(keymap.ListStash), "stash a chosen branch's changes instead of discarding them, or discard them again"},
-		{keys.Keys(keymap.ListToggleAll), "choose every branch left, or none"},
-		{keys.Keys(keymap.ListConfirm), "sweep the chosen: remove branches deleted on origin, free worktrees holding others' branches"},
-		{keys.Keys(keymap.ListBack), "leave; a sweep at work goes on and sums itself up when it ends"},
-	}}, {"on its own", []hint{
-		{"swept at once", "anything clean, not parked, and with no session running"},
-		{"left to you", "uncommitted changes, parked branches, and running sessions"},
-		{"never", "a branch in the main worktree, or one whose status cannot be read"},
-	}}}
-}
-
-func (s *sweepScreen) title() string { return "sweep" }

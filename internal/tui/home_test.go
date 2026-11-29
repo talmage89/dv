@@ -31,7 +31,7 @@ func resize(t *testing.T, a *App, w, h int) string {
 // background read would once the cursor rests.
 func readPreview(t *testing.T, a *App) {
 	t.Helper()
-	key, ok := homeOf(a).previewKey(a)
+	key, ok := homeOf(a).wantedPreview(a)
 	if !ok {
 		t.Fatal("the selection wants no preview")
 	}
@@ -283,10 +283,10 @@ func TestPreviewWaitsForTheCursorToRestAndKeepsWhatItRead(t *testing.T) {
 	}
 	a := newTestApp(t)
 	resize(t, a, 132, 36)
-	first := homeOf(a).sel
+	first := homeOf(a).selectedName
 
 	cmd := press(a, "down")
-	second := homeOf(a).sel
+	second := homeOf(a).selectedName
 	if frame := assertFrame(t, a); strings.Contains(frame, "docs: notes for "+second) || !strings.Contains(frame, "  …") {
 		t.Fatalf("moving should not wait for git; the preview shows what is pending:\n%s", frame)
 	}
@@ -309,8 +309,8 @@ func TestPreviewWaitsForTheCursorToRestAndKeepsWhatItRead(t *testing.T) {
 	if _, ok := find[previewDueMsg](press(a, "up")); !ok {
 		t.Fatal("returning to an unread branch should wait to read it")
 	}
-	if homeOf(a).sel != first {
-		t.Fatalf("selection = %q", homeOf(a).sel)
+	if homeOf(a).selectedName != first {
+		t.Fatalf("selection = %q", homeOf(a).selectedName)
 	}
 	if cmd := press(a, "down"); cmd != nil {
 		if _, waits := find[previewDueMsg](cmd); waits {
@@ -357,13 +357,13 @@ func TestFocusMovesBetweenTheSearchAndTheList(t *testing.T) {
 		t.Errorf("the search line should say how to search again:\n%s", frame)
 	}
 
-	start := h.sel
+	start := h.selectedName
 	press(a, "j")
-	if h.sel == start {
+	if h.selectedName == start {
 		t.Error("j should move down in the list")
 	}
 	press(a, "k")
-	if h.sel != start {
+	if h.selectedName != start {
 		t.Error("k should move up in the list")
 	}
 

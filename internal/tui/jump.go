@@ -45,7 +45,7 @@ func jumpTo(a *App, place config.JumpPlace) tea.Cmd {
 	if place.Target == config.JumpToMain {
 		return a.open(a.snap.Main.Path)
 	}
-	if a.cannotOpen() {
+	if a.refuseWithoutShellIntegration() {
 		return nil
 	}
 	if _, free := a.snap.NextFreeSlot(a.statuses, a.sessions); !free {
@@ -87,11 +87,15 @@ func placeLanding(a *App, place config.JumpPlace) string {
 	return "no free worktree for " + ref
 }
 
-// jumpHints list the places. Places drop before the way out does.
+// rankPlace is every jump place's hint rank: places drop before the way out
+// does, which never drops.
+const rankPlace = 1
+
+// jumpHints list the places.
 func (h *homeScreen) jumpHints(a *App) []rankedHint {
 	ranked := []rankedHint{{hint{"", "jump to"}, rankNever}}
 	for _, place := range a.cfg.JumpPlaces() {
-		ranked = append(ranked, rankedHint{hint{place.Key, place.Label}, rankSearch})
+		ranked = append(ranked, rankedHint{hint{place.Key, place.Label}, rankPlace})
 	}
 	return append(ranked, rankedHint{hint{keys.Key(keymap.HomeEscape), "cancel"}, rankNever})
 }

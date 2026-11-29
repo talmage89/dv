@@ -49,6 +49,12 @@ type Freed struct {
 	Warning string
 }
 
+// Entry is the action log entry for kind having freed branch as f says,
+// unstamped: the caller sets its Time, and By for one change of a sweep.
+func (f Freed) Entry(kind ActionKind, branch string) Action {
+	return Action{Kind: kind, Branch: branch, Commit: f.Commit, Worktree: f.Worktree, Stash: f.Stash, Discarded: f.Discarded}
+}
+
 func (f *Freed) warn(text string) {
 	if f.Warning != "" {
 		f.Warning += "; "

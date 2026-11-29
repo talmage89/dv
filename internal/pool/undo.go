@@ -92,6 +92,33 @@ type Undone struct {
 	Worktree string
 }
 
+// UndoEntry is the action log entry for having undone action as undone
+// says, unstamped: a removed branch restored, else a freed branch checked
+// out again.
+func (action Action) UndoEntry(undone Undone) Action {
+	kind := ActionCheckout
+	if action.Kind == ActionRemove {
+		kind = ActionRestore
+	}
+	return Action{Kind: kind, Branch: action.Branch, Commit: action.Commit, Worktree: undone.Worktree, Undoes: action.Time}
+}
+
+// UndoneEntries marks each of actions, a log as Actions returns it, that an
+// entry of the log undid.
+func UndoneEntries(actions []Action) []bool {
+	undoneAt := map[int64]bool{}
+	for _, action := range actions {
+		if !action.Undoes.IsZero() {
+			undoneAt[action.Undoes.UnixNano()] = true
+		}
+	}
+	undone := make([]bool, len(actions))
+	for i, action := range actions {
+		undone[i] = undoneAt[action.Time.UnixNano()]
+	}
+	return undone
+}
+
 // Undo puts back what action did, step by step as UndoSteps lists. A step
 // that fails stops the undo; what the steps before it put back stays, and
 // the error says what that is. Running the undo again picks up where it
@@ -174,9 +201,9 @@ func (r *Repo) checkOutAgain(ctx context.Context, branch, worktree string) (stri
 	if local.Worktree != "" {
 		return local.Worktree, nil // checked out while dv waited its turn
 	}
-	slot, err := r.slotToCheckOutAgain(ctx, snap, sessions, worktree)
-	if err != nil {
-		return "", fmt.Errorf("check %s out again: %w", branch, err)
+	slot, free := snap.slotToCheckOutAgain(worktree, sessions, func(path string) Status { return StatusOf(ctx, path) })
+	if !free {
+		return "", fmt.Errorf("check %s out again: %w", branch, ErrNoFreeSlot)
 	}
 	if _, err := gitx.Run(ctx, slot.Path, "checkout", branch); err != nil {
 		return "", fmt.Errorf("check %s out again: %s", branch, gitx.Message(err))
@@ -192,17 +219,23 @@ func (r *Repo) checkOutAgain(ctx context.Context, branch, worktree string) (stri
 	return slot.Path, nil
 }
 
-// slotToCheckOutAgain is the worktree a branch goes back to: the one the
-// action freed, when it is still a free pool worktree, else the first free
-// one. Whether a worktree is clean is read fresh.
-func (r *Repo) slotToCheckOutAgain(ctx context.Context, snap *Snapshot, sessions map[string][]Session, worktree string) (Slot, error) {
-	if freed, ok := snap.SlotAt(worktree); ok && !freed.Main && !freed.External {
+// SlotToCheckOutAgain is the worktree undoing a freeing of worktree checks
+// the branch out into, judged from the caller's latest reads of statuses and
+// sessions: the worktree the action freed, while it is still a free pool
+// worktree, else the first free one. An interface predicts an undo with it;
+// the undo itself reads every status fresh.
+func (s *Snapshot) SlotToCheckOutAgain(worktree string, statuses map[string]Status, sessions map[string][]Session) (Slot, bool) {
+	return s.slotToCheckOutAgain(worktree, sessions, func(path string) Status { return statuses[path] })
+}
+
+func (s *Snapshot) slotToCheckOutAgain(worktree string, sessions map[string][]Session, statusOf func(path string) Status) (Slot, bool) {
+	if freed, ok := s.SlotAt(worktree); ok && !freed.Main && !freed.External {
 		own := &Snapshot{Slots: []Slot{freed}}
-		if slot, free := own.firstFreeSlot(sessions, func(path string) Status { return StatusOf(ctx, path) }); free {
-			return slot, nil
+		if slot, free := own.firstFreeSlot(sessions, statusOf); free {
+			return slot, true
 		}
 	}
-	return freeSlot(ctx, snap, sessions)
+	return s.firstFreeSlot(sessions, statusOf)
 }
 
 // applyStash applies the stash entry at commit in worktree, staged changes

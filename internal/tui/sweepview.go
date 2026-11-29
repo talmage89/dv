@@ -1,0 +1,225 @@
+package tui
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/talmage89/dv/keymap"
+)
+
+func (s *sweepScreen) view(a *App, w, h int) string {
+	inner := w - 4
+	var lines []string
+	if s.err != "" {
+		lines = append(lines, wrap(stWarn.Render(s.err), inner)...)
+		lines = append(lines, "")
+	}
+	switch {
+	case s.phase == sweepFetching:
+		lines = append(lines, a.spinner.View()+" "+stMuted.Render("Fetching origin to see which branches were deleted…"))
+		return gutter(lines, w, h)
+	case s.phase == sweepListing:
+		lines = append(lines, a.spinner.View()+" "+stMuted.Render("Checking branches…"))
+		return gutter(lines, w, h)
+	case len(s.items) == 0 && s.err != "":
+		return gutter(lines, w, h)
+	case len(s.items) == 0:
+		lines = append(lines, "Nothing to sweep.",
+			stMuted.Render("No local branch was deleted on origin, and every checked-out branch has a commit of yours."))
+		if !s.closeAt.IsZero() {
+			lines = append(lines, "", stMuted.Render(s.closingIn()))
+		}
+		return gutter(lines, w, h)
+	}
+	lines = append(lines, stMuted.Render(s.progress()), "")
+	var list []string
+	cursorLine := 0
+	nameW := s.nameWidth()
+	for i := range s.items {
+		item := &s.items[i]
+		if i == 0 || item.candidate.Gone != s.items[i-1].candidate.Gone {
+			if i > 0 {
+				list = append(list, "")
+			}
+			if item.candidate.Gone {
+				list = append(list, stMuted.Render("Deleted on origin, usually after a merge. Sweeping removes the local branch."))
+			} else {
+				list = append(list, stMuted.Render("Branches with no commit of yours. Sweeping frees the worktree and keeps the branch."))
+			}
+		}
+		if i == s.cursor {
+			cursorLine = len(list)
+		}
+		list = append(list, truncate(s.row(a, item, i == s.cursor, nameW), inner))
+	}
+	listH := max(h-len(lines), 1)
+	start := 0
+	if cursorLine >= listH {
+		start = cursorLine - listH + 1
+	}
+	lines = append(lines, list[start:min(len(list), start+listH)]...)
+	return gutter(lines, w, h)
+}
+
+// progress is the line above the list: what is being swept, what was, what
+// waits for the person, and when the screen closes.
+func (s *sweepScreen) progress() string {
+	sweeping := 0
+	swept := 0
+	for _, item := range s.items {
+		switch item.state {
+		case itemSweeping:
+			sweeping++
+		case itemSwept, itemFailed:
+			swept++
+		}
+	}
+	var parts []string
+	if sweeping > 0 {
+		parts = append(parts, fmt.Sprintf("sweeping %d", sweeping))
+	}
+	if swept > 0 {
+		parts = append(parts, fmt.Sprintf("swept %d", swept))
+	}
+	if left := s.leftToChoose(); left > 0 {
+		parts = append(parts, fmt.Sprintf("%d left for you to choose", left))
+	}
+	if !s.closeAt.IsZero() {
+		parts = append(parts, s.closingIn())
+	}
+	return strings.Join(parts, " · ")
+}
+
+// closingIn counts down to the screen closing itself.
+func (s *sweepScreen) closingIn() string {
+	seconds := max(int((time.Until(s.closeAt)+time.Second-1)/time.Second), 1)
+	return fmt.Sprintf("closing in %ds", seconds)
+}
+
+// sweepNameMax is the widest the column of branch names grows.
+const sweepNameMax = 40
+
+// nameWidth fits the longest branch name, up to a limit.
+func (s *sweepScreen) nameWidth() int {
+	widest := 0
+	for _, item := range s.items {
+		widest = max(widest, width(item.candidate.Branch))
+	}
+	return min(sweepNameMax, widest+2)
+}
+
+func (s *sweepScreen) row(a *App, item *sweepItem, selected bool, nameW int) string {
+	bar := " "
+	if selected {
+		bar = selMarker()
+	}
+	var mark string
+	switch {
+	case item.state == itemSwept:
+		mark = stMuted.Render("✓")
+	case item.state == itemFailed:
+		mark = stErr.Render("×")
+	case item.state == itemSweeping:
+		mark = a.spinner.View()
+	case !item.candidate.Selectable():
+		mark = stMuted.Render("–")
+	case item.chosen && item.candidate.Status.Dirty && !item.stash:
+		mark = stErr.Render("●")
+	case item.chosen:
+		mark = "●"
+	default:
+		mark = stMuted.Render("○")
+	}
+	name := pad(item.candidate.Branch, nameW)
+	if selected {
+		name = rainbow(name)
+	}
+	return bar + " " + mark + " " + name + s.notes(item)
+}
+
+// notes describe an item: what sweeping it did or is doing, or else where
+// it is checked out and what is at stake there.
+func (s *sweepScreen) notes(item *sweepItem) string {
+	separator := stMuted.Render(" · ")
+	switch item.state {
+	case itemSwept:
+		return stMuted.Render(item.note)
+	case itemFailed:
+		return stErr.Render(firstLine(item.note))
+	case itemSweeping:
+		if item.candidate.Gone {
+			return stMuted.Render("removing")
+		}
+		return stMuted.Render("freeing " + filepath.Base(item.candidate.Worktree))
+	}
+	var notes []string
+	switch {
+	case item.candidate.InMain:
+		notes = append(notes, stMuted.Render("checked out in the main worktree; switch it there first"))
+	case item.candidate.Worktree == "":
+		notes = append(notes, stMuted.Render("not checked out"))
+	default:
+		notes = append(notes, stMuted.Render(filepath.Base(item.candidate.Worktree)))
+	}
+	if item.candidate.Status.Err != "" {
+		notes = append(notes, stWarn.Render("status failed: "+firstLine(item.candidate.Status.Err)))
+	}
+	if item.candidate.Status.Dirty {
+		changes := plural(item.candidate.Status.Files, "uncommitted change", "uncommitted changes")
+		switch {
+		case item.chosen && item.stash:
+			changes += " will be stashed"
+		case item.chosen:
+			changes += " will be discarded"
+		}
+		notes = append(notes, stErr.Render(changes))
+	}
+	if len(item.candidate.Sessions) > 0 {
+		foremost, others := sessionSummary(item.candidate.Sessions)
+		notes = append(notes, stWarn.Render(runtimeName(foremost)+" "+string(foremost.Activity)+others))
+	}
+	if item.candidate.Parked {
+		notes = append(notes, stMuted.Render("parked"))
+	}
+	return strings.Join(notes, separator)
+}
+
+func (s *sweepScreen) hints(a *App) []hint {
+	back := hint{keys.Key(keymap.ListBack), "back"}
+	switch {
+	case s.phase != sweepListed:
+		return []hint{{keys.Key(keymap.ListBack), "cancel"}}
+	case s.leftToChoose() == 0 && !s.working():
+		return []hint{back}
+	}
+	hints := []hint{{keys.Key(keymap.ListToggle), "choose"}}
+	if item := &s.items[s.cursor]; item.open() && item.candidate.Status.Dirty {
+		instead := "stash instead"
+		if item.stash {
+			instead = "discard instead"
+		}
+		hints = append(hints, hint{keys.Key(keymap.ListStash), instead})
+	}
+	return append(hints,
+		hint{keys.Key(keymap.ListToggleAll), "all"},
+		hint{keys.Key(keymap.ListConfirm), "sweep chosen"},
+		hint{keys.Key(keymap.ListBack), "leave"})
+}
+
+func (s *sweepScreen) help() []helpSection {
+	return []helpSection{{"sweep", []hint{
+		{keys.Keys(keymap.ListToggle), "choose a branch, or unchoose it"},
+		{keys.Keys(keymap.ListStash), "stash a chosen branch's changes instead of discarding them, or discard them again"},
+		{keys.Keys(keymap.ListToggleAll), "choose every branch left, or none"},
+		{keys.Keys(keymap.ListConfirm), "sweep the chosen: remove branches deleted on origin, free worktrees holding others' branches"},
+		{keys.Keys(keymap.ListBack), "leave; a sweep at work goes on and sums itself up when it ends"},
+	}}, {"on its own", []hint{
+		{"swept at once", "anything clean, not parked, and with no session running"},
+		{"left to you", "uncommitted changes, parked branches, and running sessions"},
+		{"never", "a branch in the main worktree, or one whose status cannot be read"},
+	}}}
+}
+
+func (s *sweepScreen) title() string { return "sweep" }
