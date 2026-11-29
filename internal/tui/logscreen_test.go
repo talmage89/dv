@@ -164,7 +164,7 @@ func TestAPartialUndoIsRecordedAndTheRestOffered(t *testing.T) {
 		t.Fatalf("entry = %+v, want the restore, undoing nothing yet", restore)
 	}
 	press(a, "down")
-	if out := assertFrame(t, a); !strings.Contains(out, "u runs it") {
+	if out := resize(t, a, 200, 36); !strings.Contains(out, "u runs it") {
 		t.Fatalf("the remove's undo is no longer offered:\n%s", out)
 	}
 
@@ -173,6 +173,24 @@ func TestAPartialUndoIsRecordedAndTheRestOffered(t *testing.T) {
 	finishAction(t, a, press(a, keys.Key(keymap.LogUndo)))
 	if entry := lastAction(t, a); entry.Kind != pool.ActionRestore || entry.Worktree != r.Slot(1) || entry.Undoes.IsZero() {
 		t.Fatalf("entry = %+v, want the finished undo naming the remove", entry)
+	}
+}
+
+// A removed branch comes back tracking what it tracked, and the log says so.
+func TestTheLogRestoresARemovedBranchsUpstream(t *testing.T) {
+	r := testrepo.New(t, 1)
+	r.Checkout(1, "me/work")
+	r.Git(r.Slot(1), "push", "-q", "-u", "origin", "me/work")
+	a := newTestApp(t)
+	finishAction(t, a, press(a, keys.Key(keymap.HomeRemove)))
+
+	press(a, keys.Key(keymap.HomeLog))
+	if out := resize(t, a, 132, 36); !strings.Contains(out, "tracking origin/me/work") {
+		t.Fatalf("the log's undo does not name the upstream:\n%s", out)
+	}
+	finishAction(t, a, press(a, keys.Key(keymap.LogUndo)))
+	if upstream := r.Git(r.Main, "rev-parse", "--abbrev-ref", "me/work@{upstream}"); upstream != "origin/me/work" {
+		t.Fatalf("me/work's upstream = %q, want origin/me/work", upstream)
 	}
 }
 

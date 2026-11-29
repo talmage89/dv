@@ -34,6 +34,8 @@ func TestUndoStepsFollowWhatTheActionDid(t *testing.T) {
 			[]UndoStep{RestoreBranch}, "git branch me/x 0123456"},
 		{"remove by sweep with a stash", Action{Kind: ActionRemove, By: ActionSweep, Branch: "me/x", Commit: "0123456789", Worktree: "/p/dev-1", Stash: "abcdef0123"},
 			[]UndoStep{RestoreBranch, CheckOutAgain, ApplyStash}, "git branch me/x 0123456 && git checkout me/x && git stash apply --index abcdef0"},
+		{"remove of a tracking branch", Action{Kind: ActionRemove, Branch: "me/x", Commit: "0123456789", Upstream: Upstream{Remote: "origin", Merge: "refs/heads/me/x"}},
+			[]UndoStep{RestoreBranch}, "git branch me/x 0123456 && git config branch.me/x.remote origin && git config branch.me/x.merge refs/heads/me/x"},
 		{"remove without its commit", Action{Kind: ActionRemove, Branch: "me/x"}, nil, ""},
 		{"failed remove that left a stash", Action{Kind: ActionRemove, Branch: "me/x", Commit: "0123456789", Worktree: "/p/dev-1", Stash: "abcdef0123", Failed: true},
 			[]UndoStep{CheckOutAgain, ApplyStash}, "git checkout me/x && git stash apply --index abcdef0"},
@@ -208,6 +210,35 @@ func TestUndoingARemoveRestoresTheBranchAtItsCommit(t *testing.T) {
 		t.Fatalf("me/work restored at %s, want %s", got, tip)
 	}
 	f.assertChanges(f.slot(1))
+}
+
+// git deletes a branch's upstream along with it. The remove records it, and
+// the undo sets it again, so the restored branch tracks what it tracked.
+func TestUndoingARemoveRestoresItsUpstream(t *testing.T) {
+	f := newFixture(t, 1)
+	ctx := context.Background()
+	f.branch("me/done")
+	if _, err := f.repo.Checkout(ctx, "me/done"); err != nil {
+		t.Fatal(err)
+	}
+	f.git(f.slot(1), "push", "-q", "-u", "origin", "me/done")
+	freed, err := f.repo.Remove(ctx, "me/done", RefuseChanges)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Upstream{Remote: "origin", Merge: "refs/heads/me/done"}
+	if freed.Upstream != want {
+		t.Fatalf("freed.Upstream = %+v, want %+v", freed.Upstream, want)
+	}
+
+	entry := freed.Entry(ActionRemove, "me/done")
+	entry.Time = time.Now()
+	if _, err := f.repo.Undo(ctx, entry); err != nil {
+		t.Fatal(err)
+	}
+	if branch := f.snap().Branches["me/done"]; branch == nil || branch.Upstream != "origin/me/done" || branch.Gone {
+		t.Fatalf("me/done = %+v, want it tracking origin/me/done again", branch)
+	}
 }
 
 // A branch of the removed one's name made since is someone's work: the undo

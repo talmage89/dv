@@ -72,6 +72,11 @@ func (action Action) UndoCommand() string {
 		switch step {
 		case RestoreBranch:
 			commands = append(commands, "git branch "+action.Branch+" "+ShortCommit(action.Commit))
+			if upstream := action.Upstream; upstream != (Upstream{}) {
+				commands = append(commands,
+					"git config branch."+action.Branch+".remote "+upstream.Remote,
+					"git config branch."+action.Branch+".merge "+upstream.Merge)
+			}
 		case CheckOutAgain:
 			commands = append(commands, "git checkout "+action.Branch)
 		case ApplyStash:
@@ -151,7 +156,7 @@ func (r *Repo) Undo(ctx context.Context, action Action) (Undone, error) {
 		var err error
 		switch step {
 		case RestoreBranch:
-			err = r.restoreBranch(ctx, action.Branch, action.Commit)
+			err = r.restoreBranch(ctx, action.Branch, action.Commit, action.Upstream)
 			if err == nil {
 				putBack = append(putBack, "restored "+action.Branch+" at "+ShortCommit(action.Commit))
 			}
@@ -163,10 +168,11 @@ func (r *Repo) Undo(ctx context.Context, action Action) (Undone, error) {
 		case ApplyStash:
 			err = applyStash(ctx, undone.Worktree, action.Stash)
 		}
-		// A checkout that went through before a later part of it failed,
-		// such as taking the park mark off, still checked the branch out.
-		checkedOut := step == CheckOutAgain && undone.Worktree != ""
-		if err == nil || checkedOut {
+		// A step that failed with a Remains made its change but left part of
+		// it undone, as a checkout leaves the park mark on when taking it off
+		// fails, so it counts as done.
+		var remains *Remains
+		if err == nil || errors.As(err, &remains) {
 			undone.Done = append(undone.Done, step)
 		}
 		if err != nil && len(putBack) > 0 {
@@ -179,10 +185,10 @@ func (r *Repo) Undo(ctx context.Context, action Action) (Undone, error) {
 	return undone, nil
 }
 
-// restoreBranch creates branch at commit. A branch already there at that
-// commit needs nothing; one at another commit is someone else's work, which
-// dv leaves alone.
-func (r *Repo) restoreBranch(ctx context.Context, branch, commit string) error {
+// restoreBranch creates branch at commit, with upstream unless that is
+// zero. A branch already there at that commit needs nothing; one at another
+// commit is someone else's work, which dv leaves alone.
+func (r *Repo) restoreBranch(ctx context.Context, branch, commit string, upstream Upstream) error {
 	poolChange.Lock()
 	defer poolChange.Unlock()
 	existing, err := gitx.Run(ctx, r.Main, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
@@ -194,6 +200,17 @@ func (r *Repo) restoreBranch(ctx context.Context, branch, commit string) error {
 	}
 	if _, err := gitx.Run(ctx, r.Main, "branch", branch, commit); err != nil {
 		return fmt.Errorf("restore %s at %s: %s", branch, ShortCommit(commit), gitx.Message(err))
+	}
+	if upstream == (Upstream{}) {
+		return nil
+	}
+	for key, value := range map[string]string{"remote": upstream.Remote, "merge": upstream.Merge} {
+		if _, err := gitx.Run(ctx, r.Main, "config", "--local", "branch."+branch+"."+key, value); err != nil {
+			return &Remains{
+				Failure: fmt.Errorf("set the upstream of %s: %s", branch, gitx.Message(err)),
+				Left:    branch + " is restored at " + ShortCommit(commit) + " without its upstream",
+			}
+		}
 	}
 	return nil
 }

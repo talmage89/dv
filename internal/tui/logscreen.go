@@ -158,7 +158,11 @@ func undoWords(entry pool.Action) string {
 	for _, step := range entry.UndoSteps() {
 		switch step {
 		case pool.RestoreBranch:
-			words = append(words, "restore "+entry.Branch+" at "+pool.ShortCommit(entry.Commit))
+			restore := "restore " + entry.Branch + " at " + pool.ShortCommit(entry.Commit)
+			if upstream := entry.Upstream; upstream != (pool.Upstream{}) {
+				restore += " tracking " + upstream.Remote + "/" + strings.TrimPrefix(upstream.Merge, "refs/heads/")
+			}
+			words = append(words, restore)
 		case pool.CheckOutAgain:
 			worktree := filepath.Base(entry.Worktree)
 			if entry.DeletedBranch() {

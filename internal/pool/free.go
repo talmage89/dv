@@ -44,6 +44,10 @@ type Freed struct {
 	Stash string
 	// Discarded counts the changed and untracked paths thrown away.
 	Discarded int
+	// Upstream is the upstream a removed branch had, which brings it back
+	// along with Commit; Remove sets it, and detach and park, which keep
+	// the branch and its upstream, leave it empty.
+	Upstream Upstream
 	// Warning is what git reported from a step that still did its work, such
 	// as a failing post-checkout hook after the worktree moved.
 	Warning string
@@ -52,7 +56,7 @@ type Freed struct {
 // Entry is the action log entry for kind having freed branch as f says,
 // unstamped: the caller sets its Time, and By for one change of a sweep.
 func (f Freed) Entry(kind ActionKind, branch string) Action {
-	return Action{Kind: kind, Branch: branch, Commit: f.Commit, Worktree: f.Worktree, Stash: f.Stash, Discarded: f.Discarded}
+	return Action{Kind: kind, Branch: branch, Commit: f.Commit, Worktree: f.Worktree, Stash: f.Stash, Discarded: f.Discarded, Upstream: f.Upstream}
 }
 
 func (f *Freed) warn(text string) {
@@ -203,6 +207,10 @@ func (r *Repo) RemoveLosingNothing(ctx context.Context, branch string) (Freed, e
 // remove frees branch's worktree and deletes branch, as Remove describes,
 // in the pool's turn the caller holds, from snap read in it.
 func (r *Repo) remove(ctx context.Context, snap *Snapshot, branch string, changes Changes) (Freed, error) {
+	upstream, err := r.upstreamOf(ctx, branch)
+	if err != nil {
+		return Freed{}, err
+	}
 	freed, err := r.free(ctx, snap, branch, "remove", changes)
 	if err != nil {
 		return freed, err
@@ -210,8 +218,30 @@ func (r *Repo) remove(ctx context.Context, snap *Snapshot, branch string, change
 	if _, err := gitx.Run(ctx, r.Main, "branch", "-D", branch); err != nil {
 		return r.unfree(ctx, branch, freed, fmt.Errorf("remove %s: %s", branch, gitx.Message(err)))
 	}
+	freed.Upstream = upstream
 	return freed, nil
 }
+
+// upstreamOf reads branch's upstream from its config: the zero Upstream when
+// it has none.
+func (r *Repo) upstreamOf(ctx context.Context, branch string) (Upstream, error) {
+	var upstream Upstream
+	for key, value := range map[string]*string{"remote": &upstream.Remote, "merge": &upstream.Merge} {
+		got, err := gitx.Run(ctx, r.Main, "config", "--get", "branch."+branch+"."+key)
+		if err != nil && gitx.ExitCode(err) != configKeyMissing {
+			return Upstream{}, fmt.Errorf("upstream of %s: %s", branch, gitx.Message(err))
+		}
+		*value = got
+	}
+	if upstream.Remote == "" || upstream.Merge == "" {
+		return Upstream{}, nil
+	}
+	return upstream, nil
+}
+
+// configKeyMissing is git config --get's exit status for a key that is not
+// set.
+const configKeyMissing = 1
 
 // free detaches the worktree holding branch at the base ref, first dealing
 // with its uncommitted changes as changes says. verb names the action in a

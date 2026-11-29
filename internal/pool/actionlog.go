@@ -25,6 +25,9 @@ type Action struct {
 	Commit   string     `json:"commit,omitempty"`   // full hash the branch pointed at
 	Worktree string     `json:"worktree,omitempty"` // path of the worktree it acted in
 	Stash    string     `json:"stash,omitempty"`    // commit of the stash dv made first
+	// Upstream is the upstream a removed branch had, which git deletes along
+	// with the branch; undoing the remove sets it again.
+	Upstream Upstream `json:"upstream,omitzero"`
 	// Discarded counts the changed and untracked paths the action threw
 	// away, which no undo brings back.
 	Discarded int `json:"discarded,omitempty"`
@@ -35,6 +38,14 @@ type Action struct {
 	// Undoes is the Time of the entry this one undid, for an action that
 	// undid another.
 	Undoes time.Time `json:"undoes,omitzero"`
+}
+
+// Upstream is a branch's upstream as its config names it: the remote, and
+// the ref there that the branch merges (branch.<name>.remote and
+// branch.<name>.merge). The JSON keys are the log's file format.
+type Upstream struct {
+	Remote string `json:"remote"`
+	Merge  string `json:"merge"`
 }
 
 // ActionKind names what an action did. The log keeps it as written, so a kind
