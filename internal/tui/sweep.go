@@ -195,6 +195,10 @@ func (s *sweepScreen) key(a *App, k string) tea.Cmd {
 	case keys.Is(k, keymap.ListToggleAll):
 		s.chooseAll()
 	case keys.Is(k, keymap.ListConfirm):
+		if !s.anyChosen() && s.leftToChoose() > 0 {
+			a.notify(levelNote, "Nothing chosen: "+keys.Key(keymap.ListToggle)+" chooses a branch")
+			return nil
+		}
 		return s.sweepChosen(a)
 	}
 	return nil
@@ -291,6 +295,16 @@ func (s *sweepScreen) working() bool {
 	return false
 }
 
+// anyChosen reports whether an item waiting to be swept is chosen.
+func (s *sweepScreen) anyChosen() bool {
+	for i := range s.items {
+		if s.items[i].open() && s.items[i].chosen {
+			return true
+		}
+	}
+	return false
+}
+
 // leftToChoose counts the items still waiting for the person.
 func (s *sweepScreen) leftToChoose() int {
 	count := 0
@@ -314,9 +328,6 @@ func (s *sweepScreen) sweepChosen(a *App) tea.Cmd {
 		}
 	}
 	if len(steps) == 0 {
-		if s.leftToChoose() > 0 {
-			a.notify(levelNote, "Nothing chosen: "+keys.Key(keymap.ListToggle)+" chooses a branch")
-		}
 		return nil
 	}
 	cmd := a.runOp(action{label: "sweeping", steps: steps, done: s.workEnded})

@@ -36,7 +36,7 @@ func (s *sweepScreen) view(a *App, w, h int) string {
 	lines = append(lines, stMuted.Render(s.progress()), "")
 	var list []string
 	cursorLine := 0
-	nameW := s.nameWidth()
+	nameW := s.nameWidth(inner)
 	for i := range s.items {
 		item := &s.items[i]
 		if i == 0 || item.candidate.Gone != s.items[i-1].candidate.Gone {
@@ -98,16 +98,32 @@ func (s *sweepScreen) closingIn() string {
 	return fmt.Sprintf("closing in %ds", seconds)
 }
 
-// sweepNameMax is the widest the column of branch names grows.
-const sweepNameMax = 40
+const (
+	// sweepNameMax is the widest the column of branch names grows.
+	sweepNameMax = 40
+	// sweepNameMin is the narrowest the column of branch names shrinks to
+	// leave room for what is at stake.
+	sweepNameMin = 12
+)
 
-// nameWidth fits the longest branch name, up to a limit.
-func (s *sweepScreen) nameWidth() int {
-	widest := 0
-	for _, item := range s.items {
+// nameWidth fits the longest branch name, up to a limit, in rows w cells
+// wide. On a narrow row it shrinks, cutting long names short, so that each
+// item's shortest note, which says what sweeping it does with what is at
+// stake, still fits beside it.
+func (s *sweepScreen) nameWidth(w int) int {
+	widest, stakeNote := 0, 0
+	for i := range s.items {
+		item := &s.items[i]
 		widest = max(widest, width(item.candidate.Branch))
+		if shorter := s.shorterNotes(item); len(shorter) > 0 {
+			stakeNote = max(stakeNote, width(shorter[len(shorter)-1]))
+		}
 	}
-	return min(sweepNameMax, widest+2)
+	nameW := min(sweepNameMax, widest+2)
+	if room := w - sweepRowLead - stakeNote; room < nameW {
+		nameW = max(room, sweepNameMin)
+	}
+	return nameW
 }
 
 // sweepRowLead is the width of a row before its name: the selection
@@ -138,7 +154,7 @@ func (s *sweepScreen) row(a *App, item *sweepItem, selected bool, nameW, w int) 
 	default:
 		mark = stMuted.Render("○")
 	}
-	name := pad(item.candidate.Branch, nameW)
+	name := pad(truncate(item.candidate.Branch, nameW-2), nameW)
 	if selected {
 		name = rainbow(name)
 	}
@@ -248,19 +264,34 @@ func (s *sweepScreen) hints(a *App) []hint {
 	case s.leftToChoose() == 0 && !s.working():
 		return []hint{back}
 	}
-	ranked := []rankedHint{{hint{keys.Key(keymap.ListToggle), "choose"}, rankSweepChoose}}
-	if item := &s.items[s.cursor]; item.open() && item.candidate.Status.Dirty {
-		instead := "stash instead"
-		if item.stash {
-			instead = "discard instead"
+	item := &s.items[s.cursor]
+	answers := func(short bool) []rankedHint {
+		ranked := []rankedHint{{hint{keys.Key(keymap.ListToggle), "choose"}, rankSweepChoose}}
+		if item.open() && item.candidate.Status.Dirty {
+			instead := "stash instead"
+			if item.stash {
+				instead = "discard instead"
+			}
+			if short {
+				instead = strings.TrimSuffix(instead, " instead")
+			}
+			ranked = append(ranked, rankedHint{hint{keys.Key(keymap.ListStash), instead}, rankSweepExtra})
 		}
-		ranked = append(ranked, rankedHint{hint{keys.Key(keymap.ListStash), instead}, rankSweepExtra})
+		sweep := "sweep chosen"
+		if short {
+			sweep = "sweep"
+		}
+		return append(ranked,
+			rankedHint{hint{keys.Key(keymap.ListToggleAll), "all"}, rankSweepExtra},
+			rankedHint{hint{keys.Key(keymap.ListConfirm), sweep}, rankSweepChoose},
+			rankedHint{hint{keys.Key(keymap.ListBack), "leave"}, rankNever})
 	}
-	ranked = append(ranked,
-		rankedHint{hint{keys.Key(keymap.ListToggleAll), "all"}, rankSweepExtra},
-		rankedHint{hint{keys.Key(keymap.ListConfirm), "sweep chosen"}, rankSweepChoose},
-		rankedHint{hint{keys.Key(keymap.ListBack), "leave"}, rankNever})
-	return fitHints(ranked, a.w-4)
+	// On a narrow row the hints say less before any drops.
+	full := answers(false)
+	if hintsWidth(full) <= a.w-4 {
+		return fitHints(full, a.w-4)
+	}
+	return fitHints(answers(true), a.w-4)
 }
 
 func (s *sweepScreen) help() []helpSection {

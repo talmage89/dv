@@ -304,19 +304,61 @@ func (s *logScreen) list(a *App, w, h int) []string {
 		s.offset = s.cursor - h + 1
 	}
 	now := time.Now()
+	columns := s.columns(w)
 	lines := make([]string, h)
 	for i := range lines {
 		index := s.offset + i
 		if index >= len(s.actions) {
 			break
 		}
-		lines[i] = s.row(a, index, now, w)
+		lines[i] = s.row(a, index, now, w, columns)
 	}
 	return lines
 }
 
+// logColumns are the columns the list draws before an entry's words and
+// name.
+type logColumns struct{ time, commit bool }
+
+// logNameWant is the room the list keeps for an entry's name before it
+// drops a column: the longest name, up to this.
+const logNameWant = 24
+
+// columns are the columns that leave the entries' names their room in w
+// cells: the commit goes first, which the detail rows show in full, then the
+// time. The name is what the entry's undo acts on.
+func (s *logScreen) columns(w int) logColumns {
+	nameW := 0
+	for _, entry := range s.actions {
+		nameW = max(nameW, min(width(entryName(entry)), logNameWant))
+	}
+	lead := 2 + actionWordsWidth
+	for _, columns := range []logColumns{{time: true, commit: true}, {time: true}} {
+		used := lead
+		if columns.time {
+			used += entryTimeWidth + 2
+		}
+		if columns.commit {
+			used += shortCommitWidth + 2
+		}
+		if used+nameW <= w {
+			return columns
+		}
+	}
+	return logColumns{}
+}
+
+// entryName is what an entry names: its branch, or the worktree for an
+// entry about a worktree.
+func entryName(entry pool.Action) string {
+	if entry.Branch == "" {
+		return filepath.Base(entry.Worktree)
+	}
+	return entry.Branch
+}
+
 // row is the entry at index, as the list shows it.
-func (s *logScreen) row(a *App, index int, now time.Time, w int) string {
+func (s *logScreen) row(a *App, index int, now time.Time, w int, columns logColumns) string {
 	entry, selected, undone := s.actions[index], index == s.cursor, s.undone[index]
 	bar := "  "
 	if selected {
@@ -330,22 +372,25 @@ func (s *logScreen) row(a *App, index int, now time.Time, w int) string {
 		words = string(entry.Kind)
 	}
 	words = pad(words, actionWordsWidth)
-	name := entry.Branch
-	if name == "" {
-		name = filepath.Base(entry.Worktree)
-	}
+	name := entryName(entry)
 	switch {
 	case selected:
 		words = rainbow(words)
 	case undone:
 		words, name = stMuted.Render(words), stMuted.Render(name)
 	}
-	commit := strings.Repeat(" ", shortCommitWidth)
-	if entry.Commit != "" {
-		commit = stHash.Render(pad(pool.ShortCommit(entry.Commit), shortCommitWidth))
+	line := bar
+	if columns.time {
+		line += stMuted.Render(fmt.Sprintf("%*s", entryTimeWidth, entryTime(entry.Time, now))) + "  "
 	}
-	at := stMuted.Render(fmt.Sprintf("%*s", entryTimeWidth, entryTime(entry.Time, now)))
-	line := bar + at + "  " + commit + "  " + words + name
+	if columns.commit {
+		commit := strings.Repeat(" ", shortCommitWidth)
+		if entry.Commit != "" {
+			commit = stHash.Render(pad(pool.ShortCommit(entry.Commit), shortCommitWidth))
+		}
+		line += commit + "  "
+	}
+	line += words + name
 	if note := entryNote(entry); note != "" {
 		line += stMuted.Render("  " + note)
 	}

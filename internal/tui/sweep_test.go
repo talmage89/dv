@@ -128,8 +128,12 @@ func TestSweepStashesAChosenBranchsChangesWhenAsked(t *testing.T) {
 		t.Fatalf("hints = %q", hints)
 	}
 	a.Update(tea.WindowSizeMsg{Width: 60, Height: 24})
-	if hints := stripANSI(renderHints(a.hints(), a.w)); !strings.Contains(hints, "space choose   enter sweep chosen   esc leave") {
-		t.Fatalf("hints at 60 columns = %q, want stash and all dropped before sweeping and leaving", hints)
+	if hints := stripANSI(renderHints(a.hints(), a.w)); !strings.Contains(hints, "space choose   s stash   a all   enter sweep   esc leave") {
+		t.Fatalf("hints at 60 columns = %q, want every answer in fewer words", hints)
+	}
+	a.Update(tea.WindowSizeMsg{Width: 44, Height: 24})
+	if hints := stripANSI(renderHints(a.hints(), a.w)); !strings.Contains(hints, "space choose   enter sweep   esc leave") {
+		t.Fatalf("hints at 44 columns = %q, want stash and all dropped before sweeping and leaving", hints)
 	}
 	a.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	press(a, keys.Key(keymap.ListToggle))
@@ -183,6 +187,49 @@ func TestAFailedSweepThatLeftAStashIsLogged(t *testing.T) {
 	}
 	if stashes := r.Git(r.Main, "stash", "list", "--format=%H"); stashes != entries[0].Stash {
 		t.Fatalf("stash list = %q, want the entry's stash %s", stashes, entries[0].Stash)
+	}
+}
+
+// On a narrow row a long branch name gives way, so the row still says what
+// sweeping does with the changes.
+func TestANarrowSweepRowSaysWhereTheChangesGo(t *testing.T) {
+	r := testrepo.New(t, 1)
+	mergedBranch(r, 1, "alex/invoice-rounding-fix")
+	r.Git(r.Main, "fetch", "-q", "--prune")
+	r.Write(r.Slot(1), "notes.txt", "unsaved\n")
+	a := newTestApp(t)
+	openSweep(t, a)
+	press(a, keys.Key(keymap.ListToggle))
+
+	a.Update(tea.WindowSizeMsg{Width: 40, Height: 16})
+	if out := assertFrame(t, a); !strings.Contains(out, "● alex/invoi…  discarding 1 change") {
+		t.Fatalf("a narrow row does not say the changes go:\n%s", out)
+	}
+	press(a, keys.Key(keymap.ListStash))
+	if out := assertFrame(t, a); !strings.Contains(out, "stashing 1 change") {
+		t.Fatalf("a narrow row does not say the changes are stashed:\n%s", out)
+	}
+	a.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	if out := assertFrame(t, a); !strings.Contains(out, "alex/invoice-rounding-fix  dev-1") {
+		t.Fatalf("a wide row cut the name short:\n%s", out)
+	}
+}
+
+// With nothing clean to sweep, the screen opens without a message, as no
+// key was pressed; enter with nothing chosen says how to choose.
+func TestSweepSaysNothingIsChosenOnlyWhenAskedToSweep(t *testing.T) {
+	r := testrepo.New(t, 1)
+	mergedBranch(r, 1, "me/dirty")
+	r.Git(r.Main, "fetch", "-q", "--prune")
+	r.Write(r.Slot(1), "notes.txt", "unsaved\n")
+	a := newTestApp(t)
+	openSweep(t, a)
+	if a.toast != nil {
+		t.Fatalf("the sweep opened with a message: %+v", a.toast)
+	}
+	press(a, keys.Key(keymap.ListConfirm))
+	if a.toast == nil || a.toast.text != "Nothing chosen: space chooses a branch" {
+		t.Fatalf("toast = %+v, want how to choose", a.toast)
 	}
 }
 

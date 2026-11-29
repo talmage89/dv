@@ -194,6 +194,28 @@ func TestTheLogRestoresARemovedBranchsUpstream(t *testing.T) {
 	}
 }
 
+// The branch is what an entry's undo acts on, so a narrow log drops the
+// commit and then the time before it cuts the branch's name.
+func TestANarrowLogKeepsTheBranchName(t *testing.T) {
+	r := testrepo.New(t, 1)
+	r.Git(r.Main, "branch", "alex/dark-mode-tokens", "origin/main")
+	commit := pool.ShortCommit(r.Git(r.Main, "rev-parse", "alex/dark-mode-tokens"))
+	a := newTestApp(t)
+	a.Update(tea.PasteMsg{Content: "alex/dark-mode-tokens"})
+	finishAction(t, a, press(a, keys.Key(keymap.HomeRemove)))
+	press(a, keys.Key(keymap.HomeLog))
+
+	if out := resize(t, a, 100, 30); !regexpLine(out, `\d\d:\d\d  `+commit+`  removed     alex/dark-mode-tokens  not checked out`) {
+		t.Errorf("a wide row is missing a column:\n%s", out)
+	}
+	if out := resize(t, a, 56, 20); !regexpLine(out, `\d\d:\d\d  removed     alex/dark-mode-tokens`) || regexpLine(out, commit+`  removed`) {
+		t.Errorf("at 56 columns the row keeps its commit or loses its time:\n%s", out)
+	}
+	if out := resize(t, a, 40, 12); !strings.Contains(out, "› removed     alex/dark-mode-tokens") {
+		t.Errorf("at 40 columns the row cuts the branch's name:\n%s", out)
+	}
+}
+
 func TestTheLogHasNothingToUndoForACheckout(t *testing.T) {
 	r := testrepo.New(t, 1)
 	r.Git(r.Main, "branch", "me/idle", "origin/main")
