@@ -668,3 +668,22 @@ func TestExecHintsKeepTheWayBackWhenNarrow(t *testing.T) {
 		t.Fatalf("output hints = %q", hints)
 	}
 }
+
+// With nothing checked out, home says so whole at every width, wrapped
+// within the list beside the preview rather than cut off at its edge.
+func TestHomeSaysItIsEmptyWholeAtEveryWidth(t *testing.T) {
+	testrepo.New(t, 1)
+	a := newTestApp(t)
+	want := "No branches checked out. Type or paste a branch name, or press " + keys.Key(keymap.HomeNew) + "."
+	for _, size := range [][2]int{{80, 24}, {110, 30}, {132, 36}, {200, 40}} {
+		screen := resize(t, a, size[0], size[1])
+		var listed []string
+		for _, line := range lines(screen) {
+			list, _, _ := strings.Cut(line, "│")
+			listed = append(listed, strings.Fields(list)...)
+		}
+		if flat := strings.Join(listed, " "); !strings.Contains(flat, want) {
+			t.Errorf("at %d columns the list does not say %q:\n%s", size[0], want, screen)
+		}
+	}
+}
