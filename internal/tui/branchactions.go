@@ -47,7 +47,7 @@ var (
 func free(a *App, act freeing, branch *pool.Branch) tea.Cmd {
 	inMain := branch.Worktree != "" && branch.Worktree == a.snap.Main.Path
 	if inMain {
-		a.notify(levelWarn, branch.Name+" is checked out in the main worktree")
+		a.notify(levelWarn, branch.Name+" is checked out in the main worktree; check out another branch there first")
 		return nil
 	}
 	prompt := &stakePrompt{act: act, branch: branch.Name, base: a.repo.Base, stake: stakeOf(a, branch)}

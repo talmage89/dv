@@ -244,12 +244,18 @@ const (
 	footerLabelWidth = 13
 	// footerLinesMax caps the footer, so the list keeps its room.
 	footerLinesMax = 8
+	// logFixedRows are the rows around the list: the heading and a blank
+	// row above it, then a blank row, the three detail rows and a blank row
+	// before the footer.
+	logFixedRows = 7
+	// logListMin is the fewest rows the list keeps.
+	logListMin = 3
 )
 
 func (s *logScreen) view(a *App, w, h int) string {
 	inner := w - 4
 	footer := s.footer(a, inner)
-	listH := max(h-7-len(footer), 3)
+	listH := max(h-logFixedRows-len(footer), logListMin)
 	lines := []string{spread(stMuted.Render("actions, newest first"), stMuted.Render(tildify(a.repo.Context.ActionLogPath(), a.home)), inner), ""}
 	lines = append(lines, s.list(a, inner, listH)...)
 	lines = append(lines, "")

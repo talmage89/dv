@@ -157,7 +157,7 @@ func (s *sweepScreen) notes(item *sweepItem) string {
 	var notes []string
 	switch {
 	case item.candidate.InMain:
-		notes = append(notes, stMuted.Render("checked out in the main worktree; switch it there first"))
+		notes = append(notes, stMuted.Render("checked out in the main worktree; check out another branch there first"))
 	case item.candidate.Worktree == "":
 		notes = append(notes, stMuted.Render("not checked out"))
 	default:

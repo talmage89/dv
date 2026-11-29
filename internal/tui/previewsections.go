@@ -168,6 +168,13 @@ func aheadCount(ahead int) string {
 	return stAdd.Render(fmt.Sprint(ahead))
 }
 
+// The columns the sessions section lines its sessions up in, unless a
+// longer runtime or name pushes them out.
+const (
+	sessionRuntimeColumn = 8
+	sessionNameColumn    = 15
+)
+
 // sessionsSection lists the agent sessions in the branch's worktree.
 func sessionsSection(sessions []pool.Session) []string {
 	if len(sessions) == 0 {
@@ -179,8 +186,8 @@ func sessionsSection(sessions []pool.Session) []string {
 		if session.Name != "" {
 			name = session.Name
 		}
-		line := "  " + stMuted.Render(pad(session.Runtime, max(8, width(session.Runtime)+1))) +
-			pad(name, max(15, width(name)+1)) + activityStyle(session.Activity).Render(string(session.Activity))
+		line := "  " + stMuted.Render(pad(session.Runtime, max(sessionRuntimeColumn, width(session.Runtime)+1))) +
+			pad(name, max(sessionNameColumn, width(name)+1)) + activityStyle(session.Activity).Render(string(session.Activity))
 		if session.WaitingFor != "" && session.Activity == pool.ActivityWaiting {
 			line += stMuted.Render(" for " + session.WaitingFor)
 		}
@@ -250,10 +257,10 @@ func filesSection(a *App, branch *pool.Branch, data *previewData, w, limit int) 
 		stAdd.Render(fmt.Sprintf("+%d", added)) + stDel.Render(fmt.Sprintf(" −%d", removed))}
 	barW := 0
 	switch {
-	case w >= 64:
-		barW = 10
-	case w >= 46:
-		barW = 6
+	case w >= wideBarFrom:
+		barW = wideBar
+	case w >= narrowBarFrom:
+		barW = narrowBar
 	}
 	shown := data.files[:min(len(data.files), limit)]
 	for _, file := range shown {
@@ -266,6 +273,15 @@ func filesSection(a *App, branch *pool.Branch, data *previewData, w, limit int) 
 	}
 	return lines
 }
+
+// How wide the files section draws git's bar of pluses and minuses: wide
+// from one width, narrow from a smaller one, and not at all below that.
+const (
+	wideBarFrom   = 64
+	wideBar       = 10
+	narrowBarFrom = 46
+	narrowBar     = 6
+)
 
 // lineCounts is a file's lines added and removed, right-aligned in columns
 // addedW and removedW wide.

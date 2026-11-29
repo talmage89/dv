@@ -100,10 +100,13 @@ func (h *homeScreen) jumpHints(a *App) []rankedHint {
 	return append(ranked, rankedHint{hint{keys.Key(keymap.HomeEscape), "cancel"}, rankNever})
 }
 
+// placeLabelColumn is the narrowest the jump preview's column of labels gets.
+const placeLabelColumn = 9
+
 // jumpPreview shows where each place would land.
 func jumpPreview(a *App) []string {
 	places := a.cfg.JumpPlaces()
-	labelW := 9
+	labelW := placeLabelColumn
 	for _, place := range places {
 		labelW = max(labelW, width(place.Label)+1)
 	}
