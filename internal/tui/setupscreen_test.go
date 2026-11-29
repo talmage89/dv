@@ -112,7 +112,7 @@ func TestSetUpDrawsTheDirectoriesAsTheyWillBe(t *testing.T) {
 	planNow(t, a, nil)
 	screen = assertFrame(t, a)
 	for _, want := range []string{
-		"› template    ‹ beside ›   today's layout: the clone stays put, the pool sits beside it",
+		"› template    ‹ beside ›   the clone stays put, and the pool sits beside it",
 		"├─ api-gateway/   the clone, where it is now",
 		"dv will open api-gateway from ~/code/api-gateway, or from anywhere under ~/code/services.",
 		"The clone stays where it is. dv adds the pool and its worktrees.",

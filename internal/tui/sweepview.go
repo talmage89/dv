@@ -298,6 +298,7 @@ func (s *sweepScreen) hints(a *App) []hint {
 
 func (s *sweepScreen) help() []helpSection {
 	return []helpSection{{"sweep", []hint{
+		{keys.Key(keymap.ListUp) + " " + keys.Key(keymap.ListDown), "move"},
 		{keys.Keys(keymap.ListToggle), "choose a branch, or unchoose it"},
 		{keys.Keys(keymap.ListStash), "stash a chosen branch's changes instead of discarding them, or discard them again"},
 		{keys.Keys(keymap.ListToggleAll), "choose every branch left, or none"},

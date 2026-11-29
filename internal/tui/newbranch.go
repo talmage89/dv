@@ -144,9 +144,9 @@ func (s *newBranchScreen) view(a *App, w, h int) string {
 		body = append(body, note(s.err, inner, stErr)...)
 	case name != "" && a.snap.Branches[name] != nil:
 		if b := a.snap.Branches[name]; b.Worktree != "" {
-			body = append(body, note("Already exists and is checked out; enter opens it.", inner, stWarn)...)
+			body = append(body, note("Already exists and is checked out; "+keys.Key(keymap.TextSubmit)+" opens it.", inner, stWarn)...)
 		} else {
-			body = append(body, note("Already exists; enter checks it out.", inner, stWarn)...)
+			body = append(body, note("Already exists; "+keys.Key(keymap.TextSubmit)+" checks it out.", inner, stWarn)...)
 		}
 	case name != "" && !validRefName(name):
 		body = append(body, note("Not a valid branch name.", inner, stErr)...)

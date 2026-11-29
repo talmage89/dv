@@ -54,7 +54,7 @@ var builtinTemplates = []Template{
 // builtinDescriptions say in a few words what each built-in template does.
 var builtinDescriptions = map[string]string{
 	TemplateNested: "one pool directory holds the clone and its worktrees",
-	TemplateBeside: "today's layout: the clone stays put, the pool sits beside it",
+	TemplateBeside: "the clone stays put, and the pool sits beside it",
 	TemplateMain:   "nested, with the clone named main",
 }
 

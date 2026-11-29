@@ -138,13 +138,18 @@ const usage = `dv — a pool of git worktrees for each repository it manages
 
   dv                     open the interface
   dv <branch>            go to <branch>, checking it out into a free worktree if needed
-  dv new <branch>        create <branch> from the base ref in a free worktree and go there
+  dv new [--base <ref>] <branch>
+                         create <branch> from the base ref (or <ref>) in a free
+                         worktree and go there
   dv main                go to the main worktree
 
   dv ls                  list checked-out and parked branches, most recent first
-  dv park <branch>       free <branch>'s worktree but keep it listed; dv unpark undoes
-  dv sweep [--force]     delete branches deleted on origin; free worktrees holding
-                         branches with no commit of yours
+  dv park <branch>       free <branch>'s worktree but keep it listed
+  dv unpark <branch>     take the park mark off <branch>
+  dv sweep [--force] [--no-fetch]
+                         remove branches deleted on origin; free worktrees holding
+                         branches with no commit of yours (--force discards a
+                         deleted branch's changes, --no-fetch uses the last fetch)
   dv scale [<n>]         show or change the number of pooled worktrees
   dv exec [-x <dir>]... <command>
                          run a command in every worktree, one after another (dv run
@@ -172,6 +177,7 @@ const usage = `dv — a pool of git worktrees for each repository it manages
   dv install [--write]   set up the shell integration (needed for dv to change directory)
   dv shell-init          print the shell function (eval "$(dv shell-init)")
   dv version
+  dv help
 
 Each repository dv manages is a context, found from where you stand: any worktree
 of its clone, or anywhere under its pool directory. --ctx <name|path> before or

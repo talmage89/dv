@@ -563,6 +563,7 @@ func (h *homeScreen) help() []helpSection {
 		{"list", []hint{
 			{keys.Key(keymap.HomeListDown) + " " + keys.Key(keymap.HomeListUp) + "  " + keys.Key(keymap.HomeUp) + " " + keys.Key(keymap.HomeDown), "move"},
 			{keys.Key(keymap.HomeOpen), "open"},
+			{keys.Pair(keymap.HomePageUp, keymap.HomePageDown), "move a page"},
 			{keys.Key(keymap.HomeSearch), "search again"},
 			{"lowercase", lowercaseHelp()},
 			{keys.Key(keymap.HomeEscape) + "  " + keys.Key(keymap.HomeQuit), "quit (ctrl+c quits anywhere)"},

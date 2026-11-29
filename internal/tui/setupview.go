@@ -60,9 +60,10 @@ func (s *setupScreen) view(a *App, w, h int) string {
 func (s *setupScreen) introLine(a *App, w int) string {
 	const gap = 2
 	intro := s.intro(a)
-	promise := "nothing changes on disk until enter"
+	submit := keys.Key(keymap.SetupSubmit)
+	promise := "nothing changes on disk until " + submit
 	if width(intro)+gap+width(promise) > w {
-		promise = "nothing changes until enter"
+		promise = "nothing changes until " + submit
 	}
 	return spreadOrLeft(intro, stMuted.Render(promise), w)
 }

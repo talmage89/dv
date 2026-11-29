@@ -535,7 +535,7 @@ func (s *execScreen) composeView(a *App, w, h int) string {
 		field("parallel", false, stMuted.Render(fmt.Sprintf("%d at a time", a.cfg.Int(config.KeyRunJobs)))),
 		"",
 	}
-	body = append(body, note("Runs with bash -c in each worktree, with $DV_BRANCH and $DV_WORKTREE set.", inner, stMuted)...)
+	body = append(body, note("Runs with bash -c in each worktree, with $DV_WORKTREE, $DV_BRANCH, $DV_MAIN and $DV_ROOT set.", inner, stMuted)...)
 	if len(s.history) > 0 {
 		body = append(body, "", field("recent", false, ""))
 		room := h - 2 - len(body)
@@ -706,7 +706,7 @@ func (s *execScreen) status(a *App) string {
 		parts = append(parts, fmt.Sprintf("%d running", running))
 	}
 	if s.scroll > 0 {
-		parts = append(parts, stMuted.Render("scrolled — G to follow"))
+		parts = append(parts, stMuted.Render("scrolled — "+keys.Key(keymap.ExecBottom)+" to follow"))
 	}
 	return strings.Join(parts, stMuted.Render(" · "))
 }
@@ -745,7 +745,7 @@ func (s *execScreen) hints(a *App) []hint {
 		return fitHints([]rankedHint{worktree, scroll, zoom,
 			{hint{keys.Key(keymap.ExecStop), "stop"}, rankNever},
 			failedOnly,
-			{hint{keys.Key(keymap.ListHelp), "keys"}, rankNever},
+			{hint{keys.Key(keymap.ListHelp), "help"}, rankNever},
 		}, a.w-4)
 	}
 	return fitHints([]rankedHint{worktree, scroll, zoom,
