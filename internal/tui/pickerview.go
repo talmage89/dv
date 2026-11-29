@@ -152,6 +152,10 @@ func (p *pickerScreen) detail(a *App, row pickerRow, w int) []string {
 		}
 		registration := row.listed.registration
 		details := p.details[row.name()]
+		if errors.Is(details.countErr, pool.ErrCloneMissing) {
+			add(stWarn.Render(cloneMissing(row.name(), registration.Main, a.home)))
+			break
+		}
 		// The template and the base each go whole or not at all.
 		about := stMuted.Render("main clone ") + tildify(registration.Main, a.home)
 		for _, part := range [][2]string{{"template", details.templateName}, {"base", details.base}} {

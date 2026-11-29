@@ -375,7 +375,20 @@ func (p *pickerScreen) open(a *App, row pickerRow) tea.Cmd {
 		a.notify(levelError, row.listed.err.Error())
 		return nil
 	}
+	// The lines under the list say where dv expected the clone, once the
+	// count that finds it gone comes in.
+	if errors.Is(pool.CheckMainClone(row.listed.registration), pool.ErrCloneMissing) {
+		a.notify(levelWarn, cloneMissing(row.name(), row.listed.registration.Main, a.home))
+		return p.count(a)
+	}
 	return openContext(a, row.listed.context)
+}
+
+// cloneMissing says that a context cannot open because its main clone is
+// not at main, and how to recover.
+func cloneMissing(name, main, home string) string {
+	return fmt.Sprintf("%s cannot open: its main clone is missing from %s. Put the clone back there, or %s forgets %s.",
+		name, tildify(main, home), keys.Key(keymap.PickerForget), name)
 }
 
 // openContext quits the picker, asking the command line to open dvContext's

@@ -317,16 +317,26 @@ type WorktreeCounts struct {
 	Free       int // pooled worktrees at no branch
 }
 
-// ErrCloneMissing is CountWorktrees finding no directory where a context's
-// main clone should be.
+// ErrCloneMissing is finding no directory where a context's main clone
+// should be.
 var ErrCloneMissing = errors.New("main clone missing")
+
+// CheckMainClone returns ErrCloneMissing, saying where dv expected the
+// clone, when nothing is where the registration places the context's main
+// clone.
+func CheckMainClone(registration config.Registration) error {
+	if _, err := os.Stat(registration.Main); errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%w at %s", ErrCloneMissing, registration.Main)
+	}
+	return nil
+}
 
 // CountWorktrees counts the worktrees of the context a registration places,
 // reading only git worktree list, so listing contexts never opens one. A
 // main clone that is gone is ErrCloneMissing.
 func CountWorktrees(ctx context.Context, registration config.Registration) (WorktreeCounts, error) {
-	if _, err := os.Stat(registration.Main); errors.Is(err, fs.ErrNotExist) {
-		return WorktreeCounts{}, fmt.Errorf("%w at %s", ErrCloneMissing, registration.Main)
+	if err := CheckMainClone(registration); err != nil {
+		return WorktreeCounts{}, err
 	}
 	out, err := gitx.Run(ctx, registration.Main, "worktree", "list", "--porcelain")
 	if err != nil {

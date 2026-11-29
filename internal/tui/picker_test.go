@@ -172,6 +172,35 @@ func TestPickerOpensTheChosenContext(t *testing.T) {
 	}
 }
 
+// Enter on a context whose main clone is gone keeps the picker open and
+// says where dv expected the clone and how to forget the context.
+func TestOpeningAContextWhoseCloneIsMissingSaysSo(t *testing.T) {
+	project, _ := twoContexts(t)
+	if err := os.Rename(project.Main, project.Main+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	a := newTestPicker(t, config.Elsewhere{})
+	press(a, "down")
+	if got := selectedLine(t, assertFrame(t, a)); !strings.HasPrefix(got, "›  my-project") {
+		t.Fatalf("selected %q", got)
+	}
+	cmd := press(a, keys.Key(keymap.PickerOpen))
+	if _, quits := find[tea.QuitMsg](cmd); quits || a.result().Exit == ExitOpen {
+		t.Fatal("opening a context without its clone closed the picker")
+	}
+	want := "my-project cannot open: its main clone is missing from ~/code/my-project. Put the clone back there, or " +
+		keys.Key(keymap.PickerForget) + " forgets my-project."
+	if a.toast.text != want {
+		t.Fatalf("toast = %q, want %q", a.toast.text, want)
+	}
+	// At any width the lines under the list say it whole.
+	a.Update(tea.WindowSizeMsg{Width: 60, Height: 24})
+	screen := assertFrame(t, a)
+	if flat := strings.Join(strings.Fields(screen), " "); !strings.Contains(flat, want) {
+		t.Fatalf("at 60 columns the lines under the list do not say %q:\n%s", want, screen)
+	}
+}
+
 // Opened from a context's home screen, the picker starts on that context
 // and esc goes back to it; started outside every context, esc quits.
 func TestPickerEscGoesBackToHomeOrQuits(t *testing.T) {
