@@ -95,7 +95,7 @@ func resizePool(a *App, plan pool.ScalePlan) action {
 					return opResult{err: err}
 				}
 				added = append(added, slot.Path)
-				return opResult{}
+				return opResult{touched: []string{slot.Path}}
 			},
 		})
 	}

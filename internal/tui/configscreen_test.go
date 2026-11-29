@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -110,6 +111,49 @@ func TestPoolSizeRowAddsWorktreesThroughTheRunner(t *testing.T) {
 	for _, slot := range []int{2, 3} {
 		if _, err := os.Stat(r.Slot(slot)); err != nil {
 			t.Fatalf("dev-%d was not added: %v", slot, err)
+		}
+	}
+}
+
+// Once the worktrees it added exist, the pool size row counts them as free,
+// rather than counting free worktrees forever.
+func TestThePoolSizeRowCountsTheWorktreesItAdded(t *testing.T) {
+	testrepo.New(t, 1)
+	a, _ := openConfig(t)
+	runToRest(a, a.refreshStatuses(nil))
+	press(a, "right", "right")
+	runToRest(a, press(a, keys.Key(keymap.ConfigEdit)))
+	press(a, "down", "up")
+	if got := lineWith(t, assertFrame(t, a), "› worktrees"); !strings.HasSuffix(got, "0 checked out · 3 free") {
+		t.Fatalf("after adding two worktrees, the pool size row = %q", got)
+	}
+}
+
+// runToRest hands a the steps' reports and the statuses cmd leads to, and
+// what each of those leads to in turn, until nothing more comes within a
+// second. Commands that wait longer, such as the animation's, are dropped.
+func runToRest(a *App, cmd tea.Cmd) {
+	pending := []tea.Cmd{cmd}
+	for len(pending) > 0 {
+		next := pending[0]
+		pending = pending[1:]
+		if next == nil {
+			continue
+		}
+		out := make(chan tea.Msg, 1)
+		go func() { out <- next() }()
+		var msg tea.Msg
+		select {
+		case msg = <-out:
+		case <-time.After(time.Second):
+			continue
+		}
+		switch msg := msg.(type) {
+		case tea.BatchMsg:
+			pending = append(pending, msg...)
+		case stepDoneMsg, statusMsg, statusDoneMsg:
+			_, then := a.Update(msg)
+			pending = append(pending, then)
 		}
 	}
 }
