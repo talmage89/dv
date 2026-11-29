@@ -160,6 +160,29 @@ func TestCheckoutUsesLowestCleanSlot(t *testing.T) {
 	}
 }
 
+// A worktree dv checks a branch out into holds git's untracked cache in its
+// index afterwards, for the statuses dv reads there, which never write the
+// index, to use; the repository's config stays as it was.
+func TestCheckoutLeavesAnUntrackedCacheInTheWorktree(t *testing.T) {
+	f := newFixture(t, 1)
+	f.branch("me/a")
+	res, err := f.repo.Checkout(context.Background(), "me/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := f.git(res.Path, "rev-parse", "--path-format=absolute", "--git-path", "index")
+	written, err := os.ReadFile(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(written), "UNTR") {
+		t.Fatal("the worktree's index holds no untracked cache after the checkout")
+	}
+	if err := exec.Command("git", "-C", res.Path, "config", "--get", "core.untrackedCache").Run(); err == nil {
+		t.Fatal("the checkout set core.untrackedCache in the repository's config")
+	}
+}
+
 func TestFreeSlotIgnoresWorktreeLocks(t *testing.T) {
 	f := newFixture(t, 2)
 	f.git(f.main, "worktree", "lock", "--reason", "prune protection", f.slot(1))

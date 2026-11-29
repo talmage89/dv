@@ -533,6 +533,7 @@ func detachWorktree(ctx context.Context, worktree, branch, target string, force 
 	if _, err := gitx.Run(ctx, worktree, append(args, target)...); err != nil {
 		return headLeft(ctx, worktree, branch), err
 	}
+	recordUntrackedCache(ctx, worktree)
 	return true, nil
 }
 

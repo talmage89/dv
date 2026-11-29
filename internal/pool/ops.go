@@ -113,6 +113,7 @@ func (r *Repo) Checkout(ctx context.Context, branch string) (CheckoutResult, err
 	if err != nil {
 		return CheckoutResult{}, fmt.Errorf("check out %s: %s", branch, gitx.Message(err))
 	}
+	recordUntrackedCache(ctx, slot.Path)
 	if b := snap.Branches[branch]; b != nil && b.Parked {
 		_ = r.unpark(ctx, branch)
 	}
@@ -155,6 +156,7 @@ func (r *Repo) NewBranch(ctx context.Context, branch, base string) (string, erro
 	if _, err := gitx.Run(ctx, slot.Path, "checkout", "--no-track", "-b", branch, base); err != nil {
 		return "", fmt.Errorf("create %s: %s", branch, gitx.Message(err))
 	}
+	recordUntrackedCache(ctx, slot.Path)
 	return slot.Path, nil
 }
 
@@ -184,6 +186,7 @@ func (r *Repo) Fresh(ctx context.Context, ref string) (string, error) {
 	if _, err := gitx.Run(ctx, slot.Path, "checkout", "--detach", ref); err != nil {
 		return "", fmt.Errorf("detach at %s: %s", ref, gitx.Message(err))
 	}
+	recordUntrackedCache(ctx, slot.Path)
 	return slot.Path, nil
 }
 

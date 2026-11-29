@@ -22,9 +22,15 @@ type Status struct {
 // Known reports whether the status was ever computed.
 func (s Status) Known() bool { return !s.CheckedAt.IsZero() }
 
+// statusArgs is the git status dv reads a worktree's state with. It turns
+// git's untracked cache on for this command alone, leaving every repository's
+// config as it is: git then reads the cache an index holds, and records one
+// whenever the command also writes the index.
+var statusArgs = []string{"-c", "core.untrackedCache=true", "status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignore-submodules=dirty"}
+
 // StatusOf runs `git status` in a worktree. It never takes the index lock.
 func StatusOf(ctx context.Context, path string) Status {
-	out, err := gitx.RunRaw(ctx, path, "status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignore-submodules=dirty")
+	out, err := gitx.RunRaw(ctx, path, statusArgs...)
 	st := Status{CheckedAt: time.Now()}
 	if err != nil {
 		st.Err = gitx.Message(err)
@@ -47,6 +53,15 @@ func StatusOf(ctx context.Context, path string) Status {
 	}
 	st.Dirty = st.Files > 0
 	return st
+}
+
+// recordUntrackedCache runs git status in worktree right after a dv
+// operation wrote its index, letting git write the index back: git records
+// its untracked cache and the file stats it refreshed there, which the
+// statuses dv reads later, never writing the index, then use. A failure
+// costs only those statuses' speed, so nobody hears of it.
+func recordUntrackedCache(ctx context.Context, worktree string) {
+	_, _ = gitx.RunWritingIndex(ctx, worktree, statusArgs...)
 }
 
 // StatusAll computes statuses for paths with bounded concurrency, calling

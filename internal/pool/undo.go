@@ -301,6 +301,7 @@ func (r *Repo) checkOutAgain(ctx context.Context, branch, worktree string) (path
 	if _, err := gitx.Run(ctx, slot.Path, "checkout", branch); err != nil {
 		return "", false, fmt.Errorf("check %s out again: %s", branch, gitx.Message(err))
 	}
+	recordUntrackedCache(ctx, slot.Path)
 	if local.Parked {
 		if err := r.unpark(ctx, branch); err != nil {
 			return slot.Path, true, &Remains{

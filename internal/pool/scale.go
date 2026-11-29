@@ -90,6 +90,7 @@ func (r *Repo) AddSlot(ctx context.Context, path string) error {
 	if _, err := gitx.Run(ctx, r.Main, "worktree", "add", "--detach", path, detachTarget(ctx, r.Main, r.Base)); err != nil {
 		return fmt.Errorf("create %s: %s", baseName(path), gitx.Message(err))
 	}
+	recordUntrackedCache(ctx, path)
 	return nil
 }
 
