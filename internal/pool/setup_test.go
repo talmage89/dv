@@ -267,8 +267,9 @@ func TestAWorktreeThatCannotBeAddedLeavesTheContext(t *testing.T) {
 			break
 		}
 	}
-	if err == nil || !strings.Contains(err.Error(), "api is a context now, with 1 of its 3 new worktrees; dv scale 3 adds the rest") {
-		t.Fatalf("run: %v", err)
+	left := LeftBehind(err)
+	if len(left) != 1 || left[0] != "api is a context now, with 1 of its 3 new worktrees; dv scale 3 adds the rest" {
+		t.Fatalf("run: %v, leaving %q", err, left)
 	}
 	if registered, ok := setup.Context(); !ok || registered.Name() != "api" {
 		t.Fatal("the context went")

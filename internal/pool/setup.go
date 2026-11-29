@@ -547,8 +547,9 @@ func (p SetupPlan) Start() (*Setup, error) {
 //
 // Until the context is registered, a failure puts back what the set-up
 // changed: the clone moves back to where it was, and directories made for
-// it go. Once it is registered, the context stays and the failure says what
-// is missing.
+// it go. Once it is registered, the context stays. A failure that leaves
+// anything other than how it was is a Remains saying what it left, so a
+// front end that names a cancelled step still says it.
 func (s *Setup) Steps() []SetupStep {
 	var steps []SetupStep
 	switch source := s.plan.Source.(type) {
@@ -688,12 +689,12 @@ func (s *Setup) moveBack(ctx context.Context, cause error) error {
 	ctx = context.WithoutCancel(ctx)
 	clone := s.plan.Source.(ExistingClone).Path
 	if err := os.Rename(s.plan.Main, clone); err != nil {
-		return fmt.Errorf("%w. Moving the clone back failed too (%w), so it is at %s; run git worktree repair there", cause, err, s.plan.Main)
+		return &Remains{Failure: cause, Left: fmt.Sprintf("moving the clone back failed too (%v), so it is at %s; run git worktree repair there", err, s.plan.Main)}
 	}
 	s.moved = false
 	s.removeCreated()
 	if err := repairWorktrees(ctx, clone, s.plan.Moves[1:], func(move Move) string { return move.From }); err != nil {
-		return fmt.Errorf("%w. dv moved the clone back to %s, but then %w; run git worktree repair there", cause, clone, err)
+		return &Remains{Failure: cause, Left: fmt.Sprintf("dv moved the clone back to %s, but then %v; run git worktree repair there", clone, err)}
 	}
 	return fmt.Errorf("%w. dv moved the clone back to %s, and nothing else changed", cause, clone)
 }
@@ -706,7 +707,7 @@ func (s *Setup) register(ctx context.Context) error {
 			return s.moveBack(ctx, err)
 		}
 		if _, cloned := s.plan.Source.(NewClone); cloned {
-			return fmt.Errorf("%w. The new clone is at %s; nothing else changed", err, s.plan.Main)
+			return &Remains{Failure: err, Left: fmt.Sprintf("the new clone is at %s; nothing else changed", s.plan.Main)}
 		}
 		return err
 	}
@@ -719,8 +720,10 @@ func (s *Setup) register(ctx context.Context) error {
 
 func (s *Setup) createPool(context.Context) error {
 	if err := os.MkdirAll(s.plan.Root, 0o755); err != nil {
-		return fmt.Errorf("create the pool directory: %w. %s is a context now, without worktrees; once that is fixed, dv scale %d adds them",
-			err, s.plan.Name, s.plan.pooledCount())
+		return &Remains{
+			Failure: fmt.Errorf("create the pool directory: %w", err),
+			Left:    fmt.Sprintf("%s is a context now, without worktrees; once that is fixed, dv scale %d adds them", s.plan.Name, s.plan.pooledCount()),
+		}
 	}
 	return nil
 }
@@ -743,8 +746,11 @@ func (s *Setup) addWorktree(ctx context.Context, path string) error {
 // missingWorktrees is cause with what adding worktrees left: a context with
 // fewer than planned.
 func (s *Setup) missingWorktrees(cause error) error {
-	return fmt.Errorf("%w. %s is a context now, with %d of its %d new worktrees; dv scale %d adds the rest",
-		cause, s.plan.Name, len(s.added), len(s.plan.NewWorktrees()), s.plan.pooledCount())
+	return &Remains{
+		Failure: cause,
+		Left: fmt.Sprintf("%s is a context now, with %d of its %d new worktrees; dv scale %d adds the rest",
+			s.plan.Name, len(s.added), len(s.plan.NewWorktrees()), s.plan.pooledCount()),
+	}
 }
 
 func (s *Setup) syncWorktrees(ctx context.Context) error {
