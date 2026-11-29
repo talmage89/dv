@@ -374,11 +374,17 @@ func TestForgettingTheOpenContextClosesIt(t *testing.T) {
 	project, _ := twoContexts(t)
 	a := newTestPickerFromHome(t, project)
 	forgotten := a.repo
+	staleRead := a.reloadSnapshot()
 
 	press(a, keys.Key(keymap.PickerForget))
 	reloadPicker(t, a, finishAction(t, a, press(a, keys.Key(keymap.ModalYes))))
 	if a.inContext() || len(a.stack) != 1 || a.top() != a.stack[a.pickerAt()] {
 		t.Fatalf("the forgotten context is still open (%v) with %d screens; want the picker alone", a.inContext(), len(a.stack))
+	}
+	// A read of the closed context, which closing cancelled, is dropped.
+	a.Update(staleRead())
+	if message, showing := a.message(); showing && message.level == levelError {
+		t.Fatalf("a read of the closed context reached the picker: %q", message.text)
 	}
 	if out := assertFrame(t, a); !strings.HasPrefix(strings.TrimSpace(lines(out)[0]), "dv  ›  contexts") {
 		t.Fatalf("the header still names the forgotten context:\n%s", out)

@@ -124,9 +124,10 @@ type App struct {
 
 	// contextState is the open context's, all zero outside every context.
 	contextState
-	// contextsOpened numbers the contexts the interface has opened, so the
-	// report of background work for a context since closed is dropped (see
-	// bound).
+	// contextsOpened numbers the contexts the interface has opened, and
+	// moves on as each closes, so the report of background work for a
+	// context since closed is dropped (see bound), even while no other is
+	// open.
 	contextsOpened int
 	agents         bool // an agent runtime is installed, so the home list shows the sessions column
 
@@ -320,6 +321,7 @@ func (a *App) closeContext() {
 	// this pool to replace their predictions.
 	a.actions = nil
 	a.contextState = contextState{}
+	a.contextsOpened++
 }
 
 // closeForgotten closes the open context, which the picker forgot, as soon
