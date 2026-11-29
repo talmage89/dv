@@ -40,7 +40,7 @@ func TestDefaultsBindEveryActionWithoutConflicts(t *testing.T) {
 }
 
 func TestOverridesFollowRenamedActionsAndSayWhereRemovedOnesWent(t *testing.T) {
-	keymap := loadDefaults(t, "home.run E\nhome.delete ctrl+d\nhome.scale G\nhome.main\nhome.nope Q\n")
+	keymap := loadDefaults(t, "home.run E\nhome.delete ctrl+d\nhome.scale G\nhome.main\nhome.nope Q\nscale.apply space\n")
 	if !keymap.Is("E", HomeExec) || keymap.Is("X", HomeExec) {
 		t.Errorf("home.run's keys should replace home.exec's: %v", keymap.bindings[HomeExec])
 	}
@@ -53,6 +53,7 @@ func TestOverridesFollowRenamedActionsAndSayWhereRemovedOnesWent(t *testing.T) {
 		"overrides.conf: line 3: home.scale was removed: the pool size is the first row of config now (home.config)",
 		"overrides.conf: line 4: home.main was removed: the main worktree is a jump place now (home.jump)",
 		`overrides.conf: line 5: unknown action "home.nope"`,
+		"overrides.conf: line 6: scale.apply was removed: the pool size is the first row of config now, where config.edit applies it",
 	}
 	if strings.Join(keymap.Warnings, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("warnings =\n%s\nwant\n%s", strings.Join(keymap.Warnings, "\n"), strings.Join(want, "\n"))

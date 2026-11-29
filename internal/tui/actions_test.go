@@ -457,24 +457,6 @@ func TestSweepPromptSaysWhichIgnoredFilesStay(t *testing.T) {
 	}
 }
 
-func TestScalingAddsWorktreesThroughTheRunner(t *testing.T) {
-	r := testrepo.New(t, 1)
-	a := newTestApp(t)
-	press(a, keys.Key(keymap.HomeConfig), "enter", "up") // up raises the target
-	cmd := press(a, keys.Key(keymap.ScaleApply))
-	if len(a.snap.Slots) != 2 || a.workingLabel() != "scaling" {
-		t.Fatalf("slots = %d, activity = %q; want dev-2 shown at once while scaling", len(a.snap.Slots), a.workingLabel())
-	}
-	synced := mustFind[scaleSyncMsg](t, finishAction(t, a, cmd))
-	a.Update(synced)
-	if a.toast == nil || a.toast.text != "Scaled to 2 worktrees" {
-		t.Fatalf("toast = %+v", a.toast)
-	}
-	if _, err := os.Stat(r.Slot(2)); err != nil {
-		t.Fatalf("dev-2 was not created: %v", err)
-	}
-}
-
 // writeHook installs a git hook shared by every worktree of r.
 func writeHook(t *testing.T, r *testrepo.Repo, name, body string) {
 	t.Helper()

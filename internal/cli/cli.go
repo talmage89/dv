@@ -1064,10 +1064,8 @@ func (s *session) editEnvSuffix(location config.Location) int {
 	if err != nil {
 		return fail(err)
 	}
-	editor := cmp.Or(os.Getenv("EDITOR"), os.Getenv("VISUAL"), "vi")
 	path := in.Context.EnvSuffixPath()
-	// The editor may carry its own arguments, such as "code --wait".
-	edit := exec.CommandContext(s.ctx, "sh", "-c", editor+` "$1"`, "dv", path)
+	edit, editor := in.Context.EditEnvSuffix(s.ctx)
 	edit.Stdin, edit.Stdout, edit.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := edit.Run(); err != nil {
 		return fail(fmt.Errorf("%s did not finish (%w), so dv synced nothing; the env suffix is %s", editor, err, path))

@@ -411,6 +411,8 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case stepDoneMsg:
 		return a, a.stepDone(msg)
+	case configSavedMsg:
+		return a, a.takeSettings(msg)
 	case contextsLoadedMsg, contextsCountedMsg:
 		// The picker is under the set-up screen while a set-up runs.
 		return a, a.stack[0].update(a, msg)

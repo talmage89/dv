@@ -224,7 +224,7 @@ func (h *homeScreen) key(a *App, msg tea.KeyPressMsg) tea.Cmd {
 	case keys.Is(k, keymap.HomeContexts):
 		return a.openPicker()
 	case keys.Is(k, keymap.HomeConfig):
-		return a.push(newConfigScreen())
+		return a.push(newConfigScreen(a))
 	case keys.Is(k, keymap.HomeLog):
 		return a.push(newLogScreen())
 	case keys.Is(k, keymap.HomeFetch):

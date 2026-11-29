@@ -1,11 +1,13 @@
 package config
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -72,6 +74,15 @@ func (c Context) EnvSuffix() (text string, changed time.Time, err error) {
 	}
 	data, err := os.ReadFile(path)
 	return string(data), info.ModTime(), err
+}
+
+// EditEnvSuffix is the command that opens the env suffix itself, not a
+// copy, in the user's editor: $EDITOR, else $VISUAL, else vi, run by the
+// shell so an editor with its own arguments, such as "code --wait", works.
+// It returns the editor's name too, for messages.
+func (c Context) EditEnvSuffix(ctx context.Context) (edit *exec.Cmd, editor string) {
+	editor = cmp.Or(os.Getenv("EDITOR"), os.Getenv("VISUAL"), "vi")
+	return exec.CommandContext(ctx, "sh", "-c", editor+` "$1"`, "dv", c.EnvSuffixPath()), editor
 }
 
 // SetEnvSuffix replaces the env suffix with text in one rename. An empty text

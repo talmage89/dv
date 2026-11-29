@@ -1,0 +1,310 @@
+package tui
+
+import (
+	"context"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/talmage89/dv/internal/config"
+	"github.com/talmage89/dv/internal/testrepo"
+	"github.com/talmage89/dv/keymap"
+)
+
+// openConfig opens the config screen from home, at 132 columns and tall
+// enough for every row.
+func openConfig(t *testing.T) (*App, *configScreen) {
+	t.Helper()
+	a := newTestApp(t)
+	a.Update(tea.WindowSizeMsg{Width: 132, Height: 60})
+	press(a, keys.Key(keymap.HomeConfig))
+	screen, ok := a.top().(*configScreen)
+	if !ok {
+		t.Fatalf("the config key opened %T", a.top())
+	}
+	return a, screen
+}
+
+// selectRow puts the cursor on the row labeled label.
+func selectRow(t *testing.T, a *App, s *configScreen, label string) {
+	t.Helper()
+	at := slices.IndexFunc(s.rows(a), func(row configRow) bool { return row.label == label })
+	if at < 0 {
+		t.Fatalf("no row is labeled %q", label)
+	}
+	s.moveTo(a, at)
+}
+
+// saved hands the App the settings change cmd writes.
+func saved(t *testing.T, a *App, cmd tea.Cmd) {
+	t.Helper()
+	msg := mustFind[configSavedMsg](t, cmd)
+	if msg.err != nil {
+		t.Fatalf("saving failed: %v", msg.err)
+	}
+	a.Update(msg)
+}
+
+func read(t *testing.T, path string) string {
+	t.Helper()
+	data, _ := os.ReadFile(path)
+	return string(data)
+}
+
+func TestConfigHasASectionPerSettingsFile(t *testing.T) {
+	testrepo.New(t, 3)
+	a, _ := openConfig(t)
+	screen := assertFrame(t, a)
+	shared, err := config.SharedFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	headings := []string{
+		"app   ~/config/dv/contexts/app/config",
+		"all contexts   " + tildify(shared.Path, a.home) + "; a context can override any of these",
+	}
+	labels := []string{"pool", "worktrees", "main clone", "root", "prefix", "branches", "base", "jump", "e  empty", "m  main", "add", "sync",
+		"syncEnv", "env suffix", "syncClaude", "you", "user", "emails", "preview", "layout", "status", "sessions", "commits", "files", "command",
+		"look", "palette", "new contexts", "template", "exec", "exec parallelism"}
+	last := -1
+	for _, want := range append(headings[:1], append(labels[:15], append(headings[1:], labels[15:]...)...)...) {
+		at := strings.Index(screen[last+1:], want)
+		if at < 0 {
+			t.Fatalf("%q is missing or out of order:\n%s", want, screen)
+		}
+		last += 1 + at
+	}
+	if got := lineWith(t, screen, "› worktrees"); got != "› worktrees         ‹ 3 ›    0 checked out · 3 free" {
+		t.Errorf("the pool size row = %q", got)
+	}
+	if got := lineWith(t, screen, "e  empty"); !strings.HasPrefix(got, "e  empty          free worktree at the base ref") || !strings.HasSuffix(got, "default") {
+		t.Errorf("the empty jump place's row = %q", got)
+	}
+}
+
+func TestPoolSizeRowAddsWorktreesThroughTheRunner(t *testing.T) {
+	r := testrepo.New(t, 1)
+	a, _ := openConfig(t)
+	press(a, "right", "right")
+	if got := lineWith(t, assertFrame(t, a), "› worktrees"); got != "› worktrees         ‹ 3 ›    enter adds dev-2 to dev-3" {
+		t.Fatalf("the pool size row = %q", got)
+	}
+	if _, err := os.Stat(r.Slot(2)); err == nil {
+		t.Fatal("changing the size added a worktree before enter")
+	}
+
+	cmd := press(a, keys.Key(keymap.ConfigEdit))
+	if len(a.snap.Slots) != 3 || a.workingLabel() != "scaling to 3 worktrees" {
+		t.Fatalf("slots = %d, activity = %q; want dev-2 and dev-3 shown at once while scaling", len(a.snap.Slots), a.workingLabel())
+	}
+	if got := lineWith(t, assertFrame(t, a), "› worktrees"); !strings.HasSuffix(got, "scaling to 3 worktrees") {
+		t.Fatalf("while scaling, the pool size row = %q", got)
+	}
+	finishAction(t, a, cmd)
+	if a.toast == nil || a.toast.text != "Scaled to 3 worktrees" {
+		t.Fatalf("toast = %+v", a.toast)
+	}
+	for _, slot := range []int{2, 3} {
+		if _, err := os.Stat(r.Slot(slot)); err != nil {
+			t.Fatalf("dev-%d was not added: %v", slot, err)
+		}
+	}
+}
+
+// Shrinking stops at the worktrees in use, and removes only free ones.
+func TestPoolSizeRowRemovesOnlyFreeWorktrees(t *testing.T) {
+	r := testrepo.New(t, 3)
+	r.Checkout(2, "me/feature")
+	a, _ := openConfig(t)
+	for range 5 {
+		press(a, "left")
+	}
+	if got := lineWith(t, assertFrame(t, a), "› worktrees"); got != "› worktrees         ‹ 1 ›    enter removes dev-1 and dev-3" {
+		t.Fatalf("the pool size row = %q", got)
+	}
+	finishAction(t, a, press(a, keys.Key(keymap.ConfigEdit)))
+	for slot, kept := range map[int]bool{1: false, 2: true, 3: false} {
+		if _, err := os.Stat(r.Slot(slot)); (err == nil) != kept {
+			t.Errorf("dev-%d: kept %v, want %v", slot, err == nil, kept)
+		}
+	}
+}
+
+// Leaving the pool size row forgets a size not applied.
+func TestLeavingThePoolSizeRowKeepsTheSize(t *testing.T) {
+	testrepo.New(t, 2)
+	a, s := openConfig(t)
+	press(a, "right", "down", "up")
+	if s.poolSizeTarget(a) != 2 {
+		t.Fatalf("the target is %d after leaving the row, want the pool's 2", s.poolSizeTarget(a))
+	}
+}
+
+func TestConfigSavesWhereTheValueLives(t *testing.T) {
+	r := testrepo.New(t, 1)
+	a, s := openConfig(t)
+	shared, err := config.SharedFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	selectRow(t, a, s, "syncEnv")
+	saved(t, a, press(a, "right"))
+	selectRow(t, a, s, "palette")
+	saved(t, a, press(a, "right"))
+	if own := read(t, r.Context.File().Path); !strings.Contains(own, "syncEnv = true") || strings.Contains(own, "palette") {
+		t.Fatalf("context file:\n%s", own)
+	}
+	if !strings.Contains(read(t, shared.Path), "palette = ember") {
+		t.Fatalf("shared file:\n%s", read(t, shared.Path))
+	}
+	if !a.cfg.Bool(config.KeySyncEnv) || a.cfg.String(config.KeyPalette) != "ember" {
+		t.Fatal("the saved settings did not take effect")
+	}
+
+	// Editing a value the context overrides edits the override.
+	if err := config.Set(context.Background(), r.Context.File(), config.KeyPalette, "mono"); err != nil {
+		t.Fatal(err)
+	}
+	saved(t, a, s.write(a, "", func(context.Context) error { return nil }))
+	saved(t, a, press(a, "left"))
+	if !strings.Contains(read(t, r.Context.File().Path), "palette = silver") || !strings.Contains(read(t, shared.Path), "palette = ember") {
+		t.Fatalf("after editing the override:\ncontext file:\n%s\nshared file:\n%s", read(t, r.Context.File().Path), read(t, shared.Path))
+	}
+}
+
+func TestConfigSaysWhereEachValueComesFrom(t *testing.T) {
+	r := testrepo.New(t, 1)
+	t.Setenv("DEV_USER", "someone")
+	ctx := context.Background()
+	shared, err := config.SharedFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for file, value := range map[config.File]string{shared: "ember", r.Context.File(): "orchid"} {
+		if err := config.Set(ctx, file, config.KeyPalette, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := config.Set(ctx, shared, config.KeyPreviewLayout, "below"); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := openConfig(t)
+	screen := assertFrame(t, a)
+	for row, source := range map[string]string{
+		"palette": "this context, over all contexts' ember",
+		"layout":  "all contexts",
+		"user":    "$DEV_USER",
+		"emails":  "default",
+		"root":    "this context",
+	} {
+		if got := lineWith(t, screen, "  "+row+"  "); !strings.HasSuffix(got, source) {
+			t.Errorf("the %s row = %q, want it to end with %q", row, got, source)
+		}
+	}
+}
+
+func TestJumpPlacesCanBeEditedAddedAndRemoved(t *testing.T) {
+	r := testrepo.New(t, 1)
+	a, s := openConfig(t)
+
+	selectRow(t, a, s, "add")
+	press(a, keys.Key(keymap.ConfigEdit))
+	typeText(a, "r release origin/release")
+	saved(t, a, press(a, keys.Key(keymap.TextSubmit)))
+	if got := lineWith(t, assertFrame(t, a), "r  release"); !strings.Contains(got, "r  release        free worktree at origin/release") {
+		t.Fatalf("the added place's row = %q", got)
+	}
+
+	selectRow(t, a, s, "m  main")
+	press(a, keys.Key(keymap.ConfigEdit))
+	s.input.SetValue("h home main")
+	saved(t, a, press(a, keys.Key(keymap.TextSubmit)))
+
+	selectRow(t, a, s, "e  empty")
+	saved(t, a, press(a, keys.Key(keymap.ConfigReset)))
+	if own := read(t, r.Context.File().Path); !strings.Contains(own, "jump = h home main\n") || !strings.Contains(own, "jump = r release origin/release\n") || strings.Contains(own, "empty") {
+		t.Fatalf("context file:\n%s", own)
+	}
+	places := a.cfg.JumpPlaces()
+	if len(places) != 2 || places[0].String() != "h home main" || places[1].String() != "r release origin/release" {
+		t.Fatalf("places = %v", places)
+	}
+}
+
+func TestTheMainCloneIsReadOnly(t *testing.T) {
+	r := testrepo.New(t, 1)
+	a, s := openConfig(t)
+	selectRow(t, a, s, "main clone")
+	for _, key := range []keymap.Action{keymap.ConfigEdit, keymap.ConfigReset, keymap.ConfigNext} {
+		if cmd := press(a, keys.Key(key)); cmd != nil {
+			if _, wrote := find[configSavedMsg](cmd); wrote {
+				t.Fatalf("%s changed the main clone", key)
+			}
+		}
+	}
+	if s.editing || strings.Contains(read(t, r.Context.File().Path), "main = /elsewhere") {
+		t.Fatal("the main clone opened for editing")
+	}
+}
+
+// Once the editor changes the env suffix, every worktree's .env syncs when
+// syncEnv is on.
+func TestEditingTheEnvSuffixSyncs(t *testing.T) {
+	r := testrepo.New(t, 1)
+	a, s := openConfig(t)
+	selectRow(t, a, s, "env suffix")
+	if got := lineWith(t, assertFrame(t, a), "env suffix"); !strings.Contains(got, "empty    enter opens $EDITOR") {
+		t.Fatalf("the env suffix row = %q", got)
+	}
+
+	s.update(a, envSuffixEditedMsg{before: "", editor: "vi"})
+	if a.toast.text != "The env suffix is unchanged." {
+		t.Fatalf("toast = %q", a.toast.text)
+	}
+
+	if err := r.Context.SetEnvSuffix("PORT=3{name}\nDEBUG=1\n"); err != nil {
+		t.Fatal(err)
+	}
+	if cmd := s.update(a, envSuffixEditedMsg{before: "", editor: "vi"}); cmd != nil || !strings.Contains(a.toast.text, "syncEnv is off") {
+		t.Fatalf("with syncEnv off: toast %q, cmd %v", a.toast.text, cmd != nil)
+	}
+	if got := lineWith(t, assertFrame(t, a), "env suffix"); !strings.Contains(got, "2 lines · PORT=3{name}") {
+		t.Fatalf("the env suffix row = %q", got)
+	}
+
+	selectRow(t, a, s, "syncEnv")
+	saved(t, a, press(a, "right"))
+	r.Write(r.Root, ".env", "SHARED=1\n")
+	sync := s.update(a, envSuffixEditedMsg{before: "", editor: "vi"})
+	a.Update(mustFind[syncDoneMsg](t, sync))
+	if env := read(t, r.Slot(1)+"/.env"); env != "SHARED=1\nPORT=3dev-1\nDEBUG=1\n" {
+		t.Fatalf("dev-1's .env = %q", env)
+	}
+
+	failed := s.update(a, envSuffixEditedMsg{before: "", editor: "vi", err: os.ErrPermission})
+	if failed != nil || !strings.Contains(a.toast.text, "vi did not finish") {
+		t.Fatalf("a failed editor: toast %q", a.toast.text)
+	}
+}
+
+func TestConfigFitsEveryWidth(t *testing.T) {
+	r := testrepo.New(t, 2)
+	r.Checkout(1, "me/a-very-long-branch-name-that-goes-on-and-on-and-on-past-the-edge-of-the-screen")
+	a, s := openConfig(t)
+	for _, size := range [][2]int{{60, 16}, {80, 24}, {100, 30}, {132, 36}, {180, 40}} {
+		a.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		for range s.rows(a) {
+			screen := assertFrame(t, a)
+			label := s.selected(a).label
+			if !strings.Contains(screen, "› "+label) {
+				t.Fatalf("at %dx%d the selected row %q is off screen:\n%s", size[0], size[1], label, screen)
+			}
+			press(a, "down")
+		}
+		s.moveTo(a, 0)
+	}
+}

@@ -30,7 +30,6 @@ const (
 	ScopeNewBranch Scope = "newbranch"
 	ScopeConfig    Scope = "config"
 	ScopeLog       Scope = "log"
-	ScopeScale     Scope = "scale"
 	ScopeRun       Scope = "run"
 	ScopePicker    Scope = "picker"
 	ScopeSetup     Scope = "setup"
@@ -98,11 +97,6 @@ const (
 	LogForceSync Action = "log.force-sync"
 	LogClear     Action = "log.clear"
 
-	ScaleDown  Action = "scale.down"
-	ScaleUp    Action = "scale.up"
-	ScaleErase Action = "scale.erase"
-	ScaleApply Action = "scale.apply"
-
 	RunWhere       Action = "run.where"
 	RunHistoryPrev Action = "run.history-prev"
 	RunHistoryNext Action = "run.history-next"
@@ -147,7 +141,6 @@ var actions = []Action{
 	NewBranchSwitch,
 	ConfigEdit, ConfigPrev, ConfigNext, ConfigReset,
 	LogUndo, LogSync, LogForceSync, LogClear,
-	ScaleDown, ScaleUp, ScaleErase, ScaleApply,
 	RunWhere, RunHistoryPrev, RunHistoryNext, RunPageUp, RunPageDown, RunTop,
 	RunBottom, RunZoom, RunFailedOnly, RunRerunFailed, RunRerunAll, RunStop, RunEdit,
 	PickerOpen, PickerForget, PickerBack,
@@ -166,9 +159,13 @@ var renamed = map[Action]Action{
 // removed maps actions that no longer exist to where their behavior went,
 // for the warning an override naming one gets.
 var removed = map[Action]string{
-	"home.fresh": "a free worktree at the base ref is a jump place now (" + string(HomeJump) + ")",
-	"home.main":  "the main worktree is a jump place now (" + string(HomeJump) + ")",
-	"home.scale": "the pool size is the first row of config now (" + string(HomeConfig) + ")",
+	"home.fresh":  "a free worktree at the base ref is a jump place now (" + string(HomeJump) + ")",
+	"home.main":   "the main worktree is a jump place now (" + string(HomeJump) + ")",
+	"home.scale":  "the pool size is the first row of config now (" + string(HomeConfig) + ")",
+	"scale.down":  "the pool size is the first row of config now, where " + string(ConfigPrev) + " lowers it",
+	"scale.up":    "the pool size is the first row of config now, where " + string(ConfigNext) + " raises it",
+	"scale.erase": "the pool size is the first row of config now, changed with " + string(ConfigPrev) + " and " + string(ConfigNext),
+	"scale.apply": "the pool size is the first row of config now, where " + string(ConfigEdit) + " applies it",
 }
 
 // Keymap maps actions to the keys that trigger them.

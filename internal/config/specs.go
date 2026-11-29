@@ -137,7 +137,7 @@ func specs() []Spec {
 		{Key: KeyTemplate, Scope: ScopeShared, Kind: KindText, Label: "Template",
 			Help:    "The layout set-up offers first: nested, beside, main, or one of your own in templates/.",
 			Default: func(*Config) string { return DefaultTemplate }},
-		{Key: KeyRunJobs, Scope: ScopeShared, Kind: KindCount, Label: "Run parallelism",
+		{Key: KeyRunJobs, Scope: ScopeShared, Kind: KindCount, Label: "Exec parallelism",
 			Help:    "How many worktrees the exec screen runs a command in at once.",
 			Default: func(*Config) string { return "4" }},
 	}

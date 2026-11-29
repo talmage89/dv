@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -200,10 +199,6 @@ func TestEveryScreenFits(t *testing.T) {
 			assertFrame(t, a)
 			press(a, "esc")
 		}
-		press(a, keys.Key(keymap.HomeConfig), "enter") // the pool size row opens the scale screen
-		assertFrame(t, a)
-		press(a, "esc", "esc")
-		assertFrame(t, a)
 	}
 }
 
@@ -216,19 +211,6 @@ func TestContextsKeyEndsAskingForThePicker(t *testing.T) {
 	}
 	if _, ok := find[tea.QuitMsg](cmd); !ok {
 		t.Fatal("the contexts key did not end the interface")
-	}
-}
-
-func TestPoolSizeIsConfigsFirstRow(t *testing.T) {
-	testrepo.New(t, 3)
-	a := newTestApp(t)
-	press(a, keys.Key(keymap.HomeConfig))
-	if out := assertFrame(t, a); !strings.Contains(out, "worktrees           3   0 checked out · 3 free") {
-		t.Fatalf("config should open on the pool size:\n%s", out)
-	}
-	press(a, "enter")
-	if _, ok := a.top().(*scaleScreen); !ok {
-		t.Fatalf("enter on the pool size opened %T, want the scale screen", a.top())
 	}
 }
 
@@ -369,49 +351,6 @@ func TestHistoryRoundTrip(t *testing.T) {
 	other := testrepo.Build(t, filepath.Join(r.Dir, "other"), testrepo.Beside, 0)
 	if history := loadHistory(other.Register("other").ExecHistoryPath()); len(history) != 0 {
 		t.Fatalf("another context's history = %q", history)
-	}
-}
-
-func TestConfigScreenSavesWhereTheValueLives(t *testing.T) {
-	r := testrepo.New(t, 1)
-	a := newTestApp(t)
-	screen := newConfigScreen()
-	a.push(screen)
-	saveSetting := func(key config.Key, value string) {
-		t.Helper()
-		screen.cursor = firstSettingRow + slices.IndexFunc(config.Specs, func(spec config.Spec) bool { return spec.Key == key })
-		screen.save(a, value)
-		if screen.err != "" {
-			t.Fatalf("saving %s: %s", key, screen.err)
-		}
-	}
-	read := func(path string) string {
-		t.Helper()
-		data, _ := os.ReadFile(path)
-		return string(data)
-	}
-	shared, err := config.SharedFile()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	saveSetting(config.KeySyncEnv, "true")
-	saveSetting(config.KeyPalette, "ember")
-	if own := read(r.Context.File().Path); !strings.Contains(own, "syncEnv = true") || strings.Contains(own, "palette") {
-		t.Fatalf("context file:\n%s", own)
-	}
-	if !strings.Contains(read(shared.Path), "palette = ember") {
-		t.Fatalf("shared file:\n%s", read(shared.Path))
-	}
-
-	// Editing a value the context overrides edits the override.
-	if err := config.Set(context.Background(), r.Context.File(), config.KeyPalette, "mono"); err != nil {
-		t.Fatal(err)
-	}
-	screen.reload(a, "")
-	saveSetting(config.KeyPalette, "orchid")
-	if !strings.Contains(read(r.Context.File().Path), "palette = orchid") || !strings.Contains(read(shared.Path), "palette = ember") {
-		t.Fatalf("after editing the override:\ncontext file:\n%s\nshared file:\n%s", read(r.Context.File().Path), read(shared.Path))
 	}
 }
 
