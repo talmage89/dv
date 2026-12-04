@@ -73,7 +73,8 @@ func recordUntrackedCache(ctx context.Context, worktree string) {
 
 // StatusAll computes statuses for paths with bounded concurrency, calling
 // onEach as each finishes. Parallel `git status` across many worktrees of a
-// large repo thrashes the filesystem, so concurrency stays low.
+// large repo thrashes the filesystem, so concurrency stays bounded: past
+// about half the cores, more at once finishes no sooner.
 func StatusAll(ctx context.Context, paths []string, onEach func(path string, st Status)) {
 	sem := make(chan struct{}, statusConcurrency())
 	var wg sync.WaitGroup
@@ -94,5 +95,5 @@ func StatusAll(ctx context.Context, paths []string, onEach func(path string, st 
 }
 
 func statusConcurrency() int {
-	return min(max(runtime.NumCPU()/3, 2), 4)
+	return min(max(runtime.NumCPU()/2, 2), 8)
 }
