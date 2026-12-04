@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -64,10 +65,10 @@ func settingsPath(elements ...string) (string, error) {
 // setting written on several lines has several values, in file order. A
 // missing file holds no settings.
 func readFile(ctx context.Context, path string) (map[string][]string, error) {
-	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+	out, err := listFile(ctx, path)
+	if errors.Is(err, fs.ErrNotExist) {
 		return map[string][]string{}, nil
 	}
-	out, err := gitx.RunRaw(ctx, configCommandDir, "config", "--file", path, "--null", "--list")
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %s", path, gitx.Message(err))
 	}
@@ -79,6 +80,47 @@ func readFile(ctx context.Context, path string) (map[string][]string, error) {
 		}
 	}
 	return values, nil
+}
+
+// listings keeps git's last listing of each settings file with the contents
+// it listed, so a file read again unchanged runs no git: resolving where dv
+// stands reads a context's file, and opening the context reads it again.
+var listings = struct {
+	sync.Mutex
+	byPath map[string]listing
+}{byPath: map[string]listing{}}
+
+// listing is git's listing of a settings file that held contents.
+type listing struct{ contents, out []byte }
+
+// listFile returns git's listing of the settings file at path, or
+// fs.ErrNotExist when there is no file. Contents git listed before list as
+// they did then, since git config --file reads nothing else. A file dv cannot
+// read itself goes to git every time, to say why.
+func listFile(ctx context.Context, path string) ([]byte, error) {
+	contents, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	readable := err == nil
+	listings.Lock()
+	kept, known := listings.byPath[path]
+	listings.Unlock()
+	if readable && known && bytes.Equal(kept.contents, contents) {
+		return kept.out, nil
+	}
+	out, err := gitx.RunRaw(ctx, configCommandDir, "config", "--file", path, "--null", "--list")
+	if err != nil {
+		return nil, err
+	}
+	// The file may change while git reads it, so the listing is kept only
+	// when the file still holds what dv read before.
+	if after, err := os.ReadFile(path); readable && err == nil && bytes.Equal(after, contents) {
+		listings.Lock()
+		listings.byPath[path] = listing{contents: contents, out: out}
+		listings.Unlock()
+	}
+	return out, nil
 }
 
 // writeValues replaces key's values in the settings file at path, creating

@@ -212,6 +212,52 @@ func TestADefaultIsWorkedOutOncePerLoad(t *testing.T) {
 	}
 }
 
+// Locating dv reads a context's settings file and opening the context reads
+// it again, so git lists the file again only once what it holds changes,
+// even when it changes in place at the same size.
+func TestASettingsFileIsListedAgainOnlyOnceItChanges(t *testing.T) {
+	isolate(t)
+	app := unregisteredContext(t, "app")
+	write := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(app.File().Path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	calls := filepath.Join(bin, "calls")
+	script := "#!/bin/sh\necho \"$*\" >> '" + calls + "'\nexec '" + realGit + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	listings := func() int {
+		logged, _ := os.ReadFile(calls)
+		return strings.Count(string(logged), "--file "+app.File().Path+" --null --list")
+	}
+
+	write("[dv]\n\tprefix = aa-\n")
+	for range 2 {
+		if got := load(t, app).String(KeyPrefix); got != "aa-" {
+			t.Fatalf("prefix = %q", got)
+		}
+	}
+	if got := listings(); got != 1 {
+		t.Errorf("git listed the unchanged file %d times", got)
+	}
+	write("[dv]\n\tprefix = bb-\n")
+	if got := load(t, app).String(KeyPrefix); got != "bb-" {
+		t.Errorf("prefix after the file changed = %q", got)
+	}
+	if got := listings(); got != 2 {
+		t.Errorf("git listed the file %d times by the time it changed once", got)
+	}
+}
+
 func TestSetValidates(t *testing.T) {
 	isolate(t)
 	ctx := context.Background()

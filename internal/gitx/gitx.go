@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -141,6 +142,17 @@ func ExitCode(err error) int {
 		return ee.ExitCode()
 	}
 	return -1
+}
+
+// CommonDir is the absolute path of the .git directory every worktree of the
+// repository at path shares. A main worktree's own .git directory is that
+// directory, so the common case needs no git.
+func CommonDir(ctx context.Context, path string) (string, error) {
+	own := filepath.Join(path, ".git")
+	if info, err := os.Stat(own); err == nil && info.IsDir() {
+		return filepath.Abs(own)
+	}
+	return Run(ctx, path, "rev-parse", "--path-format=absolute", "--git-common-dir")
 }
 
 // Worktree is one entry of `git worktree list --porcelain`.

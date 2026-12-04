@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/talmage89/dv/internal/config"
 )
@@ -23,7 +24,13 @@ func (s *session) locate() (notice *pendingNotice, location config.Location, bas
 	if err != nil {
 		return notice, nil, 0, err
 	}
+	// Every command that locates reads the shared settings next. Reading them
+	// now runs their git alongside locating's, and an unchanged file runs
+	// none when it is read again.
+	var reading sync.WaitGroup
+	reading.Go(func() { _, _ = config.LoadShared(s.ctx) })
 	location, basis, unreadable, err := config.Resolve(s.ctx, s.selector)
+	reading.Wait()
 	warnUnreadable(unreadable)
 	if err != nil {
 		if basis == config.FromSelector {

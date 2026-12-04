@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/talmage89/dv/internal/gitx"
 )
@@ -164,13 +165,21 @@ func Locate(ctx context.Context, dir string) (Location, []UnreadableContext, err
 	if err != nil {
 		return nil, nil, fmt.Errorf("locate %s: %w", dir, err)
 	}
-	repositories, err := repositoriesAt(ctx, physical)
-	if err != nil {
-		return nil, nil, err
+	// Each read runs git, and neither waits on the other.
+	var (
+		repositories                      []repository
+		existing                          registrations
+		repositoriesErr, registrationsErr error
+		reads                             sync.WaitGroup
+	)
+	reads.Go(func() { repositories, repositoriesErr = repositoriesAt(ctx, physical) })
+	reads.Go(func() { existing, registrationsErr = readRegistrations(ctx) })
+	reads.Wait()
+	if repositoriesErr != nil {
+		return nil, nil, repositoriesErr
 	}
-	existing, err := readRegistrations(ctx)
-	if err != nil {
-		return nil, nil, err
+	if registrationsErr != nil {
+		return nil, nil, registrationsErr
 	}
 
 	ancestors := ancestorsOf(physical)
@@ -376,14 +385,9 @@ func commonDirInfo(ctx context.Context, path string) (os.FileInfo, error) {
 }
 
 // commonDirPath is the path of the .git directory every worktree of the
-// repository at path shares. A main worktree's own .git directory is that
-// directory, so the common case needs no git.
+// repository at path shares (see gitx.CommonDir).
 func commonDirPath(ctx context.Context, path string) (string, error) {
-	own := filepath.Join(path, ".git")
-	if info, err := os.Stat(own); err == nil && info.IsDir() {
-		return own, nil
-	}
-	commonDir, err := gitx.Run(ctx, path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	commonDir, err := gitx.CommonDir(ctx, path)
 	if err != nil {
 		return "", fmt.Errorf("%s is not a git repository: %s", path, gitx.Message(err))
 	}
