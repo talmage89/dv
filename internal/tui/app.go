@@ -53,18 +53,15 @@ const (
 	ExitCD
 )
 
-// Run starts the TUI and blocks until it exits. Asked to quit while actions
-// work, the interface stays open until they end (see holdQuit), unless a
-// further ctrl+c after cancelling them closes it at once; Run then says on
-// stderr what it still waits for. Failures the user could not read on the
-// screen, because they came while it waited to quit or after it closed, are
-// in Result.Note, or in the error when the interface itself failed.
-func Run(ctx context.Context, cfg *config.Config, repo *pool.Repo, opts Options, progOpts ...tea.ProgramOption) (Result, error) {
-	app, err := newApp(ctx, cfg, repo, opts)
-	if err != nil {
-		return Result{}, err
-	}
-	return app.run(progOpts)
+// Run starts the TUI on repo's pool as snap shows it, and blocks until it
+// exits. Asked to quit while actions work, the interface stays open until
+// they end (see holdQuit), unless a further ctrl+c after cancelling them
+// closes it at once; Run then says on stderr what it still waits for.
+// Failures the user could not read on the screen, because they came while it
+// waited to quit or after it closed, are in Result.Note, or in the error when
+// the interface itself failed.
+func Run(ctx context.Context, cfg *config.Config, repo *pool.Repo, snap *pool.Snapshot, opts Options, progOpts ...tea.ProgramOption) (Result, error) {
+	return newApp(ctx, cfg, repo, snap, opts).run(progOpts)
 }
 
 // run runs the interface until it exits, as Run describes.
@@ -230,15 +227,12 @@ type contextState struct {
 	syncing        bool
 }
 
-// newApp is the interface open on repo's context, on its home screen.
-func newApp(ctx context.Context, cfg *config.Config, repo *pool.Repo, opts Options) (*App, error) {
-	snap, err := repo.Snapshot(ctx)
-	if err != nil {
-		return nil, err
-	}
+// newApp is the interface open on repo's context, on its home screen, with
+// its pool as snap shows it.
+func newApp(ctx context.Context, cfg *config.Config, repo *pool.Repo, snap *pool.Snapshot, opts Options) *App {
 	a := newAppShowing(ctx, cfg, opts, newHome())
 	a.takeContext(repo, snap)
-	return a, nil
+	return a
 }
 
 // takeContext makes repo the open context, snap being what git last
@@ -266,11 +260,7 @@ func (a *App) takeContext(repo *pool.Repo, snap *pool.Snapshot) {
 // those failures.
 func (a *App) switchTo(dvContext config.Context) tea.Cmd {
 	held := a.heldFailureNote()
-	repo, err := pool.Open(a.ctx, dvContext)
-	var snap *pool.Snapshot
-	if err == nil {
-		snap, err = repo.Snapshot(a.ctx)
-	}
+	repo, snap, err := pool.OpenSnapshot(a.ctx, dvContext)
 	if err != nil {
 		failure := err.Error()
 		if held != "" {

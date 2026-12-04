@@ -103,7 +103,7 @@ func (s *session) dispatch(args []string) int {
 			fmt.Fprintln(os.Stderr, "usage: dv ls")
 			return 2
 		}
-		return s.withRepo(s.ls)
+		return s.withSnapshot(s.ls)
 	case "new":
 		return s.withRepo(func(r *pool.Repo) int { return s.newBranch(r, rest) })
 	case "main":
@@ -249,6 +249,29 @@ func fail(err error) int {
 // withRepo runs fn on the repository of the context dv is in, and refuses
 // outside a context.
 func (s *session) withRepo(fn func(*pool.Repo) int) int {
+	return s.inContext(func(dvContext config.Context) int {
+		repo, err := s.open(dvContext)
+		if err != nil {
+			return fail(err)
+		}
+		return fn(repo)
+	})
+}
+
+// withSnapshot runs fn on the snapshot of the pool taken as the repository
+// of the context dv is in opened, and refuses outside a context.
+func (s *session) withSnapshot(fn func(*pool.Snapshot) int) int {
+	return s.inContext(func(dvContext config.Context) int {
+		_, snap, err := s.openSnapshot(dvContext)
+		if err != nil {
+			return fail(err)
+		}
+		return fn(snap)
+	})
+}
+
+// inContext runs fn on the context dv is in, and refuses outside one.
+func (s *session) inContext(fn func(config.Context) int) int {
 	notice, location, basis, err := s.locate()
 	printNotice(notice.take())
 	if err != nil {
@@ -258,31 +281,42 @@ func (s *session) withRepo(fn func(*pool.Repo) int) int {
 	if !ok {
 		return fail(s.notInContext(location, basis))
 	}
-	repo, err := s.open(in.Context)
-	if err != nil {
-		return fail(err)
-	}
-	return fn(repo)
+	return fn(in.Context)
 }
 
-// open opens a context's repository and records that it was opened. A
-// main clone that is gone is said plainly, with where dv expected it and
-// how to recover.
+// open opens a context's repository and records that it was opened.
 func (s *session) open(dvContext config.Context) (*pool.Repo, error) {
 	repo, err := pool.Open(s.ctx, dvContext)
-	var missing *pool.CloneMissingError
-	switch {
-	case errors.As(err, &missing):
-		name := dvContext.Name()
-		return nil, fmt.Errorf("%s cannot open: its main clone is missing from %s. Put the clone back there, or forget the context with dv contexts forget %s, which leaves its directories as they are",
-			name, tildify(missing.Main), name)
-	case err != nil:
-		return nil, err
+	if err != nil {
+		return nil, openFailure(dvContext, err)
 	}
 	// Recency only orders the contexts dv lists, so failing to record it is
 	// not worth failing the command.
 	_ = dvContext.MarkOpened()
 	return repo, nil
+}
+
+// openSnapshot opens a context's repository as open does, with the snapshot
+// of its pool taken as it opened.
+func (s *session) openSnapshot(dvContext config.Context) (*pool.Repo, *pool.Snapshot, error) {
+	repo, snap, err := pool.OpenSnapshot(s.ctx, dvContext)
+	if repo == nil {
+		return nil, nil, openFailure(dvContext, err)
+	}
+	_ = dvContext.MarkOpened()
+	return repo, snap, err
+}
+
+// openFailure is why a context's repository did not open. A main clone that
+// is gone is said plainly, with where dv expected it and how to recover.
+func openFailure(dvContext config.Context, err error) error {
+	var missing *pool.CloneMissingError
+	if !errors.As(err, &missing) {
+		return err
+	}
+	name := dvContext.Name()
+	return fmt.Errorf("%s cannot open: its main clone is missing from %s. Put the clone back there, or forget the context with dv contexts forget %s, which leaves its directories as they are",
+		name, tildify(missing.Main), name)
 }
 
 // notInContext explains why the command line refuses to run where dv stands,
@@ -400,11 +434,11 @@ func (s *session) runTUI() int {
 
 // runHome opens a context's home screen.
 func (s *session) runHome(dvContext config.Context, options tui.Options, opts []tea.ProgramOption) (tui.Result, error) {
-	repo, err := s.open(dvContext)
+	repo, snap, err := s.openSnapshot(dvContext)
 	if err != nil {
 		return tui.Result{}, err
 	}
-	return tui.Run(s.ctx, repo.Config, repo, options, opts...)
+	return tui.Run(s.ctx, repo.Config, repo, snap, options, opts...)
 }
 
 // resolvePath implements the protocol of the pre-2.0 wrapper: print a
@@ -516,11 +550,7 @@ func takesValue(set *flag.FlagSet, name string) bool {
 	return !isBoolean || !boolean.IsBoolFlag()
 }
 
-func (s *session) ls(r *pool.Repo) int {
-	snap, err := r.Snapshot(s.ctx)
-	if err != nil {
-		return fail(err)
-	}
+func (s *session) ls(snap *pool.Snapshot) int {
 	var paths []string
 	for _, b := range snap.CheckedOut() {
 		paths = append(paths, b.Worktree)

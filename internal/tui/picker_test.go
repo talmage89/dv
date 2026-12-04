@@ -41,14 +41,11 @@ func newTestPicker(t *testing.T, start config.Location) *App {
 // with the contexts key, at 132 columns, with the contexts counted.
 func newTestPickerFromHome(t *testing.T, project *testrepo.Repo) *App {
 	t.Helper()
-	repo, err := pool.Open(context.Background(), project.Context)
+	repo, snap, err := pool.OpenSnapshot(context.Background(), project.Context)
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := newApp(context.Background(), repo.Config, repo, Options{Version: "test", CanCD: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	a := newApp(context.Background(), repo.Config, repo, snap, Options{Version: "test", CanCD: true})
 	t.Cleanup(a.cancel)
 	a.Update(tea.WindowSizeMsg{Width: 132, Height: 36})
 	takeCounts(t, a, press(a, keys.Key(keymap.HomeContexts)))

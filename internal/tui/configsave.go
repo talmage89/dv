@@ -145,11 +145,10 @@ func (s *configScreen) write(a *App, toast string, change func(ctx context.Conte
 		if err := change(ctx); err != nil {
 			return configSavedMsg{context: dvContext, err: err}
 		}
-		repo, err := pool.Open(ctx, dvContext)
-		if err != nil {
+		repo, snap, err := pool.OpenSnapshot(ctx, dvContext)
+		if repo == nil {
 			return configSavedMsg{context: dvContext, err: fmt.Errorf("saved, but the context no longer opens: %w", err)}
 		}
-		snap, err := repo.Snapshot(ctx)
 		return configSavedMsg{context: dvContext, repo: repo, snap: snap, toast: toast, err: err}
 	}
 }

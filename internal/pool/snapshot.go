@@ -95,33 +95,52 @@ func (s *Snapshot) sorted() {
 // run concurrently; the whole call is a few tens of milliseconds on a repo
 // with hundreds of branches.
 func (r *Repo) Snapshot(ctx context.Context) (*Snapshot, error) {
+	return r.snapshotFrom(ctx, readPool(ctx, r.Main))
+}
+
+// poolReads are the git reads a snapshot is built from.
+type poolReads struct {
+	worktrees, branches, parked string
+	worktreesErr, branchesErr   error
+}
+
+// listWorktrees lists the worktrees of the repository at dir, the one read
+// opening a repository needs.
+func listWorktrees(ctx context.Context, dir string) poolReads {
+	var reads poolReads
+	reads.worktrees, reads.worktreesErr = gitx.Run(ctx, dir, "worktree", "list", "--porcelain")
+	return reads
+}
+
+// readPool makes every read a snapshot is built from in the repository at
+// dir, at once.
+func readPool(ctx context.Context, dir string) poolReads {
 	var (
-		wtOut, refOut, parkedOut string
-		wtErr, refErr            error
-		hasBase                  bool
-		wg                       sync.WaitGroup
+		reads poolReads
+		wg    sync.WaitGroup
 	)
-	wg.Add(4)
-	go func() { defer wg.Done(); wtOut, wtErr = gitx.Run(ctx, r.Main, "worktree", "list", "--porcelain") }()
-	go func() {
-		defer wg.Done()
-		refOut, refErr = gitx.Run(ctx, r.Main, "for-each-ref", "--format="+branchFormat, "refs/heads")
-	}()
-	go func() {
-		defer wg.Done()
-		parkedOut, _ = gitx.Run(ctx, r.Main, "config", "--local", "--get-regexp", `^branch\..*\.`+parkedKey+`$`)
-	}()
-	go func() { defer wg.Done(); hasBase = r.refExists(ctx, r.Base) }()
+	wg.Go(func() { reads.worktrees, reads.worktreesErr = gitx.Run(ctx, dir, "worktree", "list", "--porcelain") })
+	wg.Go(func() {
+		reads.branches, reads.branchesErr = gitx.Run(ctx, dir, "for-each-ref", "--format="+branchFormat, "refs/heads")
+	})
+	wg.Go(func() {
+		reads.parked, _ = gitx.Run(ctx, dir, "config", "--local", "--get-regexp", `^branch\..*\.`+parkedKey+`$`)
+	})
 	wg.Wait()
-	if wtErr != nil {
-		return nil, wtErr
+	return reads
+}
+
+// snapshotFrom builds the snapshot readPool's reads describe.
+func (r *Repo) snapshotFrom(ctx context.Context, reads poolReads) (*Snapshot, error) {
+	if reads.worktreesErr != nil {
+		return nil, reads.worktreesErr
 	}
-	if refErr != nil {
-		return nil, refErr
+	if reads.branchesErr != nil {
+		return nil, reads.branchesErr
 	}
 
 	snap := &Snapshot{Branches: map[string]*Branch{}, TakenAt: time.Now()}
-	for i, wt := range gitx.ParseWorktrees(wtOut) {
+	for i, wt := range gitx.ParseWorktrees(reads.worktrees) {
 		s := Slot{
 			Path:    wt.Path,
 			Name:    baseName(wt.Path),
@@ -145,16 +164,14 @@ func (r *Repo) Snapshot(ctx context.Context) (*Snapshot, error) {
 	}
 	sort.Slice(snap.Slots, func(i, j int) bool { return snap.Slots[i].Num < snap.Slots[j].Num })
 
-	parseBranches(snap, refOut)
-	parseParked(snap, parkedOut)
+	parseBranches(snap, reads.branches)
+	parseParked(snap, reads.parked)
 	for _, s := range snap.All() {
 		if b := snap.Branches[s.Branch]; b != nil {
 			b.Worktree = s.Path
 		}
 	}
-	if hasBase {
-		r.readBasePositions(ctx, snap)
-	}
+	r.readBasePositions(ctx, snap)
 	r.fillActivity(snap)
 	return snap, nil
 }
@@ -240,7 +257,8 @@ func parseBranches(snap *Snapshot, out string) {
 
 // readBasePositions fills ahead/behind the base ref for the branches the UI
 // lists by default (checked out or parked). Computing it for every branch
-// doubles the cost of a snapshot on repos with hundreds of branches.
+// doubles the cost of a snapshot on repos with hundreds of branches. A base
+// that names no commit fails the read, which leaves every branch unmeasured.
 func (r *Repo) readBasePositions(ctx context.Context, snap *Snapshot) {
 	args := []string{"for-each-ref", "--format=%(refname:short)%00%(ahead-behind:" + r.Base + ")"}
 	for _, b := range snap.Branches {

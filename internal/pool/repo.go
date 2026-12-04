@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/talmage89/dv/internal/config"
 	"github.com/talmage89/dv/internal/gitx"
@@ -34,46 +35,74 @@ type Repo struct {
 
 // Open opens the repository a context manages, with the context's settings.
 func Open(ctx context.Context, dvContext config.Context) (*Repo, error) {
+	r, _, err := open(ctx, dvContext, listWorktrees)
+	return r, err
+}
+
+// OpenSnapshot opens the repository as Open does and takes its first
+// snapshot as Snapshot does, listing the worktrees once for both and making
+// the snapshot's other reads alongside. When the repository opens but the
+// snapshot cannot be read, it returns the repository with the snapshot's
+// error.
+func OpenSnapshot(ctx context.Context, dvContext config.Context) (*Repo, *Snapshot, error) {
+	r, reads, err := open(ctx, dvContext, readPool)
+	if err != nil {
+		return nil, nil, err
+	}
+	snap, err := r.snapshotFrom(ctx, reads)
+	return r, snap, err
+}
+
+// open opens the repository a context manages, making read's git reads in
+// its main clone while the settings' defaults, some of which run git, are
+// worked out. read lists the worktrees, at least.
+func open(ctx context.Context, dvContext config.Context, read func(context.Context, string) poolReads) (*Repo, poolReads, error) {
 	cfg, err := config.Load(ctx, dvContext)
 	if err != nil {
-		return nil, err
+		return nil, poolReads{}, err
 	}
 	main := cfg.String(config.KeyMain)
 	if main == "" {
-		return nil, fmt.Errorf("context %s names no main clone; set it with `dv config main <path>`", dvContext.Name())
+		return nil, poolReads{}, fmt.Errorf("context %s names no main clone; set it with `dv config main <path>`", dvContext.Name())
 	}
 	switch _, err := os.Stat(main); {
 	case errors.Is(err, fs.ErrNotExist):
-		return nil, &CloneMissingError{Main: main}
+		return nil, poolReads{}, &CloneMissingError{Main: main}
 	case err != nil:
-		return nil, fmt.Errorf("context %s: main clone %s: %w", dvContext.Name(), main, err)
+		return nil, poolReads{}, fmt.Errorf("context %s: main clone %s: %w", dvContext.Name(), main, err)
 	}
-	common, err := gitx.Run(ctx, main, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	common, err := gitx.CommonDir(ctx, main)
 	if err != nil {
-		return nil, fmt.Errorf("context %s: %s is not a git repository: %s", dvContext.Name(), main, gitx.Message(err))
+		return nil, poolReads{}, fmt.Errorf("context %s: %s is not a git repository: %s", dvContext.Name(), main, gitx.Message(err))
 	}
-	out, err := gitx.Run(ctx, main, "worktree", "list", "--porcelain")
-	if err != nil {
-		return nil, err
-	}
-	wts := gitx.ParseWorktrees(out)
-	if len(wts) == 0 || wts[0].Bare {
-		return nil, fmt.Errorf("context %s: %s: bare repositories are not supported", dvContext.Name(), main)
-	}
+
+	var (
+		reads   poolReads
+		reading sync.WaitGroup
+	)
+	reading.Go(func() { reads = read(ctx, main) })
 	r := &Repo{
 		Context:   dvContext,
 		Config:    cfg,
-		Main:      wts[0].Path,
-		Root:      cfg.String(config.KeyRoot),
+		Root:      filepath.Clean(cfg.String(config.KeyRoot)),
 		Prefix:    cfg.String(config.KeyPrefix),
 		User:      cfg.String(config.KeyUser),
 		Base:      cfg.String(config.KeyBase),
 		Emails:    splitEmails(cfg.String(config.KeyEmails)),
 		CommonDir: filepath.Clean(common),
 	}
-	r.Root = filepath.Clean(r.Root)
 	r.rootReal = realPath(r.Root)
-	return r, nil
+	reading.Wait()
+
+	if reads.worktreesErr != nil {
+		return nil, poolReads{}, reads.worktreesErr
+	}
+	wts := gitx.ParseWorktrees(reads.worktrees)
+	if len(wts) == 0 || wts[0].Bare {
+		return nil, poolReads{}, fmt.Errorf("context %s: %s: bare repositories are not supported", dvContext.Name(), main)
+	}
+	r.Main = wts[0].Path
+	return r, reads, nil
 }
 
 // Name is the repository's display name: its context's name.

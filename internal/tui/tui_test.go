@@ -33,14 +33,11 @@ func newTestAppWith(t testing.TB, opts Options) *App {
 	if !ok {
 		t.Fatalf("the test repository resolves to %#v, not a context", location)
 	}
-	repo, err := pool.Open(ctx, in.Context)
+	repo, snap, err := pool.OpenSnapshot(ctx, in.Context)
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := newApp(ctx, repo.Config, repo, opts)
-	if err != nil {
-		t.Fatal(err)
-	}
+	a := newApp(ctx, repo.Config, repo, snap, opts)
 	t.Cleanup(a.cancel)
 	stopClock(a, time.Now())
 	a.Update(tea.WindowSizeMsg{Width: 100, Height: 30})

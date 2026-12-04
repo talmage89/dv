@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -124,6 +125,67 @@ func TestSnapshotClassifiesWorktrees(t *testing.T) {
 	}
 	if got := s.CheckedOut(); len(got) != 1 || got[0].Name != "me/ext" {
 		t.Fatalf("checked out = %v", names(got))
+	}
+}
+
+// Opening with a snapshot lists the worktrees once, for the opening and the
+// snapshot alike, and takes the snapshot Snapshot takes.
+func TestOpenSnapshotListsTheWorktreesOnce(t *testing.T) {
+	f := newFixture(t, 2)
+	f.git(f.main, "worktree", "add", "-q", "-b", "me/ext", filepath.Join(f.dir, "elsewhere"), "origin/main")
+	f.git(f.slot(1), "switch", "-q", "-c", "me/work")
+	calls := countGit(t)
+
+	repo, snap, err := OpenSnapshot(context.Background(), f.context)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if listed := calls("worktree list"); listed != 1 {
+		t.Errorf("opening with a snapshot listed the worktrees %d times", listed)
+	}
+	want := f.snap()
+	if repo.Main != f.repo.Main || !reflect.DeepEqual(snap.All(), want.All()) || !reflect.DeepEqual(snap.Branches, want.Branches) {
+		t.Fatalf("opened at %s with %+v, want %s with %+v", repo.Main, snap.All(), f.repo.Main, want.All())
+	}
+}
+
+// A branch is measured against the base when the base names a commit, and
+// left unmeasured when it names none.
+func TestSnapshotMeasuresBranchesAgainstABaseThatResolves(t *testing.T) {
+	f := newFixture(t, 1)
+	f.git(f.slot(1), "switch", "-q", "-c", "me/work")
+	f.git(f.slot(1), "commit", "-q", "--allow-empty", "-m", "work")
+	if b := f.snap().Branches["me/work"]; !b.HasBase || b.BaseAhead != 1 || b.BaseBehind != 0 {
+		t.Fatalf("against origin/main: %+v", b)
+	}
+
+	if err := config.Set(context.Background(), f.context.File(), config.KeyBase, "origin/nowhere"); err != nil {
+		t.Fatal(err)
+	}
+	f.reopen()
+	if b := f.snap().Branches["me/work"]; b.HasBase {
+		t.Fatalf("against a base that names no commit: %+v", b)
+	}
+}
+
+// countGit puts a git first on the PATH that notes each call's arguments and
+// runs the real git, and returns how many calls so far had args among them.
+func countGit(t *testing.T) func(args string) int {
+	t.Helper()
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	calls := filepath.Join(bin, "calls")
+	script := "#!/bin/sh\necho \"$*\" >> '" + calls + "'\nexec '" + realGit + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return func(args string) int {
+		logged, _ := os.ReadFile(calls)
+		return strings.Count(string(logged), args)
 	}
 }
 

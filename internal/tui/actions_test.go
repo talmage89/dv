@@ -710,7 +710,7 @@ type runOutcome struct {
 // write at a time, as a terminal would deliver them.
 func startRun(t *testing.T, ctx context.Context, r *testrepo.Repo, programOptions ...tea.ProgramOption) (typeKeys func(string), ended <-chan runOutcome) {
 	t.Helper()
-	repo, err := pool.Open(ctx, r.Context)
+	repo, snap, err := pool.OpenSnapshot(ctx, r.Context)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -719,7 +719,7 @@ func startRun(t *testing.T, ctx context.Context, r *testrepo.Repo, programOption
 	outcome := make(chan runOutcome, 1)
 	go func() {
 		options := append([]tea.ProgramOption{tea.WithInput(input), tea.WithOutput(io.Discard), tea.WithWindowSize(100, 30)}, programOptions...)
-		res, err := Run(ctx, repo.Config, repo, Options{Version: "test", CanCD: true}, options...)
+		res, err := Run(ctx, repo.Config, repo, snap, Options{Version: "test", CanCD: true}, options...)
 		outcome <- runOutcome{res, err}
 	}()
 	typeKeys = func(text string) {
